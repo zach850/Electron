@@ -323,3 +323,13 @@ public sealed class ProfileBenchmarkEntry
     public bool IsManual15s { get; init; }
     public DateTime CapturedAt { get; init; } = DateTime.Now;
 }
+
+public sealed class CustomGpuProfile
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "Custom Profile";
+    public int CoreVfOffsetMhz { get; set; }
+    public int MaxClockMhz { get; set; } // 0 = Uncapped
+    public int PowerLimitW { get; set; } // 0 = Default
+    public int MemVfOffsetMhz { get; set; }
+}

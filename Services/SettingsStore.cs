@@ -13,7 +13,9 @@ public sealed class PersistedSettings
     public FanCurveConfig FanCurve { get; set; } = new();
     public StartupProfileConfig StartupProfile { get; set; } = new();
     public AdaptiveGuardConfig AdaptiveGuard { get; set; } = new();
-    /// <summary>Maps game ExeName (lowercase) -> GPU profile ID ("uv-cool", "uv-sweet", "uv-perf", "max-perf").</summary>
+    /// <summary>User-created named GPU profiles displayed directly on the Overview Undervolting card.</summary>
+    public List<CustomGpuProfile> CustomProfiles { get; set; } = new();
+    /// <summary>Maps game ExeName (lowercase) -> GPU profile ID.</summary>
     public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -59,6 +61,7 @@ public sealed class SettingsStore
                     parsed.FanCurve ??= new FanCurveConfig();
                     parsed.StartupProfile ??= new StartupProfileConfig();
                     parsed.AdaptiveGuard ??= new AdaptiveGuardConfig();
+                    parsed.CustomProfiles ??= new List<CustomGpuProfile>();
                     parsed.PerGameProfiles = parsed.PerGameProfiles != null
                         ? new Dictionary<string, string>(parsed.PerGameProfiles, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

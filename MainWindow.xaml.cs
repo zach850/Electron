@@ -26,7 +26,6 @@ public partial class MainWindow : Window
     private bool _initializing = true;
     private bool _slidersInitialized;
     private bool _isCalibrating;
-    private string _activeUvTier = "";
     private string? _recordingHotkeyTarget;
     private string _chartMode = "gpu"; // "gpu" | "temp"
     private string _lastOptimizerSig = "";
@@ -48,7 +47,6 @@ public partial class MainWindow : Window
         _app.ProfileChanged += profId => Dispatcher.BeginInvoke(() =>
         {
             HighlightOptimizationGoal();
-            UpdateActiveUndervoltCardHighlight(profId == "stock" ? "" : profId);
             UpdateNowPlayingOptimizerUi();
         });
         _app.ProfileBenchmark.StateChanged += () => Dispatcher.BeginInvoke(() =>
@@ -81,7 +79,7 @@ public partial class MainWindow : Window
 
         LoadSettingsIntoUi();
         PopulateSmartUndervoltCards();
-        UpdateActiveUndervoltCardHighlight("");
+        RenderSavedCustomProfiles();
         HighlightOptimizationGoal();
         RenderProfileBenchmarkTable();
         HighlightChartMode();
@@ -132,16 +130,6 @@ public partial class MainWindow : Window
         TxtUvArchBadge.Text = _app.Nvml.IsDirectNvmlReady
             ? $"{rec.Architecture} • Direct NVML Ready"
             : "NVIDIA GPU Required";
-
-        if (rec.Presets.Count >= 3)
-        {
-            TxtUvCoolBadge.Text = rec.Presets[0].Badge;
-            TxtUvCoolEst.Text = rec.Presets[0].EstimatedSavings;
-            TxtUvSweetBadge.Text = rec.Presets[1].Badge;
-            TxtUvSweetEst.Text = rec.Presets[1].EstimatedSavings;
-            TxtUvPerfBadge.Text = rec.Presets[2].Badge;
-            TxtUvPerfEst.Text = rec.Presets[2].EstimatedSavings;
-        }
     }
 
     private void LoadSettingsIntoUi()
@@ -493,12 +481,21 @@ public partial class MainWindow : Window
     private void ApplyOverviewProfile(string profileId)
     {
         if (_isCalibrating) return;
-        string norm = NvmlService.NormalizeProfileId(profileId);
+        var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+        string targetId = custom != null ? custom.Id : NvmlService.NormalizeProfileId(profileId);
         _lastOptimizerSig = "";
-        var res = _app.ApplyUnifiedProfile(norm);
+        var res = _app.ApplyUnifiedProfile(targetId);
         if (res.Ok)
         {
-            if (norm == "stock")
+            if (custom != null)
+            {
+                SliderVfOffset.Value = Math.Clamp(custom.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+                SliderClock.Value = Math.Clamp(custom.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
+                int w = custom.PowerLimitW > 0 ? custom.PowerLimitW : _app.Nvml.PowerDefaultW;
+                SliderPower.Value = Math.Clamp(w, SliderPower.Minimum, SliderPower.Maximum);
+                SliderMemOffset.Value = Math.Clamp(custom.MemVfOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+            }
+            else if (targetId == "stock")
             {
                 ChkFanCurve.IsChecked = false;
                 SliderVfOffset.Value = 0;
@@ -512,7 +509,7 @@ public partial class MainWindow : Window
             else
             {
                 var rec = _app.Nvml.GetSmartUndervoltRecommendation();
-                var p = rec.Presets.FirstOrDefault(x => x.Id == norm);
+                var p = rec.Presets.FirstOrDefault(x => x.Id == targetId);
                 if (p != null)
                 {
                     int targetW = p.PowerLimitPct > 100
@@ -729,9 +726,11 @@ public partial class MainWindow : Window
         string voltStr = t.VoltageMv > 0 ? $" · {t.VoltageMv:F0} mV" : "";
         TxtOptimizerDiagnosis.Text = $"{plan.LiveDiagnosis}   ({vfStr}{memStr}{voltStr})";
 
-        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.ProfileBenchmark, game?.Name, _app.OptimizationGoal);
-        string activeProf = NvmlService.NormalizeProfileId(_app.OptimizationGoal);
-        string sig = $"{game?.Name}|{activeProf}|{string.Join(";", forecasts.Select(f => f.PrimaryFpsText + f.SubText))}";
+        var customProfiles = _app.Store.Settings.CustomProfiles;
+        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.ProfileBenchmark, game?.Name, _app.OptimizationGoal, customProfiles);
+        bool isCustomActive = customProfiles.Any(c => c.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase));
+        string activeProf = isCustomActive ? _app.OptimizationGoal : NvmlService.NormalizeProfileId(_app.OptimizationGoal);
+        string sig = $"{game?.Name}|{activeProf}|{string.Join(";", forecasts.Select(f => f.ProfileId + f.Label + f.PrimaryFpsText + f.SubText))}";
         if (sig == _lastOptimizerSig) return;
         _lastOptimizerSig = sig;
 
@@ -739,15 +738,20 @@ public partial class MainWindow : Window
         for (int i = 0; i < forecasts.Count; i++)
         {
             var f = forecasts[i];
-            bool isActive = f.ProfileId == activeProf;
-            Color accent = f.ProfileId switch
-            {
-                "quiet-uv" => Color.FromRgb(56, 189, 248),
-                "balanced-uv" => Color.FromRgb(52, 211, 153),
-                "max-power" => Color.FromRgb(167, 139, 250),
-                _ => Color.FromRgb(226, 232, 240),
-            };
+            bool isActive = f.ProfileId.Equals(activeProf, StringComparison.OrdinalIgnoreCase);
+            bool isCustom = f.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase);
+            Color accent = isCustom
+                ? Color.FromRgb(245, 158, 11)
+                : f.ProfileId switch
+                {
+                    "quiet-uv" => Color.FromRgb(56, 189, 248),
+                    "balanced-uv" => Color.FromRgb(52, 211, 153),
+                    "max-power" => Color.FromRgb(167, 139, 250),
+                    _ => Color.FromRgb(226, 232, 240),
+                };
 
+            int col = i % 4;
+            bool hasSecondRow = forecasts.Count > 4;
             var box = new Border
             {
                 Background = new SolidColorBrush(isActive ? Color.FromRgb(15, 31, 49) : Color.FromRgb(10, 15, 26)),
@@ -755,7 +759,7 @@ public partial class MainWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(11, 9, 11, 9),
-                Margin = new Thickness(i == 0 ? 0 : 4, 0, i == forecasts.Count - 1 ? 0 : 4, 0),
+                Margin = new Thickness(col == 0 ? 0 : 4, i >= 4 ? 8 : 0, col == 3 ? 0 : 4, hasSecondRow && i < 4 ? 0 : 0),
                 Cursor = Cursors.Hand,
                 ToolTip = $"Click to apply {f.Label}",
             };
@@ -764,13 +768,30 @@ public partial class MainWindow : Window
 
             var sp = new StackPanel();
             var top = new DockPanel();
-            top.Children.Add(new TextBlock
+            if (isCustom)
             {
-                Text = f.Label,
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(accent),
-            });
+                var delBtn = new Button
+                {
+                    Content = "✕",
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                    Cursor = Cursors.Hand,
+                    FontSize = 10,
+                    Padding = new Thickness(4, 0, 0, 0),
+                    Margin = new Thickness(4, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = $"Remove custom profile '{f.Label}'",
+                };
+                string delId = f.ProfileId;
+                delBtn.Click += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    DeleteCustomProfile(delId);
+                };
+                DockPanel.SetDock(delBtn, Dock.Right);
+                top.Children.Add(delBtn);
+            }
             if (!string.IsNullOrEmpty(f.DeltaText))
             {
                 var d = new TextBlock
@@ -785,6 +806,14 @@ public partial class MainWindow : Window
                 DockPanel.SetDock(d, Dock.Right);
                 top.Children.Add(d);
             }
+            top.Children.Add(new TextBlock
+            {
+                Text = f.Label,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(accent),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
             sp.Children.Add(top);
 
             sp.Children.Add(new TextBlock
@@ -988,12 +1017,7 @@ public partial class MainWindow : Window
         _app.TrimWorkingSetForTray();
     }
 
-    // ==================== SMART UNDERVOLT & FAN ====================
-    private void ChkShowAdvanced_Changed(object sender, RoutedEventArgs e)
-    {
-        AdvancedTuningPanel.Visibility = ChkShowAdvanced.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-    }
-
+    // ==================== TUNING & FAN + CUSTOM PROFILES ====================
     private void SliderVfOffset_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (LblVfOffsetSlider != null)
@@ -1018,53 +1042,19 @@ public partial class MainWindow : Window
         if (LblClockSlider != null) LblClockSlider.Text = e.NewValue <= 0 ? "Stock" : $"{e.NewValue:F0} MHz";
     }
 
-    private void UpdateActiveUndervoltCardHighlight(string activeTierId)
-    {
-        string norm = string.IsNullOrEmpty(activeTierId) ? "" : NvmlService.NormalizeProfileId(activeTierId);
-        _activeUvTier = norm;
-        var primaryStyle = (Style)FindResource("PrimaryButton");
-        var ghostStyle = (Style)FindResource("GhostButton");
-        var defaultBorder = new SolidColorBrush(Color.FromRgb(28, 38, 57));
-        var defaultBg = new SolidColorBrush(Color.FromRgb(15, 22, 37));
-
-        bool isCool = norm == "quiet-uv";
-        bool isSweet = norm == "balanced-uv";
-        bool isPerf = norm == "max-power";
-
-        CardUvCool.BorderBrush = isCool ? new SolidColorBrush(Color.FromRgb(56, 189, 248)) : defaultBorder;
-        CardUvCool.Background = isCool ? new SolidColorBrush(Color.FromRgb(13, 30, 48)) : defaultBg;
-        BadgeUvCool.Visibility = isCool ? Visibility.Visible : Visibility.Collapsed;
-        BtnAutoUvCool.Style = isCool ? primaryStyle : ghostStyle;
-        BtnAutoUvCool.Content = isCool ? "✓ Quiet Active" : "Verify & Apply Quiet";
-
-        CardUvSweet.BorderBrush = isSweet ? new SolidColorBrush(Color.FromRgb(34, 211, 238)) : defaultBorder;
-        CardUvSweet.Background = isSweet ? new SolidColorBrush(Color.FromRgb(14, 32, 50)) : defaultBg;
-        TxtBadgeUvSweet.Text = isSweet ? "ACTIVE" : "DAILY DRIVER";
-        BtnAutoUvSweet.Style = isSweet ? primaryStyle : ghostStyle;
-        BtnAutoUvSweet.Content = isSweet ? "✓ Balanced Active" : "Verify & Apply Balanced";
-
-        CardUvPerf.BorderBrush = isPerf ? new SolidColorBrush(Color.FromRgb(167, 139, 250)) : defaultBorder;
-        CardUvPerf.Background = isPerf ? new SolidColorBrush(Color.FromRgb(28, 22, 54)) : defaultBg;
-        BadgeUvPerf.Visibility = isPerf ? Visibility.Visible : Visibility.Collapsed;
-        BtnAutoUvPerf.Style = isPerf ? primaryStyle : ghostStyle;
-        BtnAutoUvPerf.Content = isPerf ? "✓ Max Power Active" : "Verify & Apply Max Power";
-    }
-
     private void SetCalibrationButtonsEnabled(bool enabled)
     {
-        BtnAutoUvCool.IsEnabled = enabled;
-        BtnAutoUvSweet.IsEnabled = enabled;
-        BtnAutoUvPerf.IsEnabled = enabled;
+        BtnVerifyActiveProfile.IsEnabled = enabled;
         BtnResetStockTop.IsEnabled = enabled;
     }
 
-    private async Task RunSmartUndervoltTierAsync(string tierId)
+    private async void BtnVerifyActiveProfile_Click(object sender, RoutedEventArgs e)
     {
         if (_isCalibrating) return;
 
         if (!NvmlService.IsAdministrator())
         {
-            ShowToast("Click 'Unlock Tuning (Admin)' in the top bar first to allow GPU undervolting.", isError: true);
+            ShowToast("Click 'Unlock Tuning (Admin)' in the top bar first to verify GPU stability.", isError: true);
             return;
         }
 
@@ -1073,54 +1063,44 @@ public partial class MainWindow : Window
 
         try
         {
+            string activeLabel = _app.GetProfileDisplayName(_app.OptimizationGoal);
+            int targetVf = (int)SliderVfOffset.Value;
+            int targetCap = (int)SliderClock.Value;
+            int targetPower = (int)SliderPower.Value;
+            int targetMem = (int)SliderMemOffset.Value;
+
             UvProgressBox.Visibility = Visibility.Visible;
             UvProgressBar.Value = 5;
             TxtUvProgressPct.Text = "5%";
-            TxtUvProgressMsg.Text = "Starting Smart Undervolt calibration...";
+            TxtUvProgressMsg.Text = $"Starting D3D11 stability test for '{activeLabel}'...";
 
             string guardPath = System.IO.Path.Combine(_app.Store.DataDirectory, "undervolt-guard.flag");
-            var res = await _app.Nvml.RunSmartAutoUndervoltAsync(tierId, guardPath, (msg, pct) =>
-            {
-                Dispatcher.BeginInvoke(() =>
+            var res = await _app.Nvml.RunStabilityTestAsync(
+                activeLabel, targetVf, targetCap, targetPower, targetMem, guardPath, (msg, pct) =>
                 {
-                    TxtUvProgressMsg.Text = msg;
-                    TxtUvProgressPct.Text = $"{pct}%";
-                    UvProgressBar.Value = pct;
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        TxtUvProgressMsg.Text = msg;
+                        TxtUvProgressPct.Text = $"{pct}%";
+                        UvProgressBar.Value = pct;
+                    });
                 });
-            }, runLoadStress: true);
 
-            if (res.Ok && res.AppliedPreset != null)
+            if (res.Ok && res.Benchmark != null)
             {
-                string normTier = NvmlService.NormalizeProfileId(tierId);
-                _app.OptimizationGoal = normTier;
-                HighlightOptimizationGoal();
-                UpdateActiveUndervoltCardHighlight(normTier);
-
-                int targetW = res.AppliedPreset.PowerLimitPct > 100
-                    ? _app.Nvml.PowerMaxW
-                    : (int)Math.Round(_app.Nvml.PowerDefaultW * (res.AppliedPreset.PowerLimitPct / 100.0));
-                int appliedOff = res.Benchmark?.AppliedVfOffsetMhz ?? res.AppliedPreset.CoreVfOffsetMhz;
-                SliderVfOffset.Value = Math.Clamp(appliedOff, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
-                SliderClock.Value = Math.Clamp(res.AppliedPreset.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
-                SliderPower.Value = Math.Clamp(targetW, SliderPower.Minimum, SliderPower.Maximum);
-                SliderMemOffset.Value = 0;
-
-                if (res.Benchmark != null)
-                {
-                    var b = res.Benchmark;
-                    ProofCard.Visibility = Visibility.Visible;
-                    string capStr = b.AppliedClockCapMhz > 0 ? $"{b.AppliedClockCapMhz} MHz" : "Uncapped";
-                    TxtProofTitle.Text = $"Verified — {b.PresetName} (+{b.AppliedVfOffsetMhz} MHz @ {capStr})";
-                    ProofPowerDelta.Text = $"{(b.PowerSavedW >= 0 ? "-" : "+")}{Math.Abs(b.PowerSavedW):F0} W";
-                    ProofPowerSub.Text = $"{b.StockPowerW:F0}W → {b.UvPowerW:F0}W";
-                    ProofVoltDelta.Text = b.StockVoltageMv > 0 ? $"-{Math.Max(0, b.VoltageDroppedMv):F0} mV" : "Optimal";
-                    ProofVoltSub.Text = b.StockVoltageMv > 0 ? $"{b.StockVoltageMv:F0} → {b.UvVoltageMv:F0} mV" : "NVML V/F Active";
-                    ProofTempDelta.Text = $"{(b.TempDroppedC >= 0 ? "-" : "+")}{Math.Abs(b.TempDroppedC)}°C";
-                    ProofTempSub.Text = b.UvHotspotC > 0 ? $"{b.StockTempC}°C → {b.UvTempC}°C (HS {b.UvHotspotC:F0}°C)" : $"{b.StockTempC}°C → {b.UvTempC}°C";
-                    int clkDelta = b.UvClockMhz - b.StockClockMhz;
-                    ProofPerfDelta.Text = $"{b.UvClockMhz} MHz";
-                    ProofPerfSub.Text = $"{b.StockClockMhz} → {b.UvClockMhz} MHz ({clkDelta:+#;-#;0}) • 0 errors";
-                }
+                var b = res.Benchmark;
+                ProofCard.Visibility = Visibility.Visible;
+                string capStr = b.AppliedClockCapMhz > 0 ? $"{b.AppliedClockCapMhz} MHz" : "Uncapped";
+                TxtProofTitle.Text = $"Verified Stable — {b.PresetName} ({b.AppliedVfOffsetMhz:+#;-#;0} MHz @ {capStr})";
+                ProofPowerDelta.Text = $"{(b.PowerSavedW >= 0 ? "-" : "+")}{Math.Abs(b.PowerSavedW):F0} W";
+                ProofPowerSub.Text = $"{b.StockPowerW:F0}W → {b.UvPowerW:F0}W";
+                ProofVoltDelta.Text = b.StockVoltageMv > 0 ? $"-{Math.Max(0, b.VoltageDroppedMv):F0} mV" : "Optimal";
+                ProofVoltSub.Text = b.StockVoltageMv > 0 ? $"{b.StockVoltageMv:F0} → {b.UvVoltageMv:F0} mV" : "NVML V/F Active";
+                ProofTempDelta.Text = $"{(b.TempDroppedC >= 0 ? "-" : "+")}{Math.Abs(b.TempDroppedC)}°C";
+                ProofTempSub.Text = b.UvHotspotC > 0 ? $"{b.StockTempC}°C → {b.UvTempC}°C (HS {b.UvHotspotC:F0}°C)" : $"{b.StockTempC}°C → {b.UvTempC}°C";
+                int clkDelta = b.UvClockMhz - b.StockClockMhz;
+                ProofPerfDelta.Text = $"{b.UvClockMhz} MHz";
+                ProofPerfSub.Text = $"{b.StockClockMhz} → {b.UvClockMhz} MHz ({clkDelta:+#;-#;0}) • 0 errors";
             }
 
             ShowToast(res.Message, !res.Ok);
@@ -1129,6 +1109,123 @@ public partial class MainWindow : Window
         {
             _isCalibrating = false;
             SetCalibrationButtonsEnabled(true);
+        }
+    }
+
+    private void BtnSaveCustomProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isCalibrating) return;
+        string name = (TxtCustomProfileName.Text ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            ShowToast("Enter a name for your custom profile first (e.g. 'BF6 Cool').", isError: true);
+            TxtCustomProfileName.Focus();
+            return;
+        }
+        if (name.Length > 24) name = name[..24].Trim();
+
+        var list = _app.Store.Settings.CustomProfiles;
+        var existing = list.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.CoreVfOffsetMhz = (int)SliderVfOffset.Value;
+            existing.MaxClockMhz = (int)SliderClock.Value;
+            existing.PowerLimitW = (int)SliderPower.Value;
+            existing.MemVfOffsetMhz = (int)SliderMemOffset.Value;
+        }
+        else
+        {
+            existing = new CustomGpuProfile
+            {
+                Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
+                Name = name,
+                CoreVfOffsetMhz = (int)SliderVfOffset.Value,
+                MaxClockMhz = (int)SliderClock.Value,
+                PowerLimitW = (int)SliderPower.Value,
+                MemVfOffsetMhz = (int)SliderMemOffset.Value,
+            };
+            list.Add(existing);
+        }
+
+        _app.Store.Save();
+        TxtCustomProfileName.Text = "";
+        RenderSavedCustomProfiles();
+        ApplyOverviewProfile(existing.Id);
+        ShowToast($"Saved '{existing.Name}' — now pinned on your Overview Undervolting card!");
+    }
+
+    private void DeleteCustomProfile(string profileId)
+    {
+        var list = _app.Store.Settings.CustomProfiles;
+        var item = list.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+        if (item == null) return;
+        list.Remove(item);
+        _app.Store.Save();
+        if (_app.OptimizationGoal.Equals(profileId, StringComparison.OrdinalIgnoreCase))
+            _app.OptimizationGoal = "stock";
+        _lastOptimizerSig = "";
+        RenderSavedCustomProfiles();
+        UpdateNowPlayingOptimizerUi();
+        ShowToast($"Removed custom profile '{item.Name}'.");
+    }
+
+    private void RenderSavedCustomProfiles()
+    {
+        if (SavedCustomProfilesPanel == null) return;
+        SavedCustomProfilesPanel.Children.Clear();
+        var list = _app.Store.Settings.CustomProfiles;
+        if (list.Count == 0) return;
+
+        foreach (var cp in list.ToList())
+        {
+            var pill = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(120, 68, 15)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 5, 8, 5),
+                Margin = new Thickness(0, 0, 6, 6),
+                Cursor = Cursors.Hand,
+                ToolTip = $"Click to load '{cp.Name}' into sliders ({cp.CoreVfOffsetMhz:+#;-#;0} MHz · {(cp.MaxClockMhz > 0 ? cp.MaxClockMhz + " MHz" : "Uncapped")} · {cp.PowerLimitW}W)",
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            var lbl = new TextBlock
+            {
+                Text = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {(cp.MaxClockMhz > 0 ? cp.MaxClockMhz + "MHz" : "Max")})",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            pill.MouseLeftButtonUp += (_, _) =>
+            {
+                TxtCustomProfileName.Text = cp.Name;
+                SliderVfOffset.Value = Math.Clamp(cp.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+                SliderClock.Value = Math.Clamp(cp.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
+                SliderPower.Value = Math.Clamp(cp.PowerLimitW > 0 ? cp.PowerLimitW : _app.Nvml.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
+                SliderMemOffset.Value = Math.Clamp(cp.MemVfOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+                ShowToast($"Loaded '{cp.Name}' into sliders — edit & save or apply.");
+            };
+            var del = new Button
+            {
+                Content = "✕",
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133)),
+                Cursor = Cursors.Hand,
+                FontSize = 11,
+            };
+            string idCopy = cp.Id;
+            del.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                DeleteCustomProfile(idCopy);
+            };
+            sp.Children.Add(lbl);
+            sp.Children.Add(del);
+            pill.Child = sp;
+            SavedCustomProfilesPanel.Children.Add(pill);
         }
     }
 
@@ -1189,10 +1286,6 @@ public partial class MainWindow : Window
         ShowToast(winRes.Message, !winRes.Ok);
     }
 
-    private async void BtnAutoUvCool_Click(object sender, RoutedEventArgs e) => await RunSmartUndervoltTierAsync("quiet-uv");
-    private async void BtnAutoUvSweet_Click(object sender, RoutedEventArgs e) => await RunSmartUndervoltTierAsync("balanced-uv");
-    private async void BtnAutoUvPerf_Click(object sender, RoutedEventArgs e) => await RunSmartUndervoltTierAsync("max-power");
-
     private void BtnApplyCustomTuning_Click(object sender, RoutedEventArgs e)
     {
         if (_isCalibrating) return;
@@ -1201,7 +1294,6 @@ public partial class MainWindow : Window
             (int)SliderClock.Value,
             (int)SliderPower.Value,
             (int)SliderMemOffset.Value);
-        if (res.Ok) UpdateActiveUndervoltCardHighlight("");
         ShowToast(res.Message, !res.Ok);
     }
 

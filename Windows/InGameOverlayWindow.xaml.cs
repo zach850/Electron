@@ -144,7 +144,7 @@ public partial class InGameOverlayWindow : Window
         BtnOvMax.BorderBrush = new SolidColorBrush(g == "max-power" ? Color.FromRgb(167, 139, 250) : Color.FromRgb(35, 48, 71));
 
         var forecasts = _app.GameOptimizer.EstimateAllProfiles(
-            _app.LatestTelemetry, _app.Nvml, _app.ProfileBenchmark, _app.ActiveGame?.Name, g);
+            _app.LatestTelemetry, _app.Nvml, _app.ProfileBenchmark, _app.ActiveGame?.Name, _app.OptimizationGoal, _app.Store.Settings.CustomProfiles);
         string LabelWithFps(string id, string baseName)
         {
             var f = forecasts.FirstOrDefault(x => x.ProfileId == id);

@@ -859,6 +859,123 @@ public sealed class NvmlService : IDisposable
         return (true, $"{preset.Name} Active → {res.Message.Replace("Applied → ", "")}");
     }
 
+    /// <summary>
+    /// Runs a real D3D11 compute checksum stability & Before/After proof test for ANY profile
+    /// (built-in Quiet/Balanced/Max Power OR a user's named Custom Profile!).
+    /// </summary>
+    public async System.Threading.Tasks.Task<(bool Ok, string Message, UndervoltBenchmarkResult? Benchmark)> RunStabilityTestAsync(
+        string profileName,
+        int targetCoreVfMhz,
+        int targetMaxClockMhz,
+        int targetPowerW,
+        int targetMemOffsetMhz,
+        string crashGuardPath,
+        Action<string, int> onProgress)
+    {
+        if (!_nvmlReady && (_fallbackBackend == null || !_fallbackBackend.SupportsUndervolt))
+            return (false, "GPU stability verification requires an NVIDIA or AMD Radeon GPU.", null);
+        if (!IsAdministrator())
+            return (false, "GPU stability verification requires Administrator privileges.", null);
+
+        int watts = targetPowerW > 0 ? Math.Clamp(targetPowerW, _powerMinW, _powerMaxW) : PowerDefaultW;
+        string capLabel = targetMaxClockMhz > 0 ? $"{targetMaxClockMhz} MHz cap" : "Uncapped Boost";
+
+        using var stress = new GpuStressService();
+        if (!stress.EnsureInitialized())
+            return (false, $"Could not initialize D3D11 compute verifier: {stress.LastError}", null);
+
+        try
+        {
+            System.IO.File.WriteAllText(crashGuardPath, $"verify:{profileName}:{DateTime.Now:O}");
+
+            // 1. Warm up & measure Stock baseline
+            onProgress("Step 1/3 — Warming up GPU at Stock to measure baseline...", 15);
+            ResetToStock();
+            stress.ResetReferenceChecksum();
+            var warm = await stress.RunBurstAsync(1500);
+            if (!warm.Stable)
+                return (false, $"Stock GPU warm-up failed: {warm.Error}", null);
+
+            var stockSamples = new List<TelemetrySnapshot>();
+            var stockTask = stress.RunBurstAsync(3200);
+            while (!stockTask.IsCompleted)
+            {
+                await System.Threading.Tasks.Task.Delay(400);
+                stockSamples.Add(Poll());
+            }
+            var stockBurst = await stockTask;
+            if (!stockBurst.Stable)
+                return (false, $"Stock baseline check failed: {stockBurst.Error}", null);
+
+            var steadyStock = stockSamples.Count > 2 ? stockSamples.Skip(1).ToList() : stockSamples;
+            if (steadyStock.Count == 0) steadyStock.Add(Poll());
+            double stockPower = Math.Round(steadyStock.Average(s => s.PowerDrawW), 1);
+            int stockTemp = (int)Math.Round(steadyStock.Average(s => s.TempC));
+            double stockHot = Math.Round(steadyStock.Average(s => s.HotspotTempC), 1);
+            double stockVolt = Math.Round(steadyStock.Average(s => s.VoltageMv), 1);
+            int stockClk = (int)Math.Round(steadyStock.Average(s => s.CoreClockMhz));
+
+            // 2. Apply target profile & verify under real D3D11 compute checksum stress
+            onProgress($"Step 2/3 — Stress-testing '{profileName}' ({targetCoreVfMhz:+#;-#;0} MHz @ {capLabel}, {watts}W)...", 52);
+            var applyRes = ApplyUndervolt(targetCoreVfMhz, targetMaxClockMhz, watts, targetMemOffsetMhz);
+            if (!applyRes.Ok)
+                return (false, applyRes.Message, null);
+
+            await stress.RunBurstAsync(1000); // settle burst
+
+            onProgress($"Step 3/3 — Measuring sustained clocks, watts, voltage & zero checksum errors...", 78);
+            var uvSamples = new List<TelemetrySnapshot>();
+            var uvTask = stress.RunBurstAsync(3500);
+            while (!uvTask.IsCompleted)
+            {
+                await System.Threading.Tasks.Task.Delay(400);
+                uvSamples.Add(Poll());
+            }
+            var uvBurst = await uvTask;
+
+            int finalVf = targetCoreVfMhz;
+            if (!uvBurst.Stable)
+            {
+                finalVf = Math.Max(0, targetCoreVfMhz - 30);
+                ApplyUndervolt(finalVf, targetMaxClockMhz, watts, 0);
+                onProgress($"Instability detected ({uvBurst.Error}) — backed off safely to +{finalVf} MHz.", 100);
+                return (false, $"Instability detected on '{profileName}' ({uvBurst.Error}). Safely backed off to +{finalVf} MHz.", null);
+            }
+
+            var steadyUv = uvSamples.Count > 2 ? uvSamples.Skip(1).ToList() : uvSamples;
+            if (steadyUv.Count == 0) steadyUv.Add(Poll());
+
+            var bench = new UndervoltBenchmarkResult
+            {
+                PresetName = profileName,
+                WasLoadTested = true,
+                AppliedVfOffsetMhz = finalVf,
+                AppliedClockCapMhz = targetMaxClockMhz,
+                AppliedPowerW = watts,
+                StockPowerW = stockPower,
+                StockTempC = stockTemp,
+                StockHotspotC = stockHot,
+                StockVoltageMv = stockVolt,
+                StockClockMhz = stockClk,
+                StockScore = stockBurst.ScorePerSec,
+                UvPowerW = Math.Round(steadyUv.Average(s => s.PowerDrawW), 1),
+                UvTempC = (int)Math.Round(steadyUv.Average(s => s.TempC)),
+                UvHotspotC = Math.Round(steadyUv.Average(s => s.HotspotTempC), 1),
+                UvVoltageMv = Math.Round(steadyUv.Average(s => s.VoltageMv), 1),
+                UvClockMhz = (int)Math.Round(steadyUv.Average(s => s.CoreClockMhz)),
+                UvScore = uvBurst.ScorePerSec,
+            };
+
+            string pwrDelta = bench.PowerSavedW >= 0 ? $"Saved {bench.PowerSavedW:F1}W" : $"+{Math.Abs(bench.PowerSavedW):F1}W";
+            onProgress($"Stable! '{profileName}' passed with 0 errors • {pwrDelta} • {bench.UvClockMhz} MHz sustained", 100);
+            return (true, $"Verified '{profileName}' stable (0 GPU checksum errors, {pwrDelta}, {bench.UvClockMhz} MHz).", bench);
+        }
+        finally
+        {
+            try { if (System.IO.File.Exists(crashGuardPath)) System.IO.File.Delete(crashGuardPath); } catch { }
+        }
+    }
+
     public (bool Ok, string Message) ApplyUndervolt(int coreVfOffsetMhz, int maxClockMhz, int? powerWatts = null, int memVfOffsetMhz = 0)
     {
         if (!_nvmlReady)

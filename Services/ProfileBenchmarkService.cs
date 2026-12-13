@@ -149,7 +149,9 @@ public sealed class ProfileBenchmarkService
             _isRunning = true;
             _startedAt = DateTime.UtcNow;
             _durationSec = Math.Clamp(durationSec, 5, 60);
-            _profileId = NvmlService.NormalizeProfileId(profileId);
+            _profileId = profileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase)
+                ? profileId
+                : NvmlService.NormalizeProfileId(profileId);
             _profileLabel = profileLabel;
             _gameName = gameName.Trim();
 
@@ -190,7 +192,7 @@ public sealed class ProfileBenchmarkService
     /// - Automatically accumulates real in-game FPS/Watts/Temp per profile while a real 3D game is rendering.
     /// - Also drives any active manual 15s snapshot capture.
     /// </summary>
-    public ProfileBenchmarkEntry? RecordTick(TelemetrySnapshot t, string activeProfileId, string? liveGameName)
+    public ProfileBenchmarkEntry? RecordTick(TelemetrySnapshot t, string activeProfileId, string activeProfileLabel, string? liveGameName)
     {
         ProfileBenchmarkEntry? completed = null;
         bool shouldNotify = false;
@@ -201,16 +203,18 @@ public sealed class ProfileBenchmarkService
             //    so pause menus, loading screens, and alt-tabbed background frames NEVER drag down the average!)
             if (t.FpsCurrent >= 10 && t.GpuLoadPercent >= 45 && !string.IsNullOrWhiteSpace(liveGameName))
             {
-                string normProf = NvmlService.NormalizeProfileId(activeProfileId);
+                string profKey = activeProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase)
+                    ? activeProfileId
+                    : NvmlService.NormalizeProfileId(activeProfileId);
                 string cleanGame = liveGameName.Trim();
-                string key = $"{cleanGame}|{normProf}";
+                string key = $"{cleanGame}|{profKey}";
                 if (!_passiveBuckets.TryGetValue(key, out var b))
                 {
                     b = new RunningBucket
                     {
                         GameName = cleanGame,
-                        ProfileId = normProf,
-                        ProfileLabel = NvmlService.GetProfileDisplayName(normProf),
+                        ProfileId = profKey,
+                        ProfileLabel = string.IsNullOrWhiteSpace(activeProfileLabel) ? NvmlService.GetProfileDisplayName(profKey) : activeProfileLabel,
                         FirstSeen = DateTime.Now,
                     };
                     _passiveBuckets[key] = b;

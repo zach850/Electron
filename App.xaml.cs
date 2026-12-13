@@ -307,7 +307,7 @@ public partial class App : System.Windows.Application
         var snap = Nvml.Poll(FpsMonitor, ActiveGame?.ExeName, gameActive: ActiveGame != null, lightMode: !anyUiVisible);
         LatestTelemetry = snap;
         SessionLogger.RecordSample(snap, FpsMonitor);
-        ProfileBenchmark.RecordTick(snap, OptimizationGoal, ActiveGame?.Name ?? snap.ActivePresentProcess);
+        ProfileBenchmark.RecordTick(snap, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), ActiveGame?.Name ?? snap.ActivePresentProcess);
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);
 
         // Detect active running game every 6 ticks (cuts Process.GetProcesses OS snapshots in half!)
@@ -338,8 +338,35 @@ public partial class App : System.Windows.Application
         }
     }
 
+    public string GetProfileDisplayName(string? profileId)
+    {
+        if (!string.IsNullOrWhiteSpace(profileId))
+        {
+            var custom = Store?.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+            if (custom != null) return custom.Name;
+        }
+        return NvmlService.GetProfileDisplayName(profileId);
+    }
+
     public (bool Ok, string Message) ApplyUnifiedProfile(string profileId)
     {
+        var custom = Store?.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+        if (custom != null)
+        {
+            var cRes = Nvml.ApplyUndervolt(
+                custom.CoreVfOffsetMhz,
+                custom.MaxClockMhz,
+                custom.PowerLimitW > 0 ? custom.PowerLimitW : null,
+                custom.MemVfOffsetMhz);
+            if (cRes.Ok)
+            {
+                OptimizationGoal = custom.Id;
+                ProfileChanged?.Invoke(custom.Id);
+                return (true, $"{custom.Name} Active → {cRes.Message.Replace("Applied → ", "")}");
+            }
+            return cRes;
+        }
+
         string norm = NvmlService.NormalizeProfileId(profileId);
         var res = Nvml.ApplyUnifiedProfile(norm);
         if (res.Ok)
@@ -361,9 +388,9 @@ public partial class App : System.Windows.Application
         if (string.IsNullOrWhiteSpace(game) || LatestTelemetry.FpsCurrent < 10)
             return (false, "Launch a game first — Profile Comparison only records real in-game FPS (never desktop idle).");
 
-        string norm = NvmlService.NormalizeProfileId(OptimizationGoal);
-        string label = NvmlService.GetProfileDisplayName(norm);
-        ProfileBenchmark.StartCapture(norm, label, game, ProfileBenchmarkService.DefaultDurationSeconds);
+        string activeId = OptimizationGoal;
+        string label = GetProfileDisplayName(activeId);
+        ProfileBenchmark.StartCapture(activeId, label, game, ProfileBenchmarkService.DefaultDurationSeconds);
         SyncPresentMonDemand();
         return (true, $"Recording 15s snapshot for {label} in {game} — play normally!");
     }
@@ -499,7 +526,8 @@ public partial class App : System.Windows.Application
 
     private void SyncTrayProfileChecks()
     {
-        string norm = NvmlService.NormalizeProfileId(OptimizationGoal);
+        bool isCustom = OptimizationGoal.StartsWith("custom-", StringComparison.OrdinalIgnoreCase);
+        string norm = isCustom ? "" : NvmlService.NormalizeProfileId(OptimizationGoal);
         if (_trayStockItem != null) _trayStockItem.Checked = norm == "stock";
         if (_trayQuietItem != null) _trayQuietItem.Checked = norm == "quiet-uv";
         if (_trayBalancedItem != null) _trayBalancedItem.Checked = norm == "balanced-uv";
@@ -521,12 +549,12 @@ public partial class App : System.Windows.Application
             {
                 try
                 {
-                    string norm = NvmlService.NormalizeProfileId(OptimizationGoal);
-                    if (norm != "stock" && Nvml.IsDirectNvmlReady && NvmlService.IsAdministrator())
+                    string curGoal = OptimizationGoal;
+                    if (!string.Equals(curGoal, "stock", StringComparison.OrdinalIgnoreCase) && Nvml.IsDirectNvmlReady && NvmlService.IsAdministrator())
                     {
-                        var res = ApplyUnifiedProfile(norm);
+                        var res = ApplyUnifiedProfile(curGoal);
                         if (res.Ok)
-                            ShowTrayBalloon("Electron Wake Recovery", $"Restored {NvmlService.GetProfileDisplayName(norm)} profile after sleep.");
+                            ShowTrayBalloon("Electron Wake Recovery", $"Restored {GetProfileDisplayName(curGoal)} profile after sleep.");
                     }
                     else if (Store.Settings.StartupProfile.ApplyOnStartup && Nvml.IsDirectNvmlReady && NvmlService.IsAdministrator())
                     {
