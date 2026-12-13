@@ -385,19 +385,29 @@ public sealed class PcFanService : IDisposable
                 return;
             _lastPollUtc = DateTime.UtcNow;
 
-            // Update only the hardware nodes that actually own fan channels!
-            var owners = _channels.Select(c => c.Owner).Distinct().ToList();
+            // Zero-waste rule:
+            // - When Tuning & Fan tab is visible, update all fan owners so live RPMs stay fresh.
+            // - Otherwise (Overview / Tray / Gaming), ONLY poll controllers that have an actively enabled channel
+            //   (skips NZXT Kraken USB HID packets completely when Pump is left on BIOS Auto!).
+            var owners = uiVisible
+                ? _channels.Select(c => c.Owner).Distinct().ToList()
+                : _channels.Where(c => Config.EnabledChannels.Contains(c.Id)).Select(c => c.Owner).Distinct().ToList();
+            if (owners.Count == 0 && !uiVisible) return;
+
             foreach (var hw in owners)
             {
                 try { hw.Update(); } catch { }
             }
 
-            foreach (var c in _channels)
+            if (uiVisible)
             {
-                if (c.RpmSensor?.Value.HasValue == true)
-                    c.LastRpm = (int)Math.Round(c.RpmSensor.Value.Value);
-                if (c.ControlSensor.Value.HasValue)
-                    c.LastPct = (int)Math.Round(c.ControlSensor.Value.Value);
+                foreach (var c in _channels)
+                {
+                    if (c.RpmSensor?.Value.HasValue == true)
+                        c.LastRpm = (int)Math.Round(c.RpmSensor.Value.Value);
+                    if (c.ControlSensor.Value.HasValue)
+                        c.LastPct = (int)Math.Round(c.ControlSensor.Value.Value);
+                }
             }
 
             int cpuInt = cpuTempValid ? (int)Math.Round(cpuTempC) : gpuTempC;

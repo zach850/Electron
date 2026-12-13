@@ -924,6 +924,8 @@ public partial class MainWindow : Window
     }
 
     // ==================== NAVIGATION ====================
+    public bool IsTuningTabVisible => IsVisible && WindowState != WindowState.Minimized && TabUndervolt.Visibility == Visibility.Visible;
+
     private void SelectTab(string tab)
     {
         TabOverview.Visibility = tab == "overview" ? Visibility.Visible : Visibility.Collapsed;
