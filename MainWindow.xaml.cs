@@ -152,6 +152,15 @@ public partial class MainWindow : Window
         SliderFanHigh.Value = fc.FanHighPct;
         UpdateFanLabels();
 
+        var pc = _app.PcFans.Config;
+        ChkPcFanCurve.IsChecked = pc.Enabled;
+        SliderPcFanLow.Value = Math.Clamp(pc.FanLowPct, SliderPcFanLow.Minimum, SliderPcFanLow.Maximum);
+        SliderPcFanMid.Value = Math.Clamp(pc.FanMidPct, SliderPcFanMid.Minimum, SliderPcFanMid.Maximum);
+        SliderPcFanHigh.Value = Math.Clamp(pc.FanHighPct, SliderPcFanHigh.Minimum, SliderPcFanHigh.Maximum);
+        UpdatePcFanLabels();
+        HighlightPcFanSourceButton(pc.TempSource);
+        RefreshPcFansUi();
+
         var fm = _app.Store.Settings.Focus;
         ChkFocusEnabled.IsChecked = fm.Enabled;
         ChkFocusPower.IsChecked = fm.AutoSwitchPowerPlan;
@@ -416,6 +425,11 @@ public partial class MainWindow : Window
                 ? $"  •  Live: {t.VoltageMv:F0} mV @ {t.CoreClockMhz} MHz"
                 : $"  •  Live: {t.CoreClockMhz} MHz";
             RenderVfCurveGraph(t);
+
+            string gpuShort = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
+            string gpuMode = _app.Nvml.FanCurve.Enabled ? "Custom Curve" : "Auto BIOS";
+            TxtGpuFanLive.Text = $"{gpuShort} • {gpuMode} • {t.FanPercent}% • {t.TempC}°C";
+            RefreshPcFansUi();
         }
 
         if (TabOverview.Visibility != Visibility.Visible) return;
@@ -1332,6 +1346,225 @@ public partial class MainWindow : Window
         if (LblFanLow != null) LblFanLow.Text = $"Low ({fc.TempLowC}°C → {fc.FanLowPct}%)";
         if (LblFanMid != null) LblFanMid.Text = $"Gaming ({fc.TempMidC}°C → {fc.FanMidPct}%)";
         if (LblFanHigh != null) LblFanHigh.Text = $"Heavy ({fc.TempHighC}°C → {fc.FanHighPct}%)";
+    }
+
+    // ==================== PC & CASE FANS (MOTHERBOARD SUPER I/O) ====================
+    private string _lastPcFanSig = "";
+
+    private void ChkPcFanCurve_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        bool wantOn = ChkPcFanCurve.IsChecked == true;
+        var res = _app.PcFans.SetEnabled(wantOn);
+        if (!res.Ok && wantOn)
+        {
+            _initializing = true;
+            ChkPcFanCurve.IsChecked = false;
+            _initializing = false;
+        }
+        else
+        {
+            SyncPcFanConfigToStore();
+            if (wantOn)
+            {
+                var t = _app.LatestTelemetry;
+                _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
+            }
+        }
+        _lastPcFanSig = "";
+        RefreshPcFansUi();
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void BtnPcFanSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button b && b.Tag is string src)
+        {
+            _app.PcFans.Config.TempSource = src;
+            SyncPcFanConfigToStore();
+            HighlightPcFanSourceButton(src);
+            var t = _app.LatestTelemetry;
+            _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
+            _lastPcFanSig = "";
+            RefreshPcFansUi();
+        }
+    }
+
+    private void HighlightPcFanSourceButton(string src)
+    {
+        foreach (var b in new[] { BtnPcSrcMax, BtnPcSrcGpu, BtnPcSrcCpu })
+        {
+            if (b == null) continue;
+            bool match = string.Equals(b.Tag as string, src, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = new SolidColorBrush(match ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
+            b.Background = new SolidColorBrush(match ? Color.FromRgb(11, 38, 34) : Color.FromRgb(18, 26, 43));
+        }
+    }
+
+    private void PcFanSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_initializing) return;
+        var pc = _app.PcFans.Config;
+        pc.FanLowPct = (int)SliderPcFanLow.Value;
+        pc.FanMidPct = (int)SliderPcFanMid.Value;
+        pc.FanHighPct = (int)SliderPcFanHigh.Value;
+        SyncPcFanConfigToStore();
+        UpdatePcFanLabels();
+        if (pc.Enabled)
+        {
+            var t = _app.LatestTelemetry;
+            _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
+        }
+    }
+
+    private void UpdatePcFanLabels()
+    {
+        var pc = _app.PcFans.Config;
+        if (LblPcFanLow != null) LblPcFanLow.Text = $"Low ({pc.TempLowC}°C → {pc.FanLowPct}%)";
+        if (LblPcFanMid != null) LblPcFanMid.Text = $"Gaming ({pc.TempMidC}°C → {pc.FanMidPct}%)";
+        if (LblPcFanHigh != null) LblPcFanHigh.Text = $"Heavy ({pc.TempHighC}°C → {pc.FanHighPct}%)";
+    }
+
+    private void BtnRescanPcFans_Click(object sender, RoutedEventArgs e)
+    {
+        _app.PcFans.Rescan();
+        _lastPcFanSig = "";
+        RefreshPcFansUi();
+        ShowToast(_app.PcFans.IsSupported
+            ? $"Detected motherboard fans via {_app.PcFans.ControllerLabel}."
+            : _app.PcFans.ControllerLabel, !_app.PcFans.IsSupported);
+    }
+
+    private void SyncPcFanConfigToStore()
+    {
+        var src = _app.PcFans.Config;
+        var dst = _app.Store.Settings.PcFans;
+        dst.Enabled = src.Enabled;
+        dst.TempSource = src.TempSource;
+        dst.TempLowC = src.TempLowC;
+        dst.FanLowPct = src.FanLowPct;
+        dst.TempMidC = src.TempMidC;
+        dst.FanMidPct = src.FanMidPct;
+        dst.TempHighC = src.TempHighC;
+        dst.FanHighPct = src.FanHighPct;
+        dst.EnabledChannels = new List<string>(src.EnabledChannels);
+        _app.Store.Save();
+    }
+
+    private void RefreshPcFansUi()
+    {
+        if (PcFanChannelsPanel == null || TxtPcFanLive == null) return;
+        var pc = _app.PcFans;
+        string srcName = pc.Config.TempSource switch
+        {
+            "gpu" => "GPU",
+            "cpu" => "CPU",
+            _ => "Max",
+        };
+        TxtPcFanLive.Text = pc.IsSupported
+            ? (pc.Config.Enabled
+                ? $"{pc.ControllerLabel} • Custom Curve → {pc.LastTargetPct}% ({srcName} {pc.LastEffectiveTempC}°C)"
+                : $"{pc.ControllerLabel} • Auto BIOS")
+            : pc.ControllerLabel;
+
+        var channels = pc.GetChannelsSnapshot();
+        string sig = $"{pc.Config.Enabled}|{string.Join(";", channels.Select(c => $"{c.Id}:{c.Rpm}:{c.ControlPercent}:{c.IsControlled}"))}";
+        if (sig == _lastPcFanSig) return;
+        _lastPcFanSig = sig;
+
+        PcFanChannelsPanel.Children.Clear();
+        if (channels.Count == 0)
+        {
+            PcFanChannelsPanel.Children.Add(new TextBlock
+            {
+                Text = _app.Nvml.CpuSensors.IsPawnIoInstalled
+                    ? "No connected PWM motherboard fans detected — click Rescan to retry."
+                    : "Install optional PawnIO (System Health tab) to unlock motherboard PC & case fan control.",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+
+        foreach (var ch in channels)
+        {
+            bool isEnabledHeader = pc.Config.EnabledChannels.Contains(ch.Id);
+            bool activelyDriven = pc.Config.Enabled && isEnabledHeader;
+
+            var row = new Border
+            {
+                Background = new SolidColorBrush(activelyDriven ? Color.FromRgb(11, 34, 29) : Color.FromRgb(10, 15, 26)),
+                BorderBrush = new SolidColorBrush(activelyDriven ? Color.FromRgb(21, 94, 75) : Color.FromRgb(28, 38, 57)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 8, 6),
+                Margin = new Thickness(0, 0, 0, 5),
+            };
+            var dp = new DockPanel();
+
+            var modeBtn = new Button
+            {
+                Content = activelyDriven ? "Curve ON" : (isEnabledHeader ? "Selected" : "BIOS Auto"),
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(9, 3, 9, 3),
+                FontSize = 10.5,
+                BorderBrush = new SolidColorBrush(isEnabledHeader ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71)),
+                Foreground = new SolidColorBrush(isEnabledHeader ? Color.FromRgb(110, 231, 183) : Color.FromRgb(148, 163, 184)),
+            };
+            string idCopy = ch.Id;
+            modeBtn.Click += (_, _) =>
+            {
+                bool next = !pc.Config.EnabledChannels.Contains(idCopy);
+                pc.ToggleChannel(idCopy, next);
+                SyncPcFanConfigToStore();
+                if (pc.Config.Enabled)
+                {
+                    var t = _app.LatestTelemetry;
+                    pc.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
+                }
+                _lastPcFanSig = "";
+                RefreshPcFansUi();
+            };
+            DockPanel.SetDock(modeBtn, Dock.Right);
+            dp.Children.Add(modeBtn);
+
+            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock
+            {
+                Text = ch.Name,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            if (ch.PossiblePump)
+            {
+                left.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(42, 28, 10)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(120, 68, 15)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1, 5, 1),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = "PUMP?", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11)) },
+                });
+            }
+            string stats = ch.Rpm > 0 ? $"  •  {ch.Rpm:N0} RPM  ({ch.ControlPercent}%)" : $"  •  {ch.ControlPercent}%";
+            left.Children.Add(new TextBlock
+            {
+                Text = stats,
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            dp.Children.Add(left);
+
+            row.Child = dp;
+            PcFanChannelsPanel.Children.Add(row);
+        }
     }
 
     // ==================== OVERLAY & HOTKEYS ====================

@@ -358,8 +358,88 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Custom Profile Builder + Custom Fan Curve Row -->
+                            <!-- Crystal-Clear Side-by-Side Fan Control: GPU Fan vs PC / Case Fans -->
                             <Grid Margin="0,0,0,18">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="1.25*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- LEFT CARD: GPU FAN (Cyan Accent) -->
+                                <Border Grid.Column="0" Style="{StaticResource CardBorder}" BorderBrush="#1A3A4F">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <CheckBox x:Name="ChkFanCurve" DockPanel.Dock="Right" Content="" Style="{StaticResource ToggleSwitch}"
+                                                      VerticalAlignment="Center" Margin="8,0,0,0" Checked="ChkFanCurve_Changed" Unchecked="ChkFanCurve_Changed"/>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="GPU Fan" FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                                                <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="GRAPHICS CARD" FontSize="9" FontWeight="Bold" Foreground="#38BDF8"/>
+                                                </Border>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock x:Name="TxtGpuFanLive" Text="RTX GPU · Auto BIOS · 0% · 0°C" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,14"/>
+
+                                        <TextBlock x:Name="LblFanLow" Text="Low (45°C → 35%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,0,0,4"/>
+                                        <Slider x:Name="SliderFanLow" Minimum="30" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                        <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,12,0,4"/>
+                                        <Slider x:Name="SliderFanMid" Minimum="40" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                        <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,12,0,4"/>
+                                        <Slider x:Name="SliderFanHigh" Minimum="55" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                        <TextBlock Text="Auto-restores GPU BIOS fan curve when off or on exit." FontSize="11" Foreground="#64748B" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- RIGHT CARD: PC / CASE FANS (Emerald Accent) -->
+                                <Border Grid.Column="2" Style="{StaticResource CardBorder}" BorderBrush="#184238">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="Rescan" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,8,0" Click="BtnRescanPcFans_Click"/>
+                                                <CheckBox x:Name="ChkPcFanCurve" Content="" Style="{StaticResource ToggleSwitch}"
+                                                          VerticalAlignment="Center" Checked="ChkPcFanCurve_Changed" Unchecked="ChkPcFanCurve_Changed"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="PC &amp; Case Fans" FontSize="15" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                <Border Background="#0C2E24" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="MOTHERBOARD" FontSize="9" FontWeight="Bold" Foreground="#34D399"/>
+                                                </Border>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock x:Name="TxtPcFanLive" Text="Motherboard Super I/O • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
+
+                                        <!-- Temperature Source Selector -->
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="Temp Source:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button x:Name="BtnPcSrcMax" Content="Max (GPU+CPU)" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="max"/>
+                                                <Button x:Name="BtnPcSrcGpu" Content="GPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
+                                                <Button x:Name="BtnPcSrcCpu" Content="CPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Click="BtnPcFanSource_Click" Tag="cpu"/>
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <TextBlock x:Name="LblPcFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
+                                        <Slider x:Name="SliderPcFanLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                        <TextBlock x:Name="LblPcFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                        <Slider x:Name="SliderPcFanMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                        <TextBlock x:Name="LblPcFanHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                        <Slider x:Name="SliderPcFanHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                        <!-- Detected Motherboard Fan Headers (Live RPM + Per-Fan BIOS/Curve Toggle) -->
+                                        <TextBlock Text="Connected PC Fan Headers (click to switch BIOS Auto vs Curve)" FontSize="11" Foreground="#64748B" Margin="0,12,0,6"/>
+                                        <StackPanel x:Name="PcFanChannelsPanel"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Custom Profile Builder + Startup Watchdog Row -->
+                            <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="1.2*"/>
                                     <ColumnDefinition Width="16"/>
@@ -410,45 +490,20 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Custom Quiet Fan Curve (Toggle + Sliders Together) -->
+                                <!-- Startup & Watchdog Card -->
                                 <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                     <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <CheckBox x:Name="ChkFanCurve" DockPanel.Dock="Right" Content="" Style="{StaticResource ToggleSwitch}"
-                                                      VerticalAlignment="Center" Margin="10,0,0,0" Checked="ChkFanCurve_Changed" Unchecked="ChkFanCurve_Changed"/>
-                                            <TextBlock Text="Custom Quiet Fan Curve" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <DockPanel Margin="0,0,0,12">
+                                            <Button DockPanel.Dock="Right" Content="Save Current" Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5" Margin="8,0,0,0" Click="BtnSaveStartupProfile_Click"/>
+                                            <TextBlock Text="Startup &amp; Watchdog" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </DockPanel>
-                                        <TextBlock Text="Smooth GPU fan ramp based on temperature. Auto-restores BIOS fan control on exit." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
-
-                                        <TextBlock x:Name="LblFanLow" Text="Low (45°C → 35%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,0,0,4"/>
-                                        <Slider x:Name="SliderFanLow" Minimum="30" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                        <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,14,0,4"/>
-                                        <Slider x:Name="SliderFanMid" Minimum="40" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                        <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,14,0,4"/>
-                                        <Slider x:Name="SliderFanHigh" Minimum="55" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+                                        <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                        <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved profile (30s watchdog)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                        <CheckBox x:Name="ChkAdaptiveGuard" Content="Self-healing GPU crash guard (-15 MHz)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
+                                        <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="11.5" Foreground="#64748B" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Border>
                             </Grid>
-
-                            <!-- Startup & Watchdog Card -->
-                            <Border Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,12">
-                                        <Button DockPanel.Dock="Right" Content="Save Current as Startup" Style="{StaticResource GhostButton}" Padding="11,5" FontSize="11.5" Margin="12,0,0,0" Click="BtnSaveStartupProfile_Click"/>
-                                        <StackPanel>
-                                            <TextBlock Text="Startup &amp; Crash Watchdog" FontSize="15" FontWeight="SemiBold"/>
-                                            <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <WrapPanel>
-                                        <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,24,8" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                        <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved profile (30s watchdog)" Style="{StaticResource ToggleSwitch}" Margin="0,0,24,8" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                        <CheckBox x:Name="ChkAdaptiveGuard" Content="Self-healing GPU crash guard (-15 MHz auto-backoff)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,8" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
-                                    </WrapPanel>
-                                </StackPanel>
-                            </Border>
                         </StackPanel>
                     </ScrollViewer>
 

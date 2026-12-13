@@ -98,6 +98,30 @@ public sealed class FanCurveConfig
     public int FanHighPct { get; set; } = 85;
 }
 
+public sealed class PcFanConfig
+{
+    public bool Enabled { get; set; }
+    public string TempSource { get; set; } = "max"; // max | gpu | cpu
+    public int TempLowC { get; set; } = 45;
+    public int FanLowPct { get; set; } = 35;
+    public int TempMidC { get; set; } = 65;
+    public int FanMidPct { get; set; } = 60;
+    public int TempHighC { get; set; } = 80;
+    public int FanHighPct { get; set; } = 90;
+    /// <summary>Sensor identifiers explicitly enabled for custom curve control (unchecked channels stay on BIOS Auto).</summary>
+    public List<string> EnabledChannels { get; set; } = new();
+}
+
+public sealed class PcFanChannelInfo
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public int Rpm { get; init; }
+    public int ControlPercent { get; init; }
+    public bool IsControlled { get; init; }
+    public bool PossiblePump { get; init; }
+}
+
 public sealed class UpscalerDllInfo
 {
     public string Kind { get; init; } = "";

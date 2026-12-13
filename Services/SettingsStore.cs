@@ -11,6 +11,7 @@ public sealed class PersistedSettings
     public OverlayConfig Overlay { get; set; } = new();
     public FocusModeConfig Focus { get; set; } = new();
     public FanCurveConfig FanCurve { get; set; } = new();
+    public PcFanConfig PcFans { get; set; } = new();
     public StartupProfileConfig StartupProfile { get; set; } = new();
     public AdaptiveGuardConfig AdaptiveGuard { get; set; } = new();
     /// <summary>User-created named GPU profiles displayed directly on the Overview Undervolting card.</summary>
@@ -59,6 +60,8 @@ public sealed class SettingsStore
                     }
                     parsed.Focus ??= new FocusModeConfig();
                     parsed.FanCurve ??= new FanCurveConfig();
+                    parsed.PcFans ??= new PcFanConfig();
+                    parsed.PcFans.EnabledChannels ??= new List<string>();
                     parsed.StartupProfile ??= new StartupProfileConfig();
                     parsed.AdaptiveGuard ??= new AdaptiveGuardConfig();
                     parsed.CustomProfiles ??= new List<CustomGpuProfile>();

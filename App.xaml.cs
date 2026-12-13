@@ -25,6 +25,7 @@ public partial class App : System.Windows.Application
 
     public SettingsStore Store { get; private set; } = null!;
     public NvmlService Nvml { get; private set; } = null!;
+    public PcFanService PcFans { get; private set; } = null!;
     public FpsMonitorService FpsMonitor { get; private set; } = null!;
     public GameScannerService GameScanner { get; private set; } = null!;
     public HealthAuditService HealthAudit { get; private set; } = null!;
@@ -153,6 +154,9 @@ public partial class App : System.Windows.Application
             LearnedSafeMaxVfOffsetMhz = Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz
         };
         CopyFanCurve(Store.Settings.FanCurve, Nvml.FanCurve);
+        PcFans = new PcFanService(Nvml.CpuSensors);
+        CopyPcFanConfig(Store.Settings.PcFans, PcFans.Config);
+        if (PcFans.Config.Enabled) PcFans.SetEnabled(true);
 
         FpsMonitor = new FpsMonitorService(Store.DataDirectory);
         // Start PresentMon ETW immediately on launch (0.02% CPU / ~7 MB RAM idle) so the ETW session
@@ -261,6 +265,19 @@ public partial class App : System.Windows.Application
         dst.FanHighPct = src.FanHighPct;
     }
 
+    private static void CopyPcFanConfig(PcFanConfig src, PcFanConfig dst)
+    {
+        dst.Enabled = src.Enabled;
+        dst.TempSource = src.TempSource;
+        dst.TempLowC = src.TempLowC;
+        dst.FanLowPct = src.FanLowPct;
+        dst.TempMidC = src.TempMidC;
+        dst.FanMidPct = src.FanMidPct;
+        dst.TempHighC = src.TempHighC;
+        dst.FanHighPct = src.FanHighPct;
+        dst.EnabledChannels = new List<string>(src.EnabledChannels);
+    }
+
     private void StartWakeListener()
     {
         _wakeListenerCts = new CancellationTokenSource();
@@ -291,8 +308,8 @@ public partial class App : System.Windows.Application
 
         if (!anyUiVisible && !SessionLogger.IsRecording && !ProfileBenchmark.IsRunning)
         {
-            // Zero-waste tray mode: only touch NVML every 3s if a custom fan curve is actively driving fans
-            if (!Nvml.FanCurve.Enabled) return;
+            // Zero-waste tray mode: only touch NVML/SuperIO every 3s if a custom GPU or PC fan curve is actively driving fans
+            if (!Nvml.FanCurve.Enabled && !PcFans.Config.Enabled) return;
             _idleTickCounter++;
             if (_idleTickCounter % 3 != 0) return;
         }
@@ -304,8 +321,10 @@ public partial class App : System.Windows.Application
         if (inGameQuietPoll && _gameDetectTick % 3 != 0)
             return;
 
-        var snap = Nvml.Poll(FpsMonitor, ActiveGame?.ExeName, gameActive: ActiveGame != null, lightMode: !anyUiVisible);
+        var snap = Nvml.Poll(FpsMonitor, ActiveGame?.ExeName, gameActive: ActiveGame != null, lightMode: !anyUiVisible && !PcFans.Config.Enabled);
         LatestTelemetry = snap;
+        bool tuningUiVisible = MainWin.IsVisible && MainWin.WindowState != WindowState.Minimized;
+        PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: tuningUiVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
         ProfileBenchmark.RecordTick(snap, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), ActiveGame?.Name ?? snap.ActivePresentProcess);
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);
@@ -540,6 +559,12 @@ public partial class App : System.Windows.Application
     /// </summary>
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
+        if (e.Mode == PowerModes.Suspend)
+        {
+            // Hand PC & GPU fans cleanly back to BIOS before entering sleep
+            try { PcFans?.RestoreAllBiosDefaults(); } catch { }
+            return;
+        }
         if (e.Mode != PowerModes.Resume) return;
 
         Task.Run(async () =>
@@ -564,6 +589,12 @@ public partial class App : System.Windows.Application
 
                     if (Nvml.FanCurve.Enabled)
                         Nvml.SetFanCurveEnabled(true);
+
+                    if (PcFans.Config.Enabled)
+                    {
+                        PcFans.SetEnabled(true);
+                        PcFans.Tick(LatestTelemetry.TempC, LatestTelemetry.CpuTempC, LatestTelemetry.CpuTempAvailable, uiVisible: true, forceApply: true);
+                    }
 
                     if (FpsMonitor.IsInstalled && !FpsMonitor.UserPaused && !FpsMonitor.IsRunning)
                         FpsMonitor.Start();
@@ -704,6 +735,7 @@ public partial class App : System.Windows.Application
         Watchdog?.Dispose();
         FocusMode?.Dispose();
         FpsMonitor?.Dispose();
+        PcFans?.Dispose();
 
         // Clean hardware restore on graceful exit when Startup Auto-Apply is off so no stale GPU lock lingers!
         try
