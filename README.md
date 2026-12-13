@@ -59,7 +59,7 @@ To build release packages locally:
 
 ---
 
-## Key Features (100% Real Hardware & Telemetry — Zero Gimmicks)
+## Key Features (100% Real Hardware & Telemetry)
 
 ### 1. Unified 4-Profile GPU Undervolting & Power Control
 Every screen in Electron (**Overview**, **Undervolt & Fan**, **`Alt+E` Overlay**, **Game Profiles**, and **System Tray**) shares one clean, honest set of 4 hardware profiles:
