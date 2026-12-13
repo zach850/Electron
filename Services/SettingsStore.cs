@@ -1,0 +1,83 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using ElectronNative.Models;
+
+namespace ElectronNative.Services;
+
+public sealed class PersistedSettings
+{
+    public OverlayConfig Overlay { get; set; } = new();
+    public FocusModeConfig Focus { get; set; } = new();
+    public FanCurveConfig FanCurve { get; set; } = new();
+    public StartupProfileConfig StartupProfile { get; set; } = new();
+    public AdaptiveGuardConfig AdaptiveGuard { get; set; } = new();
+    /// <summary>Maps game ExeName (lowercase) -> GPU profile ID ("uv-cool", "uv-sweet", "uv-perf", "max-perf").</summary>
+    public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class SettingsStore
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    private readonly string _settingsPath;
+
+    public string DataDirectory { get; }
+    public PersistedSettings Settings { get; private set; }
+
+    public SettingsStore()
+    {
+        DataDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ElectronNative");
+        Directory.CreateDirectory(DataDirectory);
+        _settingsPath = Path.Combine(DataDirectory, "settings.json");
+        Settings = Load();
+    }
+
+    private PersistedSettings Load()
+    {
+        try
+        {
+            if (File.Exists(_settingsPath))
+            {
+                var json = File.ReadAllText(_settingsPath);
+                var parsed = JsonSerializer.Deserialize<PersistedSettings>(json);
+                if (parsed != null)
+                {
+                    parsed.Overlay ??= new OverlayConfig();
+                    // Upgrade old 3-key defaults automatically to the effortless F9 / Alt+E + subtle bar defaults
+                    if (parsed.Overlay.HudHotkey == "Alt+Shift+O" && parsed.Overlay.PanelHotkey == "Alt+Shift+G")
+                    {
+                        parsed.Overlay.HudHotkey = "F9";
+                        parsed.Overlay.PanelHotkey = "Alt+E";
+                        parsed.Overlay.DetailedLayout = false;
+                        parsed.Overlay.ShowSparkline = false;
+                        parsed.Overlay.Opacity = 0.78;
+                    }
+                    parsed.Focus ??= new FocusModeConfig();
+                    parsed.FanCurve ??= new FanCurveConfig();
+                    parsed.StartupProfile ??= new StartupProfileConfig();
+                    parsed.AdaptiveGuard ??= new AdaptiveGuardConfig();
+                    parsed.PerGameProfiles = parsed.PerGameProfiles != null
+                        ? new Dictionary<string, string>(parsed.PerGameProfiles, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    return parsed;
+                }
+            }
+        }
+        catch { }
+
+        return new PersistedSettings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDirectory);
+            File.WriteAllText(_settingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
+        }
+        catch { }
+    }
+}

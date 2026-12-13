@@ -1,0 +1,12 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+*.log
+*.cer
+*.pfx
+*.zip
+Thumbs.db
+.DS_Store

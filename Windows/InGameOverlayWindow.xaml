@@ -1,0 +1,171 @@
+<Window x:Class="ElectronNative.Windows.InGameOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        Width="780"
+        Height="490"
+        ResizeMode="NoResize">
+    <Border Background="#F0070A13"
+            BorderBrush="#6622D3EE"
+            BorderThickness="1.2"
+            CornerRadius="16"
+            Padding="22">
+        <Border.Effect>
+            <DropShadowEffect Color="#000000" BlurRadius="32" ShadowDepth="0" Opacity="0.8"/>
+        </Border.Effect>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Top Header -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,14">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                    <Border Background="#164E63" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="8" Padding="8,4" Margin="0,0,10,0">
+                        <TextBlock Text="⚡ ELECTRON IN-GAME DATA" FontSize="11" FontWeight="Bold" Foreground="#22D3EE"/>
+                    </Border>
+                    <TextBlock x:Name="TxtGpuTitle" Text="NVIDIA GeForce RTX 3070" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtSelfRam" Text=" • 24 MB RAM" FontSize="11.5" Foreground="#34D399" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
+                    <Button x:Name="BtnToggleHud" Content="Toggle Corner HUD" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnToggleHud_Click"/>
+                    <Button Content="Close (ESC)" Style="{StaticResource GhostButton}" Click="BtnClose_Click"/>
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Bottleneck Doctor Alert Banner -->
+            <Border x:Name="BannerBorder" Grid.Row="1" Background="#0D1929" BorderBrush="#2234D399"
+                    BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,14">
+                <DockPanel>
+                    <TextBlock x:Name="TxtDiagBadge" DockPanel.Dock="Left" Text="● OPTIMAL" FontSize="11"
+                               FontWeight="Bold" Foreground="#34D399" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                    <StackPanel>
+                        <TextBlock x:Name="TxtDiagTitle" Text="Thermals, VRAM &amp; System Balance Optimal" FontSize="12.5" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="TxtDiagDetail" Text="Zero bottlenecks detected." FontSize="11" Foreground="#94A3B8" Margin="0,1,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- Middle Telemetry Grid + Rolling Charts -->
+            <Grid Grid.Row="2" Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.1*"/>
+                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="1*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Left: Metric Cards -->
+                <UniformGrid Grid.Column="0" Columns="2" Rows="3">
+                    <Border Style="{StaticResource CardBorder}" Margin="0,0,6,6" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="GPU LOAD / CLOCK" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValGpuLoad" Text="0%" FontSize="22" FontWeight="Bold" Foreground="#22D3EE"/>
+                            <TextBlock x:Name="SubClock" Text="0 MHz • P0" FontSize="11" Foreground="#94A3B8"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="6,0,0,6" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="THERMALS / FAN" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValTemp" Text="0°C" FontSize="22" FontWeight="Bold" Foreground="#34D399"/>
+                            <TextBlock x:Name="SubFan" Text="Fan 0% • Auto" FontSize="11" Foreground="#94A3B8"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="0,3,6,3" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="GPU POWER" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValPower" Text="0 W" FontSize="22" FontWeight="Bold" Foreground="#F8FAFC"/>
+                            <TextBlock x:Name="SubPowerLim" Text="Limit 220 W" FontSize="11" Foreground="#94A3B8"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="6,3,0,3" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="VRAM USAGE" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValVram" Text="0.0 GB" FontSize="22" FontWeight="Bold" Foreground="#A78BFA"/>
+                            <TextBlock x:Name="SubVram" Text="of 8.0 GB" FontSize="11" Foreground="#94A3B8"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="0,6,6,0" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="CPU / SYSTEM RAM" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValCpu" Text="0%" FontSize="20" FontWeight="Bold" Foreground="#F59E0B"/>
+                            <TextBlock x:Name="SubRam" Text="RAM 0 / 32 GB" FontSize="11" Foreground="#94A3B8"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CardBorder}" Margin="6,6,0,0" Padding="12">
+                        <StackPanel>
+                            <TextBlock Text="LIVE FPS / 1% LOW" FontSize="10" Foreground="#64748B"/>
+                            <TextBlock x:Name="ValFps" Text="—" FontSize="20" FontWeight="Bold" Foreground="#34D399"/>
+                            <TextBlock x:Name="SubFps" Text="Enable PresentMon in Overlay tab" FontSize="10.5" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Border>
+                </UniformGrid>
+
+                <!-- Right: Live Rolling Graphs -->
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="10"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Padding="12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                <TextBlock Text="GPU UTILIZATION (60s)" FontSize="10" FontWeight="Bold" Foreground="#94A3B8"/>
+                                <TextBlock x:Name="LblGraphGpu" Text="0%" FontSize="11" FontWeight="Bold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                            </DockPanel>
+                            <Canvas x:Name="GpuGraphCanvas" Grid.Row="1" Background="#070B14" ClipToBounds="True">
+                                <Polyline x:Name="GpuGraphLine" Stroke="#22D3EE" StrokeThickness="2" StrokeLineJoin="Round"/>
+                            </Canvas>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="2" Style="{StaticResource CardBorder}" Padding="12">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                <TextBlock Text="GPU TEMPERATURE (60s)" FontSize="10" FontWeight="Bold" Foreground="#94A3B8"/>
+                                <TextBlock x:Name="LblGraphTemp" Text="0°C" FontSize="11" FontWeight="Bold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                            </DockPanel>
+                            <Canvas x:Name="TempGraphCanvas" Grid.Row="1" Background="#070B14" ClipToBounds="True">
+                                <Polyline x:Name="TempGraphLine" Stroke="#34D399" StrokeThickness="2" StrokeLineJoin="Round"/>
+                            </Canvas>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- Bottom Quick GPU Profile Switcher & 15s Benchmark -->
+            <Border Grid.Row="3" Background="#0B111E" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="10" Padding="12,9">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="UNDERVOLTING:" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnOvStock" Content="Stock" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnStock_Click"/>
+                        <Button x:Name="BtnOvQuiet" Content="Quiet" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnQuiet_Click"/>
+                        <Button x:Name="BtnOvBalanced" Content="Balanced" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnBalanced_Click"/>
+                        <Button x:Name="BtnOvMax" Content="Max Power" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,10,0" Click="BtnMax_Click"/>
+                        <Button x:Name="BtnOvBench" Content="Benchmark 15s" Style="{StaticResource PrimaryButton}" Padding="11,5" Click="BtnBench_Click"/>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtQuickStatus" DockPanel.Dock="Right" Text="Click outside or press ESC to return to game"
+                               FontSize="11" Foreground="#64748B" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="10,0,0,0"/>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

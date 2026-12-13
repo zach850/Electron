@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using ElectronNative.Models;
+using ElectronNative.Services;
+
+namespace ElectronNative.Windows;
+
+public partial class InGameOverlayWindow : Window
+{
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    private readonly App _app;
+
+    public InGameOverlayWindow(App app)
+    {
+        _app = app;
+        InitializeComponent();
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                Hide();
+                e.Handled = true;
+            }
+        };
+
+        Deactivated += (_, _) =>
+        {
+            if (IsVisible) Hide();
+        };
+    }
+
+    public void ShowCentered()
+    {
+        var work = SystemParameters.WorkArea;
+        Left = work.Left + (work.Width - Width) / 2;
+        Top = work.Top + (work.Height - Height) / 2;
+        Show();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        Activate();
+    }
+
+    public void UpdateTelemetry(TelemetrySnapshot t, IReadOnlyList<TelemetrySnapshot> history)
+    {
+        TxtGpuTitle.Text = _app.ActiveGame != null
+            ? $"{_app.ActiveGame.Name}  •  {t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase)}"
+            : t.GpuName;
+        TxtSelfRam.Text = $" • Electron {t.SelfRamMb:F0} MB";
+        BtnToggleHud.Content = _app.CornerHud.IsVisible ? "Hide Corner HUD" : "Show Corner HUD";
+
+        ValGpuLoad.Text = $"{t.GpuLoadPercent}%";
+        SubClock.Text = $"{t.CoreClockMhz} MHz • {t.PState}";
+        ValTemp.Text = $"{t.TempC}°C";
+        ValTemp.Foreground = t.TempC >= 82
+            ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+            : t.TempC >= 74
+                ? new SolidColorBrush(Color.FromRgb(245, 158, 11))
+                : new SolidColorBrush(Color.FromRgb(52, 211, 153));
+        SubFan.Text = t.HotspotTempC > 0
+            ? $"Hotspot {t.HotspotTempC:F0}°C • Fan {t.FanPercent}%"
+            : $"Fan {t.FanPercent}% • {(_app.Nvml.FanCurve.Enabled ? "Custom Curve" : "Auto")}";
+        ValPower.Text = $"{t.PowerDrawW:F0} W";
+        SubPowerLim.Text = t.VoltageMv > 0
+            ? $"{t.VoltageMv:F0} mV • Limit {t.PowerLimitW} W"
+            : $"Limit {t.PowerLimitW} W (Max {t.PowerMaxW}W)";
+        ValVram.Text = $"{t.VramUsedMb / 1024.0:F1} GB";
+        SubVram.Text = $"of {t.VramTotalMb / 1024.0:F0} GB ({(t.VramTotalMb > 0 ? Math.Round(t.VramUsedMb * 100.0 / t.VramTotalMb) : 0)}%)";
+        ValCpu.Text = t.CpuTempAvailable ? $"{t.CpuLoadPercent}% • {t.CpuTempC:F0}°C" : $"{t.CpuLoadPercent}%";
+        SubRam.Text = $"RAM {t.RamUsedGb:F1} / {t.RamTotalGb:F0} GB";
+
+        if (t.FpsCurrent > 0)
+        {
+            ValFps.Text = $"{t.FpsCurrent:F0} FPS";
+            SubFps.Text = t.GpuBusyMs > 0.1
+                ? $"1%: {t.FpsOnePercentLow:F0} • Frame {t.FrametimeMs:F1}ms • GPU {t.GpuBusyMs:F1}ms"
+                : $"1% Low: {t.FpsOnePercentLow:F0} • {t.FrametimeMs:F1} ms";
+        }
+        else
+        {
+            ValFps.Text = "—";
+            SubFps.Text = _app.FpsMonitor.IsBlockedByAntiCheat
+                ? "Anti-cheat locked ETW — restart game w/ Electron open"
+                : (_app.FpsMonitor.IsRunning ? "Waiting for 3D game..." : "PresentMon off (Overlay tab)");
+        }
+
+        // Live Game Optimizer / Bottleneck Doctor banner
+        var plan = _app.GameOptimizer.BuildPlan(_app.ActiveGame, t, _app.OptimizationGoal);
+        var topTip = plan.Tips.FirstOrDefault();
+        TxtDiagTitle.Text = _app.ActiveGame != null
+            ? $"{plan.BottleneckBadge} — {plan.LiveDiagnosis}"
+            : NvmlService.Diagnose(t).First().Title;
+        TxtDiagDetail.Text = topTip != null
+            ? $"Tip ({plan.GoalLabel}): {topTip.Setting} → {topTip.Recommendation}"
+            : NvmlService.Diagnose(t).First().Detail;
+
+        string sev = _app.ActiveGame != null ? plan.BottleneckSeverity : NvmlService.Diagnose(t).First().Severity;
+        if (sev == "critical")
+        {
+            TxtDiagBadge.Text = "● CRITICAL";
+            TxtDiagBadge.Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133));
+            BannerBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(90, 251, 113, 133));
+        }
+        else if (sev == "warn")
+        {
+            TxtDiagBadge.Text = "● ADVISORY";
+            TxtDiagBadge.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+            BannerBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(90, 245, 158, 11));
+        }
+        else
+        {
+            TxtDiagBadge.Text = $"● {plan.BottleneckBadge}";
+            TxtDiagBadge.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            BannerBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(80, 52, 211, 153));
+        }
+
+        LblGraphGpu.Text = $"{t.GpuLoadPercent}%";
+        LblGraphTemp.Text = $"{t.TempC}°C";
+        RenderGraph(GpuGraphCanvas, GpuGraphLine, history.Select(x => (double)x.GpuLoadPercent).ToList(), 0, 100);
+        RenderGraph(TempGraphCanvas, TempGraphLine, history.Select(x => (double)x.TempC).ToList(), 25, 95);
+        SyncOverlayProfileButtons();
+    }
+
+    private void SyncOverlayProfileButtons()
+    {
+        string g = NvmlService.NormalizeProfileId(_app.OptimizationGoal);
+        BtnOvStock.BorderBrush = new SolidColorBrush(g == "stock" ? Color.FromRgb(226, 232, 240) : Color.FromRgb(35, 48, 71));
+        BtnOvQuiet.BorderBrush = new SolidColorBrush(g == "quiet-uv" ? Color.FromRgb(56, 189, 248) : Color.FromRgb(35, 48, 71));
+        BtnOvBalanced.BorderBrush = new SolidColorBrush(g == "balanced-uv" ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
+        BtnOvMax.BorderBrush = new SolidColorBrush(g == "max-power" ? Color.FromRgb(167, 139, 250) : Color.FromRgb(35, 48, 71));
+
+        var forecasts = _app.GameOptimizer.EstimateAllProfiles(
+            _app.LatestTelemetry, _app.Nvml, _app.ProfileBenchmark, _app.ActiveGame?.Name, g);
+        string LabelWithFps(string id, string baseName)
+        {
+            var f = forecasts.FirstOrDefault(x => x.ProfileId == id);
+            if (f == null || (!f.IsMeasured && !f.IsLiveEstimate)) return baseName;
+            string compact = f.PrimaryFpsText.Replace(" FPS", "");
+            return $"{baseName} ({compact})";
+        }
+        BtnOvStock.Content = LabelWithFps("stock", "Stock");
+        BtnOvQuiet.Content = LabelWithFps("quiet-uv", "Quiet");
+        BtnOvBalanced.Content = LabelWithFps("balanced-uv", "Balanced");
+        BtnOvMax.Content = LabelWithFps("max-power", "Max Power");
+
+        var bench = _app.ProfileBenchmark;
+        if (bench.IsRunning)
+        {
+            BtnOvBench.Content = $"Sampling ({bench.RemainingSeconds}s)";
+            TxtQuickStatus.Text = $"Recording {bench.ActiveProfileLabel} ({bench.RemainingSeconds}s left) — press ESC to keep playing";
+            TxtQuickStatus.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+        }
+        else
+        {
+            BtnOvBench.Content = "Benchmark 15s";
+        }
+    }
+
+    private static void RenderGraph(System.Windows.Controls.Canvas canvas, System.Windows.Shapes.Polyline line,
+        IReadOnlyList<double> values, double minVal, double maxVal)
+    {
+        if (values.Count < 2) return;
+        double w = canvas.ActualWidth > 10 ? canvas.ActualWidth : 310;
+        double h = canvas.ActualHeight > 10 ? canvas.ActualHeight : 88;
+        var pts = new PointCollection(values.Count);
+        for (int i = 0; i < values.Count; i++)
+        {
+            double x = (double)i / (values.Count - 1) * w;
+            double norm = Math.Clamp((values[i] - minVal) / Math.Max(1, maxVal - minVal), 0, 1);
+            double y = h - norm * (h - 6) - 3;
+            pts.Add(new Point(x, y));
+        }
+        line.Points = pts;
+    }
+
+    private void ApplyOverlayProfile(string profileId)
+    {
+        var res = _app.ApplyUnifiedProfile(profileId);
+        SyncOverlayProfileButtons();
+        TxtQuickStatus.Text = res.Message;
+        TxtQuickStatus.Foreground = res.Ok
+            ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
+            : new SolidColorBrush(Color.FromRgb(245, 158, 11));
+    }
+
+    private void BtnStock_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("stock");
+    private void BtnQuiet_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("quiet-uv");
+    private void BtnBalanced_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("balanced-uv");
+    private void BtnMax_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("max-power");
+    private void BtnBench_Click(object sender, RoutedEventArgs e)
+    {
+        var (started, msg) = _app.StartProfileBenchmark();
+        SyncOverlayProfileButtons();
+        TxtQuickStatus.Text = msg;
+        TxtQuickStatus.Foreground = started
+            ? new SolidColorBrush(Color.FromRgb(34, 211, 238))
+            : new SolidColorBrush(Color.FromRgb(245, 158, 11));
+    }
+    private void BtnToggleHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
+    private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
+}

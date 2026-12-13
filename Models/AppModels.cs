@@ -1,0 +1,325 @@
+using System;
+using System.Collections.Generic;
+
+namespace ElectronNative.Models;
+
+public sealed class TelemetrySnapshot
+{
+    public DateTime Timestamp { get; init; } = DateTime.Now;
+    public string Vendor { get; init; } = "unknown";
+    public string GpuName { get; init; } = "Detecting GPU...";
+    public string DriverVersion { get; init; } = "N/A";
+    public string PcieLink { get; init; } = "";
+    public int TempC { get; init; }
+    public double HotspotTempC { get; init; }
+    public double VoltageMv { get; init; }
+    public int FanPercent { get; init; }
+    public int GpuLoadPercent { get; init; }
+    public int MemLoadPercent { get; init; }
+    public int VramUsedMb { get; init; }
+    public int VramTotalMb { get; init; }
+    public double PowerDrawW { get; init; }
+    public int PowerLimitW { get; init; }
+    public int PowerMinW { get; init; }
+    public int PowerDefaultW { get; init; }
+    public int PowerMaxW { get; init; }
+    public int CoreClockMhz { get; init; }
+    public int CoreClockMaxMhz { get; init; }
+    public int MemClockMhz { get; init; }
+    public int CoreVfOffsetMhz { get; init; }
+    public int MemVfOffsetMhz { get; init; }
+    public int CoreVfMinMhz { get; init; }
+    public int CoreVfMaxMhz { get; init; }
+    public bool SupportsVfOffset { get; init; }
+    public string PState { get; init; } = "P0";
+    public string? ThrottleReason { get; init; }
+    public bool DirectNvml { get; init; }
+
+    // CPU & System RAM (native Win32 GetSystemTimes + GlobalMemoryStatusEx + CallNtPowerInformation)
+    public string CpuName { get; init; } = "Desktop CPU";
+    public int CpuLoadPercent { get; init; }
+    public int CpuClockMhz { get; init; }
+    public double CpuTempC { get; init; }
+    public bool CpuTempAvailable { get; init; }
+    public double RamUsedGb { get; init; }
+    public double RamTotalGb { get; init; }
+
+    // Optional PresentMon real-time FPS / Frametime / GPU Busy metrics (Gamers Nexus method!)
+    public double FpsCurrent { get; init; }
+    public double FpsOnePercentLow { get; init; }
+    public double FrametimeMs { get; init; }
+    public double GpuBusyMs { get; init; }
+    public double CpuBusyMs { get; init; }
+    public string? ActivePresentProcess { get; init; }
+
+    // Self-overhead transparency metric (real process Working Set in MB!)
+    public double SelfRamMb { get; init; }
+}
+
+public sealed class BottleneckDiagnostic
+{
+    public string Severity { get; init; } = "ok"; // ok | warn | critical
+    public string Title { get; init; } = "";
+    public string Detail { get; init; } = "";
+    public string Action { get; init; } = "";
+}
+
+public sealed class GpuProfilePreset
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Badge { get; init; } = "";
+    public int PowerLimitPct { get; init; }
+    public int CoreVfOffsetMhz { get; init; }
+    public int MaxClockMhz { get; init; }
+    public int MemVfOffsetMhz { get; init; }
+    public string EstimatedSavings { get; init; } = "";
+    public string Description { get; init; } = "";
+}
+
+public sealed class SmartUndervoltRecommendation
+{
+    public string Architecture { get; init; } = "NVIDIA GPU";
+    public string GpuName { get; init; } = "";
+    public int StockDefaultPowerW { get; init; }
+    public int StockMaxBoostMhz { get; init; }
+    public List<GpuProfilePreset> Presets { get; init; } = new();
+    public string Explanation { get; init; } = "";
+}
+
+public sealed class FanCurveConfig
+{
+    public bool Enabled { get; set; }
+    public int TempLowC { get; set; } = 45;
+    public int FanLowPct { get; set; } = 35;
+    public int TempMidC { get; set; } = 65;
+    public int FanMidPct { get; set; } = 60;
+    public int TempHighC { get; set; } = 78;
+    public int FanHighPct { get; set; } = 85;
+}
+
+public sealed class UpscalerDllInfo
+{
+    public string Kind { get; init; } = "";
+    public string Label { get; init; } = "";
+    public string FileName { get; init; } = "";
+    public string FilePath { get; init; } = "";
+    public string Version { get; init; } = "Unknown";
+    public double SizeMb { get; init; }
+    public bool HasBackup { get; init; }
+    public bool IsOutdated { get; init; }
+}
+
+public sealed class DiscoveredGame
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Launcher { get; init; } = "steam";
+    public string InstallDir { get; init; } = "";
+    public string? ExeName { get; init; }
+    public double? SizeGb { get; init; }
+    public List<string> AntiCheatDetected { get; init; } = new();
+    public bool ModSafe => AntiCheatDetected.Count == 0;
+    public List<UpscalerDllInfo> Upscalers { get; init; } = new();
+}
+
+public sealed class HealthCheckItem
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Category { get; init; } = "";
+    public string Status { get; init; } = "optimal"; // optimal | warn | action
+    public string CurrentValue { get; init; } = "";
+    public string RecommendedValue { get; init; } = "";
+    public string Impact { get; init; } = "";
+    public string TransparencyNote { get; init; } = "";
+    public bool CanAutoFix { get; init; }
+    public bool RequiresRestart { get; init; }
+}
+
+public sealed class HealthAuditReport
+{
+    public int Score { get; init; }
+    public bool HasSnapshot { get; init; }
+    public string? SnapshotDate { get; init; }
+    public int ShaderCacheMb { get; init; }
+    public List<HealthCheckItem> Items { get; init; } = new();
+}
+
+public sealed class OverlayConfig
+{
+    public string HudHotkey { get; set; } = "F9";
+    public string PanelHotkey { get; set; } = "Alt+E";
+    public string Position { get; set; } = "top-right"; // top-left | top-right | bottom-left | bottom-right
+    public bool DetailedLayout { get; set; } = false; // false = ultra-subtle single-line strip (default!)
+    public bool ShowSparkline { get; set; } = false;
+    public double Opacity { get; set; } = 1.0; // 1.0 = pure Hardware MPO (zero WS_EX_LAYERED DirectFlip penalty!)
+}
+
+public sealed class FocusModeConfig
+{
+    public bool Enabled { get; set; }
+    public bool AutoSwitchPowerPlan { get; set; } = true;
+    public bool BoostGamePriority { get; set; } = false; // Optional: blocked by EAC/Vanguard on multiplayer titles
+    public bool AutoShowCornerHud { get; set; }
+    public string AutoGpuProfileId { get; set; } = "";
+    public List<string> CustomExes { get; set; } = new();
+}
+
+public sealed class StartupProfileConfig
+{
+    public bool ApplyOnStartup { get; set; }
+    public bool LaunchWithWindows { get; set; }
+    public string SavedLabel { get; set; } = "Factory Stock";
+    public int CoreVfOffsetMhz { get; set; }
+    public int MaxClockMhz { get; set; }
+    public int PowerLimitW { get; set; }
+    public int MemVfOffsetMhz { get; set; }
+}
+
+public sealed class AdaptiveGuardConfig
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>0 = no learned cap yet; >0 = learned rock-solid max Core V/F offset for this GPU silicon.</summary>
+    public int LearnedSafeMaxVfOffsetMhz { get; set; }
+    public int LearnedSafeMaxMemOffsetMhz { get; set; } = 1000;
+    public int TotalAutoAdjustments { get; set; }
+    public string? LastAdjustmentNote { get; set; }
+}
+
+public sealed class ActiveGameInfo
+{
+    public string Name { get; init; } = "";
+    public string ExeName { get; init; } = "";
+    public int ProcessId { get; init; }
+    public string Launcher { get; init; } = "pc";
+    public string Genre { get; init; } = "PC Game";
+    public bool ModSafe { get; init; } = true;
+    public string? DlssVersion { get; init; }
+    public bool HasFsr { get; init; }
+    public bool HasXess { get; init; }
+    public DateTime DetectedAt { get; init; } = DateTime.Now;
+}
+
+public sealed class OptimizationTip
+{
+    public string Setting { get; init; } = "";
+    public string Recommendation { get; init; } = "";
+    public string Reason { get; init; } = "";
+}
+
+public sealed class GameOptimizationPlan
+{
+    public string Goal { get; init; } = "balanced"; // max-fps | balanced | best-graphics
+    public string GoalLabel { get; init; } = "Balanced";
+    public string BottleneckBadge { get; init; } = "READY";
+    public string BottleneckSeverity { get; init; } = "ok"; // ok | warn | critical
+    public string LiveDiagnosis { get; init; } = "";
+    public string RecommendedGpuProfileId { get; init; } = "uv-sweet";
+    public string RecommendedGpuProfileName { get; init; } = "Smart Sweet-Spot UV";
+    public List<OptimizationTip> Tips { get; init; } = new();
+}
+
+public sealed class UeGameConfigInfo
+{
+    public string FolderKey { get; init; } = "";
+    public string DisplayName { get; init; } = "";
+    public string IniPath { get; init; } = "";
+    public bool HasBackup { get; init; }
+    public string CurrentSummary { get; init; } = "";
+    public int ShadowQuality { get; init; } = -1;
+    public int GiQuality { get; init; } = -1;
+    public int EffectsQuality { get; init; } = -1;
+    public int TextureQuality { get; init; } = -1;
+}
+
+public sealed class NvidiaDrsStatus
+{
+    public bool Available { get; init; }
+    public bool DlssTransformerEnabled { get; init; }
+    public uint FrameRateLimitFps { get; init; }
+    public bool LowLatencyEnabled { get; init; }
+    public bool MaxPerfPowerEnabled { get; init; }
+    public int RecommendedVrrCapFps { get; init; }
+    public int MonitorMaxHz { get; init; }
+}
+
+public sealed class VaultDllEntry
+{
+    public string Kind { get; init; } = ""; // dlss | dlssg | dlssd | fsr | xess
+    public string FileName { get; init; } = "";
+    public string Version { get; init; } = "";
+    public string VaultPath { get; init; } = "";
+    public string SignerName { get; init; } = "";
+    public bool IsVerifiedSigned { get; init; }
+}
+
+public sealed class GameSessionRecord
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..8];
+    public string GameName { get; init; } = "";
+    public string GpuProfile { get; init; } = "Stock";
+    public DateTime StartedAt { get; init; } = DateTime.Now;
+    public DateTime EndedAt { get; init; } = DateTime.Now;
+    public int DurationSeconds { get; init; }
+    public double AvgFps { get; init; }
+    public double OnePercentLowFps { get; init; }
+    public double AvgFrametimeMs { get; init; }
+    public double AvgGpuTempC { get; init; }
+    public int MaxGpuTempC { get; init; }
+    public double MaxHotspotC { get; init; }
+    public double AvgPowerW { get; init; }
+    public double AvgVoltageMv { get; init; }
+    public int StutterCount { get; init; }
+    public int CpuStutters { get; init; }
+    public int GpuStutters { get; init; }
+    public int VramStutters { get; init; }
+    public double WorstSpikeMs { get; init; }
+    public string StutterDiagnosis { get; init; } = "Smooth — no stutters detected";
+    public double EnergyWh => Math.Round(AvgPowerW * (DurationSeconds / 3600.0), 2);
+}
+
+public sealed class UndervoltBenchmarkResult
+{
+    public string PresetName { get; init; } = "";
+    public bool WasLoadTested { get; init; }
+    public int AppliedVfOffsetMhz { get; init; }
+    public int AppliedClockCapMhz { get; init; }
+    public int AppliedPowerW { get; init; }
+
+    public double StockPowerW { get; init; }
+    public int StockTempC { get; init; }
+    public double StockHotspotC { get; init; }
+    public double StockVoltageMv { get; init; }
+    public int StockClockMhz { get; init; }
+    public double StockScore { get; init; }
+
+    public double UvPowerW { get; init; }
+    public int UvTempC { get; init; }
+    public double UvHotspotC { get; init; }
+    public double UvVoltageMv { get; init; }
+    public int UvClockMhz { get; init; }
+    public double UvScore { get; init; }
+
+    public double PowerSavedW => Math.Round(StockPowerW - UvPowerW, 1);
+    public int TempDroppedC => StockTempC - UvTempC;
+    public double VoltageDroppedMv => Math.Round(StockVoltageMv - UvVoltageMv, 0);
+    public double PerfRetainedPct => StockScore > 0 ? Math.Round((UvScore / StockScore) * 100.0, 1) : 100.0;
+}
+
+public sealed class ProfileBenchmarkEntry
+{
+    public string GameName { get; init; } = "Live Load";
+    public string ProfileId { get; init; } = "stock";
+    public string ProfileLabel { get; init; } = "Stock";
+    public double AvgFps { get; init; }
+    public double OnePercentLowFps { get; init; }
+    public double AvgPowerW { get; init; }
+    public int AvgTempC { get; init; }
+    public int AvgClockMhz { get; init; }
+    public int AvgVoltageMv { get; init; }
+    public int SampleCount { get; init; }
+    public int DurationSeconds { get; init; }
+    public bool IsManual15s { get; init; }
+    public DateTime CapturedAt { get; init; } = DateTime.Now;
+}
