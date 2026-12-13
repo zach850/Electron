@@ -412,27 +412,62 @@
                                         </DockPanel>
                                         <TextBlock x:Name="TxtPcFanLive" Text="Motherboard Super I/O • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
 
-                                        <!-- Temperature Source Selector -->
-                                        <DockPanel Margin="0,0,0,10">
-                                            <TextBlock Text="Temp Source:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <StackPanel Orientation="Horizontal">
-                                                <Button x:Name="BtnPcSrcMax" Content="Max (GPU+CPU)" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="max"/>
-                                                <Button x:Name="BtnPcSrcGpu" Content="GPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
-                                                <Button x:Name="BtnPcSrcCpu" Content="CPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Click="BtnPcFanSource_Click" Tag="cpu"/>
+                                        <!-- Shared vs Individual Fan Target Header -->
+                                        <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10">
+                                            <StackPanel>
+                                                <DockPanel>
+                                                    <Button x:Name="BtnPcFanBackShared" DockPanel.Dock="Right" Visibility="Collapsed" Content="← All (Shared)" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
+                                                    <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: All Shared Fans" FontSize="12" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                </DockPanel>
+
+                                                <!-- Shown when an individual fan header is selected -->
+                                                <StackPanel x:Name="PcFanIndividualPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                                                    <DockPanel Margin="0,0,0,8">
+                                                        <Button DockPanel.Dock="Right" Content="Rename" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="10.5" Margin="6,0,0,0" Click="BtnPcFanSaveName_Click"/>
+                                                        <TextBox x:Name="TxtPcFanRename" Style="{StaticResource DarkTextBox}" Padding="8,4" FontSize="11.5" ToolTip="Custom fan label (e.g. Kraken Rad, Front Intake)"/>
+                                                    </DockPanel>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button x:Name="BtnPcModeShared" Content="Shared Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="shared"/>
+                                                        <Button x:Name="BtnPcModeCurve" Content="Own Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="custom-curve"/>
+                                                        <Button x:Name="BtnPcModeFixed" Content="Fixed %" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Click="BtnPcFanMode_Click" Tag="fixed"/>
+                                                    </StackPanel>
+                                                </StackPanel>
                                             </StackPanel>
-                                        </DockPanel>
+                                        </Border>
 
-                                        <TextBlock x:Name="LblPcFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
-                                        <Slider x:Name="SliderPcFanLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                        <!-- Fixed Speed Panel (Great for AIO Pumps like NZXT Kraken X3!) -->
+                                        <StackPanel x:Name="PcFanFixedPanel" Visibility="Collapsed" Margin="0,0,0,6">
+                                            <DockPanel Margin="0,0,0,4">
+                                                <TextBlock Text="Fixed Speed (Constant)" FontSize="12" Foreground="#CBD5E1"/>
+                                                <TextBlock x:Name="LblPcFanFixed" Text="75%" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                                            </DockPanel>
+                                            <Slider x:Name="SliderPcFanFixed" Minimum="20" Maximum="100" Value="75" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanFixedSlider_Changed"/>
+                                            <TextBlock Text="Steady constant speed — ideal for AIO water pumps or quiet fixed exhaust." FontSize="11" Foreground="#64748B" Margin="0,4,0,0"/>
+                                        </StackPanel>
 
-                                        <TextBlock x:Name="LblPcFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
-                                        <Slider x:Name="SliderPcFanMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                        <!-- Curve Sliders Panel (Shared or Individual Own Curve) -->
+                                        <StackPanel x:Name="PcFanCurveSlidersPanel">
+                                            <DockPanel Margin="0,0,0,10">
+                                                <TextBlock Text="Temp Source:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <Button x:Name="BtnPcSrcMax" Content="Max (GPU+CPU)" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="max"/>
+                                                    <Button x:Name="BtnPcSrcGpu" Content="GPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
+                                                    <Button x:Name="BtnPcSrcCpu" Content="CPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Click="BtnPcFanSource_Click" Tag="cpu"/>
+                                                </StackPanel>
+                                            </DockPanel>
 
-                                        <TextBlock x:Name="LblPcFanHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
-                                        <Slider x:Name="SliderPcFanHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                            <TextBlock x:Name="LblPcFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
+                                            <Slider x:Name="SliderPcFanLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
 
-                                        <!-- Detected Motherboard Fan Headers (Live RPM + Per-Fan BIOS/Curve Toggle) -->
-                                        <TextBlock Text="Connected PC Fan Headers (click to switch BIOS Auto vs Curve)" FontSize="11" Foreground="#64748B" Margin="0,12,0,6"/>
+                                            <TextBlock x:Name="LblPcFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                            <Slider x:Name="SliderPcFanMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                            <TextBlock x:Name="LblPcFanHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                            <Slider x:Name="SliderPcFanHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                        </StackPanel>
+
+                                        <!-- Detected Motherboard Fan Headers (Click row to edit individually; button toggles BIOS Auto) -->
+                                        <TextBlock Text="Connected Fans (click row to edit/rename · button toggles BIOS Auto)" FontSize="11" Foreground="#64748B" Margin="0,12,0,6"/>
                                         <StackPanel x:Name="PcFanChannelsPanel"/>
                                     </StackPanel>
                                 </Border>

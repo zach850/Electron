@@ -98,6 +98,17 @@ public sealed class FanCurveConfig
     public int FanHighPct { get; set; } = 85;
 }
 
+public sealed class PcFanChannelOverride
+{
+    public string? CustomName { get; set; }
+    public string Mode { get; set; } = "shared"; // shared | custom-curve | fixed
+    public string TempSource { get; set; } = "max"; // max | gpu | cpu
+    public int FixedPct { get; set; } = 75;
+    public int FanLowPct { get; set; } = 35;
+    public int FanMidPct { get; set; } = 60;
+    public int FanHighPct { get; set; } = 90;
+}
+
 public sealed class PcFanConfig
 {
     public bool Enabled { get; set; }
@@ -108,14 +119,19 @@ public sealed class PcFanConfig
     public int FanMidPct { get; set; } = 60;
     public int TempHighC { get; set; } = 80;
     public int FanHighPct { get; set; } = 90;
-    /// <summary>Sensor identifiers explicitly enabled for custom curve control (unchecked channels stay on BIOS Auto).</summary>
+    /// <summary>Sensor identifiers explicitly enabled for custom control (unchecked channels stay on BIOS Auto).</summary>
     public List<string> EnabledChannels { get; set; } = new();
+    /// <summary>Optional per-fan overrides (custom name, independent curve, or fixed % for AIO pumps).</summary>
+    public Dictionary<string, PcFanChannelOverride> ChannelOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class PcFanChannelInfo
 {
     public string Id { get; init; } = "";
     public string Name { get; init; } = "";
+    public string DefaultName { get; init; } = "";
+    public string Mode { get; init; } = "shared"; // shared | custom-curve | fixed
+    public int FixedPct { get; init; } = 75;
     public int Rpm { get; init; }
     public int ControlPercent { get; init; }
     public bool IsControlled { get; init; }

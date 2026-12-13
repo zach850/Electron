@@ -197,6 +197,51 @@ public sealed class PcFanService : IDisposable
         return raw;
     }
 
+    public PcFanChannelOverride GetOrCreateOverride(string channelId)
+    {
+        lock (_lock)
+        {
+            if (!Config.ChannelOverrides.TryGetValue(channelId, out var ov))
+            {
+                var ch = _channels.FirstOrDefault(c => c.Id == channelId);
+                bool pumpLike = ch != null && (ch.LastRpm >= 2500 || ch.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase));
+                ov = new PcFanChannelOverride
+                {
+                    Mode = "shared",
+                    TempSource = Config.TempSource,
+                    FixedPct = pumpLike ? 75 : Math.Clamp(ch?.LastPct ?? 55, 20, 100),
+                    FanLowPct = Config.FanLowPct,
+                    FanMidPct = Config.FanMidPct,
+                    FanHighPct = Config.FanHighPct,
+                };
+                Config.ChannelOverrides[channelId] = ov;
+            }
+            return ov;
+        }
+    }
+
+    public void SetChannelCustomName(string channelId, string? name)
+    {
+        lock (_lock)
+        {
+            var ov = GetOrCreateOverride(channelId);
+            string trimmed = (name ?? "").Trim();
+            ov.CustomName = string.IsNullOrWhiteSpace(trimmed) ? null : (trimmed.Length > 24 ? trimmed[..24].Trim() : trimmed);
+        }
+    }
+
+    public void InvalidateChannelWriteCache(string? channelId = null)
+    {
+        lock (_lock)
+        {
+            foreach (var c in _channels)
+            {
+                if (channelId == null || c.Id == channelId)
+                    c.LastWrittenPct = -1;
+            }
+        }
+    }
+
     public List<PcFanChannelInfo> GetChannelsSnapshot(bool includeInactiveZeroRpm = false)
     {
         lock (_lock)
@@ -209,10 +254,18 @@ public sealed class PcFanService : IDisposable
             {
                 bool controlled = Config.Enabled && Config.EnabledChannels.Contains(c.Id);
                 bool pumpLike = c.LastRpm >= 2500 || c.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
+                Config.ChannelOverrides.TryGetValue(c.Id, out var ov);
+                string displayName = !string.IsNullOrWhiteSpace(ov?.CustomName) ? ov!.CustomName! : c.Name;
+                string mode = ov?.Mode ?? "shared";
+                int fixedPct = ov?.FixedPct ?? 75;
+
                 list.Add(new PcFanChannelInfo
                 {
                     Id = c.Id,
-                    Name = c.Name,
+                    Name = displayName,
+                    DefaultName = c.Name,
+                    Mode = mode,
+                    FixedPct = fixedPct,
                     Rpm = c.LastRpm,
                     ControlPercent = c.LastPct,
                     IsControlled = controlled,
@@ -288,11 +341,13 @@ public sealed class PcFanService : IDisposable
         }
     }
 
-    public int EvaluateCurve(int tempC)
+    public int EvaluateCurve(int tempC) => EvaluateCurvePoints(tempC, Config.FanLowPct, Config.FanMidPct, Config.FanHighPct);
+
+    private int EvaluateCurvePoints(int tempC, int rawLow, int rawMid, int rawHigh)
     {
-        int lowP = Math.Clamp(Config.FanLowPct, 20, 100);
-        int midP = Math.Clamp(Config.FanMidPct, lowP, 100);
-        int highP = Math.Clamp(Config.FanHighPct, midP, 100);
+        int lowP = Math.Clamp(rawLow, 20, 100);
+        int midP = Math.Clamp(rawMid, lowP, 100);
+        int highP = Math.Clamp(rawHigh, midP, 100);
 
         if (tempC <= Config.TempLowC) return lowP;
         if (tempC >= Config.TempHighC) return highP;
@@ -308,9 +363,16 @@ public sealed class PcFanService : IDisposable
         }
     }
 
+    private static int ResolveTemp(string source, int gpuTempC, int cpuInt) => source switch
+    {
+        "gpu" => gpuTempC,
+        "cpu" => cpuInt,
+        _ => Math.Max(gpuTempC, cpuInt),
+    };
+
     /// <summary>
     /// Polls motherboard Super I/O sensors at most every 3 seconds (0 reads when disabled & UI closed),
-    /// and smoothly applies target PWM % to enabled PC fan headers.
+    /// and smoothly applies shared OR per-fan override target PWM % to enabled PC fan headers.
     /// </summary>
     public void Tick(int gpuTempC, double cpuTempC, bool cpuTempValid, bool uiVisible, bool forceApply = false)
     {
@@ -339,15 +401,10 @@ public sealed class PcFanService : IDisposable
             }
 
             int cpuInt = cpuTempValid ? (int)Math.Round(cpuTempC) : gpuTempC;
-            int effTemp = Config.TempSource switch
-            {
-                "gpu" => gpuTempC,
-                "cpu" => cpuInt,
-                _ => Math.Max(gpuTempC, cpuInt),
-            };
-            LastEffectiveTempC = effTemp;
-            int targetPct = EvaluateCurve(effTemp);
-            LastTargetPct = targetPct;
+            int sharedEffTemp = ResolveTemp(Config.TempSource, gpuTempC, cpuInt);
+            LastEffectiveTempC = sharedEffTemp;
+            int sharedTargetPct = EvaluateCurve(sharedEffTemp);
+            LastTargetPct = sharedTargetPct;
 
             if (!Config.Enabled) return;
 
@@ -356,6 +413,20 @@ public sealed class PcFanService : IDisposable
                 bool wantControl = Config.EnabledChannels.Contains(c.Id);
                 if (wantControl)
                 {
+                    int targetPct = sharedTargetPct;
+                    if (Config.ChannelOverrides.TryGetValue(c.Id, out var ov))
+                    {
+                        if (ov.Mode == "fixed")
+                        {
+                            targetPct = Math.Clamp(ov.FixedPct, 20, 100);
+                        }
+                        else if (ov.Mode == "custom-curve")
+                        {
+                            int chTemp = ResolveTemp(ov.TempSource, gpuTempC, cpuInt);
+                            targetPct = EvaluateCurvePoints(chTemp, ov.FanLowPct, ov.FanMidPct, ov.FanHighPct);
+                        }
+                    }
+
                     if (forceApply || c.LastWrittenPct < 0 || Math.Abs(targetPct - c.LastWrittenPct) >= 2)
                     {
                         try

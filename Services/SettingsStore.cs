@@ -62,6 +62,9 @@ public sealed class SettingsStore
                     parsed.FanCurve ??= new FanCurveConfig();
                     parsed.PcFans ??= new PcFanConfig();
                     parsed.PcFans.EnabledChannels ??= new List<string>();
+                    parsed.PcFans.ChannelOverrides = parsed.PcFans.ChannelOverrides != null
+                        ? new Dictionary<string, PcFanChannelOverride>(parsed.PcFans.ChannelOverrides, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, PcFanChannelOverride>(StringComparer.OrdinalIgnoreCase);
                     parsed.StartupProfile ??= new StartupProfileConfig();
                     parsed.AdaptiveGuard ??= new AdaptiveGuardConfig();
                     parsed.CustomProfiles ??= new List<CustomGpuProfile>();

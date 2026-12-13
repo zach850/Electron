@@ -276,6 +276,20 @@ public partial class App : System.Windows.Application
         dst.TempHighC = src.TempHighC;
         dst.FanHighPct = src.FanHighPct;
         dst.EnabledChannels = new List<string>(src.EnabledChannels);
+        dst.ChannelOverrides = new Dictionary<string, PcFanChannelOverride>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in src.ChannelOverrides)
+        {
+            dst.ChannelOverrides[kv.Key] = new PcFanChannelOverride
+            {
+                CustomName = kv.Value.CustomName,
+                Mode = kv.Value.Mode,
+                TempSource = kv.Value.TempSource,
+                FixedPct = kv.Value.FixedPct,
+                FanLowPct = kv.Value.FanLowPct,
+                FanMidPct = kv.Value.FanMidPct,
+                FanHighPct = kv.Value.FanHighPct,
+            };
+        }
     }
 
     private void StartWakeListener()
