@@ -1,6 +1,6 @@
 # ⚡ Electron — Ultra-Lightweight Native PC Gaming & GPU Control Center
 
-**Electron** is an open-source, native Windows (**C# / .NET 9 WPF**) GPU tuning, telemetry, and gaming utility built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one fast, clean, anti-cheat-safe app — with **zero Chromium bloat**, **zero DLL injection**, and **zero snake oil**.
+**Electron** is an open-source, native Windows (**C# / .NET 9 WPF**) GPU tuning, telemetry, and gaming utility built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one fast, clean, anti-cheat-safe app — with **zero Chromium bloat**, **zero DLL injection**.
 
 > **Measured real-world footprint:** `~2.3 MB` portable download · **`0.00%` CPU** idle · **`0%` GPU / `0 MB` VRAM** (`SoftwareOnly` WPF) · `~25 MB` RAM in system tray.
 
