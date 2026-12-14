@@ -3,7 +3,7 @@
 Thanks for helping make **Electron** the lightest, most honest open-source PC gaming & GPU control center on Windows!
 
 ## Core Engineering Principles
-1. **Zero Snake Oil:** Every number, chart, and toggle must be backed by real hardware telemetry (`nvml.dll`, `nvapi64.dll`, `atiadlxx.dll`, `ControlLib.dll`, Intel PresentMon ETW, or real Windows/INI state). No fake "RAM boosters", synthetic curves, or placebo registry tweaks.
+1. **Real Telemetry Only:** Every number, chart, and toggle must be backed by real hardware telemetry (`nvml.dll`, `nvapi64.dll`, `atiadlxx.dll`, `ControlLib.dll`, Intel PresentMon ETW, Linux `sysfs`/`hwmon`, or real Windows/INI state). No synthetic curves, speculative estimates, or placebo registry tweaks.
 2. **Zero FPS Loss:** Keep UI rendering off the GPU (`RenderMode.SoftwareOnly`), preserve DX12 DirectFlip/MPO in overlays, minimize kernel driver IOCTLs while gaming, and never inject DLLs into game processes.
 3. **100% Anti-Cheat Safe:** Never hook game processes, never modify files inside anti-cheat-protected multiplayer directories, and keep optional kernel drivers (like WHQL-signed PawnIO for CPU temp) strictly opt-in.
 

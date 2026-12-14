@@ -447,7 +447,7 @@
               <Button DockPanel.Dock="Right" Content="Re-Check" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRerunHealth_Click"/>
               <StackPanel>
                 <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <TextBlock Text="Proven Linux gaming checks only — zero snake oil." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                <TextBlock Text="Proven Linux gaming checks backed by real kernel &amp; system state." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
               </StackPanel>
             </DockPanel>
 

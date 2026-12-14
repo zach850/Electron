@@ -8,7 +8,7 @@ using ElectronLinux.Models;
 namespace ElectronLinux.Services;
 
 /// <summary>
-/// Proven Linux gaming system health audit — zero snake oil, only verified kernel/gaming bottlenecks:
+/// Proven Linux gaming system health audit — only verified kernel/gaming bottlenecks:
 /// vm.max_map_count, CPU frequency governor, Feral GameMode, MangoHud, AMD overdrive flag, and Steam shader cache.
 /// </summary>
 public sealed class LinuxHealthAuditService

@@ -2,7 +2,7 @@
   <img src="Assets/electron.png" alt="Electron Logo" width="88" height="88" />
   <h1>Electron</h1>
   <p><strong>Ultra-lightweight, native Windows &amp; Linux PC Gaming &amp; GPU Control Center.</strong></p>
-  <p>Undervolting · GPU &amp; Motherboard Fan Curves · Zero-Injection FPS Overlay · Driver &amp; Game Tools<br/>Built in native C# / .NET 9 — zero Chromium bloat, zero DLL injection, zero snake oil.</p>
+  <p>Undervolting · GPU &amp; Motherboard Fan Curves · Hardware Sensors · Zero-Injection FPS Overlay<br/>Built in native C# / .NET 9 — real hardware telemetry, zero Chromium bloat, zero DLL injection.</p>
 
   <p>
     <a href="https://github.com/zach850/Electron/releases/latest">
@@ -20,6 +20,7 @@
 
   <p>
     <a href="#quick-install">Quick Install</a> ·
+    <a href="#updating--checking-your-version">Update</a> ·
     <a href="#why-electron">Footprint</a> ·
     <a href="#key-features">Features</a> ·
     <a href="#windows-vs-linux">Windows vs Linux</a> ·
@@ -56,6 +57,40 @@ Installs to `~/.local/share/electron`, links `~/.local/bin/electron`, and adds a
 - **Launch:** Open **Electron** from your desktop menu or run `electron`.
 - **Unlock GPU & Fan Tuning:** Click **Unlock Tuning (Root)** inside the app (`pkexec`), or run `sudo -E electron`.
 - **Uninstall:** `curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --uninstall`
+
+---
+
+## Updating & Checking Your Version
+
+Re-running the 1-line installer automatically updates Electron to the latest GitHub release while **preserving all your saved profiles, fan curves, and settings**.
+
+### Windows
+- **Update to latest release:**
+  ```powershell
+  irm https://raw.githubusercontent.com/zach850/Electron/main/install.ps1 | iex
+  ```
+- **Check installed vs. latest version:**
+  ```powershell
+  $local = if (Test-Path "$env:LOCALAPPDATA\Electron\version.txt") { Get-Content "$env:LOCALAPPDATA\Electron\version.txt" } else { (Get-Item "$env:LOCALAPPDATA\Electron\Electron.exe").VersionInfo.ProductVersion }
+  $latest = (Invoke-RestMethod "https://api.github.com/repos/zach850/Electron/releases/latest").tag_name
+  "Installed: $local  |  Latest: $latest"
+  ```
+- *(Or compare the version shown on [Releases](https://github.com/zach850/Electron/releases/latest) against your downloaded ZIP / `Electron.exe` → Properties → Details.)*
+
+### Linux
+- **Update to latest release:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
+  ```
+- **Check if an update is available (without installing):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --check
+  ```
+- **If you built from source (`git clone`):**
+  ```bash
+  git pull --rebase origin main
+  ```
+  Then re-run the `dotnet build` / `dotnet publish` command below.
 
 ---
 
@@ -96,7 +131,11 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 - **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by official MIT **Intel PresentMon 2.6.1** (read-only ETW — zero DLL hooks, safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat), live `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
 - **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope (1-line subtle bar or expanded card, corner & opacity controls, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`).
 
-### 4. Driver Overrides, Verified Upscaler Vault & UE4/UE5 `.ini` Manager
+### 4. Built-In Hardware & Sensors Inspector (GPU-Z + CPU-Z Style)
+- **Live GPU Deep Telemetry (polled only while the tab is open):** Real-time **PerfCap Reason** (`Power Limit`, `Thermal`, `Clock Cap`, `Voltage/Optimal`), Core & Memory clocks, GPU & Memory Controller load, **NVENC / NVDEC** video engine utilization, Core & Hotspot temps, Board Power (`% TDP`), Voltage (`mV`), VRAM, PCIe `TX/RX MB/s`, VBIOS, CUDA version, and Thermal thresholds.
+- **Native SMBIOS System Specs (`<1 ms`, zero external apps):** Processor socket, cores/threads, live & base GHz, L2/L3 cache, motherboard model & BIOS version/date, detected Super I/O & AIO controllers, and physical RAM DIMM details (`GB`, `DDR4/DDR5`, `MT/s`, manufacturer & part numbers) with 1-click **Copy Specs**.
+
+### 5. Driver Overrides, Verified Upscaler Vault & UE4/UE5 `.ini` Manager
 - **Built-In NVIDIA DRS Profile Engine (Windows):** 1-click **DLSS 4 Transformer (Preset K)**, **Auto VRR Cap (`Monitor Hz - 3`)**, and Ultra Low Latency + Max Performance via official `nvapi64.dll`.
 - **Authenticode-Verified Upscaler Vault (Windows):** Harvests cryptographically signed DLSS/FSR/XeSS DLLs for 1-click upgrades on single-player titles with automatic `.electron-backup`. Anti-cheat multiplayer games are automatically locked **Read-Only**.
 - **UE4 / UE5 Config Optimizer (Windows & Linux Proton):** Discovers `GameUserSettings.ini` (including inside Proton `compatdata`) with 1-click `Max FPS / Balanced / Best Graphics` presets and instant backup restore.

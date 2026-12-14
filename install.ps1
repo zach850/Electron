@@ -61,6 +61,7 @@ Get-Process -Name Electron,PresentMon -ErrorAction SilentlyContinue | Stop-Proce
 if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Expand-Archive -Path $zipTemp -DestinationPath $installDir -Force
+Set-Content -Path (Join-Path $installDir 'version.txt') -Value $release.tag_name -NoNewline
 Remove-Item $zipTemp -Force -ErrorAction SilentlyContinue
 
 # 4. Create Start Menu shortcut so Windows Search & Taskbar pinning work out of the box

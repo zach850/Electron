@@ -4,6 +4,7 @@ set -euo pipefail
 # Electron — One-Line Linux Installer (x64, self-contained — zero .NET install required!)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --check
 #   curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --uninstall
 
 REPO="zach850/Electron"
@@ -11,6 +12,24 @@ INSTALL_DIR="${HOME}/.local/share/electron"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+
+if [[ "${1:-}" == "--check" ]]; then
+  LOCAL_VER="not installed"
+  if [[ -f "$INSTALL_DIR/version.txt" ]]; then
+    LOCAL_VER="$(cat "$INSTALL_DIR/version.txt")"
+  elif [[ -x "$INSTALL_DIR/Electron" ]]; then
+    LOCAL_VER="installed (unknown tag)"
+  fi
+  LATEST_VER="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+    | grep -Eo '"tag_name"\s*:\s*"[^"]+"' | head -n 1 | cut -d'"' -f4 || echo "unknown")"
+  echo "Electron (Linux) — Installed: ${LOCAL_VER} | Latest: ${LATEST_VER}"
+  if [[ "$LOCAL_VER" == "$LATEST_VER" && "$LATEST_VER" != "unknown" ]]; then
+    echo "You are on the latest version."
+  else
+    echo "Update with: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | bash"
+  fi
+  exit 0
+fi
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   echo "Removing Electron..."
@@ -35,8 +54,11 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "[1/3] Fetching latest Linux release from GitHub..."
-DOWNLOAD_URL="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-  | grep -Eo 'https://[^"]+Electron-Linux-x64\.tar\.gz' | head -n 1 || true)"
+RELEASE_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" || true)"
+LATEST_TAG="$(printf '%s' "$RELEASE_JSON" | grep -Eo '"tag_name"\s*:\s*"[^"]+"' | head -n 1 | cut -d'"' -f4 || echo "source")"
+DOWNLOAD_URL="$(printf '%s' "$RELEASE_JSON" | grep -Eo 'https://[^"]+Electron-Linux-x64\.tar\.gz' | head -n 1 || true)"
+
+pkill -x Electron >/dev/null 2>&1 || true
 
 if [[ -z "$DOWNLOAD_URL" ]]; then
   echo "No prebuilt Linux release tarball found yet — checking for local .NET 9 SDK to build from source..."
@@ -62,6 +84,7 @@ else
 fi
 
 chmod +x "$INSTALL_DIR/Electron"
+printf '%s' "${LATEST_TAG:-v1.2.0}" > "$INSTALL_DIR/version.txt"
 
 echo "[2/3] Creating launcher (~/.local/bin/electron & desktop entry)..."
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
