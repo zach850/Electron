@@ -143,14 +143,14 @@
                         <StackPanel MaxWidth="920">
                             <!-- Clean Header + Single Status Pill -->
                             <DockPanel Margin="0,0,0,22">
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock x:Name="GpuHeaderName" Text="Detecting GPU..." FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="GpuHeaderSub" Text="Reading hardware telemetry..." FontSize="12.5" Foreground="#64748B" Margin="0,3,0,0"/>
-                                </StackPanel>
-                                <Border x:Name="OverviewStatusPill" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                <Border x:Name="OverviewStatusPill" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0"
                                         Background="#0B221D" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="20" Padding="14,7">
                                     <TextBlock x:Name="TxtOverviewStatus" Text="● All Systems Optimal" FontSize="12" FontWeight="SemiBold" Foreground="#34D399"/>
                                 </Border>
+                                <StackPanel>
+                                    <TextBlock x:Name="GpuHeaderName" Text="Detecting GPU..." FontSize="24" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="GpuHeaderSub" Text="Reading hardware telemetry..." FontSize="12.5" Foreground="#64748B" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
                             </DockPanel>
 
                             <!-- 4 Big Airy Stat Tiles -->
@@ -558,13 +558,13 @@
                     <ScrollViewer x:Name="TabOverlay" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,22">
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="In-Game Overlay &amp; FPS" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Zero DLL injection — safe for Valorant, Fortnite, Call of Duty &amp; all anti-cheat games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0">
                                     <Button Content="Preview HUD" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnTestCornerHud_Click"/>
                                     <Button Content="Preview Panel" Style="{StaticResource GhostButton}" Click="BtnTestFullOverlay_Click"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="In-Game Overlay &amp; FPS" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Zero DLL injection — safe for Valorant, Fortnite, Call of Duty &amp; all anti-cheat games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </DockPanel>
 
@@ -628,8 +628,8 @@
                                             <Button x:Name="BtnPosBL" Content="Bottom-Left" Style="{StaticResource GhostButton}" Margin="0,0,6,0" Click="BtnPos_Click" Tag="bottom-left"/>
                                             <Button x:Name="BtnPosBR" Content="Bottom-Right" Style="{StaticResource GhostButton}" Margin="0,0,0,0" Click="BtnPos_Click" Tag="bottom-right"/>
                                         </UniformGrid>
-                                        <CheckBox x:Name="ChkHudDetailed" Content="Expanded Multi-Row Card (Off = Ultra-Subtle 1-Line Bar)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
-                                        <CheckBox x:Name="ChkHudSparkline" Content="Show Mini Graph (Expanded Card only)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
+                                        <CheckBox x:Name="ChkHudDetailed" Content="Expanded Multi-Row Card" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" ToolTip="Off = ultra-subtle 1-line bar; On = detailed multi-row card" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
+                                        <CheckBox x:Name="ChkHudSparkline" Content="Show Mini Graph" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
                                         <DockPanel Margin="0,0,0,4">
                                             <TextBlock Text="Opacity" FontSize="12.5" Foreground="#CBD5E1"/>
                                             <TextBlock x:Name="LblHudOpacity" Text="90%" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
@@ -659,11 +659,11 @@
                     <ScrollViewer x:Name="TabGames" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,18">
-                                <StackPanel DockPanel.Dock="Left">
+                                <Button DockPanel.Dock="Right" Content="Rescan" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRescanGames_Click"/>
+                                <StackPanel>
                                     <TextBlock Text="Installed Games &amp; Upscalers" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Auto-detected Steam, Epic, Xbox &amp; Riot titles. Anti-cheat games are locked Read-Only." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                                    <TextBlock Text="Auto-detected Steam, Epic, Xbox &amp; Riot titles. Anti-cheat games are locked Read-Only." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <Button DockPanel.Dock="Right" Content="Rescan" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Click="BtnRescanGames_Click"/>
                             </DockPanel>
 
                             <!-- Built-In NVIDIA Driver Profile Engine (NVAPI DRS — Zero Kernel Drivers) -->
@@ -720,13 +720,13 @@
                     <ScrollViewer x:Name="TabHealth" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,18">
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="System Health" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Only proven Windows gaming settings — every change is saved and reversible." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0">
                                     <Button x:Name="BtnRevertAll" Content="Revert All" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnRevertAll_Click"/>
                                     <Button Content="Re-Check" Style="{StaticResource PrimaryButton}" Click="BtnRerunAudit_Click"/>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="System Health" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Only proven Windows gaming settings — every change is saved and reversible." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </DockPanel>
 
@@ -748,15 +748,15 @@
                             <!-- Opt-In CPU Hardware Temperature Sensor (PawnIO — Strictly Driverless by Default) -->
                             <Border Style="{StaticResource CardBorder}" Margin="0,8,0,0">
                                 <DockPanel>
-                                    <StackPanel DockPanel.Dock="Left" Margin="0,0,18,0">
-                                        <TextBlock Text="CPU Package Temperature Sensor (Opt-In PawnIO)" FontSize="14.5" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="TxtPawnIoStatus" Text="Driverless Mode — live CPU Load &amp; Clock MHz active with zero kernel drivers." FontSize="12" Foreground="#94A3B8" Margin="0,3,0,0" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
                                         <Border x:Name="PawnIoActiveBadge" Visibility="Collapsed" Background="#0B221D" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="7" Padding="10,4">
                                             <TextBlock Text="✓ Active" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399"/>
                                         </Border>
                                         <Button x:Name="BtnInstallPawnIo" Content="Install PawnIO (Optional)" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Click="BtnInstallPawnIo_Click"/>
+                                    </StackPanel>
+                                    <StackPanel>
+                                        <TextBlock Text="CPU Package Temperature Sensor (Opt-In PawnIO)" FontSize="14.5" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="TxtPawnIoStatus" Text="Driverless Mode — live CPU Load &amp; Clock MHz active with zero kernel drivers." FontSize="12" Foreground="#94A3B8" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
@@ -767,12 +767,12 @@
                     <ScrollViewer x:Name="TabFocus" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,18">
-                                <StackPanel DockPanel.Dock="Left">
-                                    <TextBlock Text="Game Profiles &amp; Sessions" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Automatically applies per-game GPU tuning &amp; logs match benchmarks, then reverts on exit." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-                                </StackPanel>
-                                <CheckBox x:Name="ChkFocusEnabled" DockPanel.Dock="Right" Content="Auto-Switch Active" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                <CheckBox x:Name="ChkFocusEnabled" DockPanel.Dock="Right" Content="Auto-Switch Active" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Margin="16,0,0,0"
                                           Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
+                                <StackPanel>
+                                    <TextBlock Text="Game Profiles &amp; Sessions" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Automatically applies per-game GPU tuning &amp; logs match benchmarks, then reverts on exit." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
                             </DockPanel>
 
                             <Border x:Name="FocusStatusCard" Style="{StaticResource CardBorder}" Padding="16,11" Margin="0,0,0,16">
