@@ -328,3 +328,56 @@ public sealed class CustomGpuProfile
     public int PowerLimitW { get; set; } // 0 = Default
     public int MemVfOffsetMhz { get; set; }
 }
+
+public sealed class DeepGpuTelemetry
+{
+    public string GpuName { get; init; } = "Unknown GPU";
+    public string Architecture { get; init; } = "";
+    public string VbiosVersion { get; init; } = "—";
+    public string DriverVersion { get; init; } = "—";
+    public string CudaVersion { get; init; } = "—";
+    public string PcieCurrent { get; init; } = "—";
+    public string PcieMax { get; init; } = "—";
+    public string PerfCapReason { get; init; } = "Idle";
+    public string PerfCapSeverity { get; init; } = "idle"; // idle | ok | warn | critical
+    public int MemControllerLoadPct { get; init; }
+    public int EncoderLoadPct { get; init; }
+    public int DecoderLoadPct { get; init; }
+    public double PcieTxMbPerSec { get; init; }
+    public double PcieRxMbPerSec { get; init; }
+    public int SlowdownTempC { get; init; }
+    public int ShutdownTempC { get; init; }
+    public int MemClockMaxMhz { get; init; }
+    public double PowerTdpPct { get; init; }
+}
+
+public sealed class RamDimmSpec
+{
+    public string Slot { get; init; } = "";
+    public int SizeGb { get; init; }
+    public int SpeedMts { get; init; }
+    public string MemoryType { get; init; } = "DDR";
+    public string Manufacturer { get; init; } = "";
+    public string PartNumber { get; init; } = "";
+}
+
+public sealed class SystemHardwareSpecs
+{
+    public string CpuName { get; init; } = "Unknown CPU";
+    public string CpuSocket { get; init; } = "—";
+    public int PhysicalCores { get; init; }
+    public int LogicalThreads { get; init; }
+    public int CpuBaseMhz { get; init; }
+    public string CacheSummary { get; init; } = "—";
+
+    public string BoardManufacturer { get; init; } = "—";
+    public string BoardProduct { get; init; } = "—";
+    public string BiosVendor { get; init; } = "—";
+    public string BiosVersion { get; init; } = "—";
+    public string BiosDate { get; init; } = "—";
+
+    public int TotalRamGb { get; init; }
+    public int RamSpeedMts { get; init; }
+    public string RamType { get; init; } = "DDR";
+    public List<RamDimmSpec> Dimms { get; init; } = new();
+}

@@ -158,6 +158,33 @@ public sealed class NvmlService : IDisposable
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceSetMemClkVfOffset")]
     private static extern int nvmlDeviceSetMemClkVfOffset(IntPtr device, int offset);
 
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetVbiosVersion")]
+    private static extern int nvmlDeviceGetVbiosVersion(IntPtr device, StringBuilder version, uint length);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlSystemGetCudaDriverVersion_v2")]
+    private static extern int nvmlSystemGetCudaDriverVersion_v2(out int cudaDriverVersion);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMaxPcieLinkGeneration")]
+    private static extern int nvmlDeviceGetMaxPcieLinkGeneration(IntPtr device, out uint maxGen);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMaxPcieLinkWidth")]
+    private static extern int nvmlDeviceGetMaxPcieLinkWidth(IntPtr device, out uint maxWidth);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetCurrentClocksEventReasons")]
+    private static extern int nvmlDeviceGetCurrentClocksEventReasons(IntPtr device, out ulong reasons);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetEncoderUtilization")]
+    private static extern int nvmlDeviceGetEncoderUtilization(IntPtr device, out uint util, out uint samplingPeriodUs);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetDecoderUtilization")]
+    private static extern int nvmlDeviceGetDecoderUtilization(IntPtr device, out uint util, out uint samplingPeriodUs);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPcieThroughput")]
+    private static extern int nvmlDeviceGetPcieThroughput(IntPtr device, uint counter, out uint valueKbPerSec);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetTemperatureThreshold")]
+    private static extern int nvmlDeviceGetTemperatureThreshold(IntPtr device, int thresholdType, out uint temp);
+
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMemClkMinMaxVfOffset")]
     private static extern int nvmlDeviceGetMemClkMinMaxVfOffset(IntPtr device, out int minOffset, out int maxOffset);
 
@@ -702,6 +729,121 @@ public sealed class NvmlService : IDisposable
         }
 
         return (true, applied.Count > 0 ? string.Join(" • ", applied) : "Applied.");
+    }
+
+    private string? _cachedVbios;
+    private string? _cachedCuda;
+    private string? _cachedPcieMax;
+    private int _cachedSlowdownTemp;
+    private int _cachedShutdownTemp;
+    private int _cachedMemMaxMhz;
+
+    /// <summary>
+    /// On-demand deep GPU telemetry (GPU-Z style: PerfCap Reason, NVENC/NVDEC, Mem Controller, PCIe TX/RX, VBIOS, CUDA).
+    /// ONLY polled while the Hardware tab is open — zero background overhead when hidden or in tray!
+    /// </summary>
+    public DeepGpuTelemetry PollDeepGpuTelemetry(TelemetrySnapshot latest)
+    {
+        var rec = GetSmartUndervoltRecommendation();
+        if (!_nvmlReady)
+        {
+            return new DeepGpuTelemetry
+            {
+                GpuName = latest.GpuName,
+                Architecture = rec.Architecture,
+                DriverVersion = latest.DriverVersion,
+                PcieCurrent = string.IsNullOrEmpty(latest.PcieLink) ? "—" : latest.PcieLink,
+                PowerTdpPct = latest.PowerDefaultW > 0 ? Math.Round(latest.PowerDrawW * 100.0 / latest.PowerDefaultW, 1) : 0,
+            };
+        }
+
+        if (_cachedVbios == null)
+        {
+            var vb = new StringBuilder(64);
+            _cachedVbios = nvmlDeviceGetVbiosVersion(_device, vb, (uint)vb.Capacity) == NVML_SUCCESS ? vb.ToString().Trim() : "—";
+
+            _cachedCuda = nvmlSystemGetCudaDriverVersion_v2(out int cudaVer) == NVML_SUCCESS && cudaVer > 0
+                ? $"CUDA {cudaVer / 1000}.{(cudaVer % 1000) / 10}"
+                : "—";
+
+            uint mg = 0, mw = 0;
+            bool gotMax = nvmlDeviceGetMaxPcieLinkGeneration(_device, out mg) == NVML_SUCCESS &&
+                          nvmlDeviceGetMaxPcieLinkWidth(_device, out mw) == NVML_SUCCESS && mg > 0 && mw > 0;
+            _cachedPcieMax = gotMax ? $"PCIe Gen {mg} x{mw}" : "—";
+
+            if (nvmlDeviceGetTemperatureThreshold(_device, 1, out uint slow) == NVML_SUCCESS) _cachedSlowdownTemp = (int)slow;
+            if (nvmlDeviceGetTemperatureThreshold(_device, 0, out uint shut) == NVML_SUCCESS) _cachedShutdownTemp = (int)shut;
+            if (nvmlDeviceGetMaxClockInfo(_device, NVML_CLOCK_MEM, out uint mm) == NVML_SUCCESS) _cachedMemMaxMhz = (int)mm;
+        }
+
+        int memCtrl = 0;
+        if (nvmlDeviceGetUtilizationRates(_device, out var util) == NVML_SUCCESS)
+            memCtrl = (int)util.Memory;
+
+        int enc = 0, dec = 0;
+        try { if (nvmlDeviceGetEncoderUtilization(_device, out uint e, out _) == NVML_SUCCESS) enc = (int)e; } catch { }
+        try { if (nvmlDeviceGetDecoderUtilization(_device, out uint d, out _) == NVML_SUCCESS) dec = (int)d; } catch { }
+
+        double txMb = 0, rxMb = 0;
+        try
+        {
+            if (nvmlDeviceGetPcieThroughput(_device, 0, out uint txKb) == NVML_SUCCESS) txMb = Math.Round(txKb / 1024.0, 1);
+            if (nvmlDeviceGetPcieThroughput(_device, 1, out uint rxKb) == NVML_SUCCESS) rxMb = Math.Round(rxKb / 1024.0, 1);
+        }
+        catch { }
+
+        ulong reasons = 0;
+        try
+        {
+            if (nvmlDeviceGetCurrentClocksEventReasons(_device, out reasons) != NVML_SUCCESS)
+                nvmlDeviceGetCurrentClocksThrottleReasons(_device, out reasons);
+        }
+        catch
+        {
+            try { nvmlDeviceGetCurrentClocksThrottleReasons(_device, out reasons); } catch { }
+        }
+
+        var (perfCap, sev) = DecodePerfCap(reasons, latest.GpuLoadPercent);
+
+        return new DeepGpuTelemetry
+        {
+            GpuName = latest.GpuName,
+            Architecture = rec.Architecture,
+            VbiosVersion = _cachedVbios,
+            DriverVersion = latest.DriverVersion,
+            CudaVersion = _cachedCuda ?? "—",
+            PcieCurrent = string.IsNullOrEmpty(latest.PcieLink) ? "—" : latest.PcieLink,
+            PcieMax = _cachedPcieMax ?? "—",
+            PerfCapReason = perfCap,
+            PerfCapSeverity = sev,
+            MemControllerLoadPct = memCtrl,
+            EncoderLoadPct = enc,
+            DecoderLoadPct = dec,
+            PcieTxMbPerSec = txMb,
+            PcieRxMbPerSec = rxMb,
+            SlowdownTempC = _cachedSlowdownTemp,
+            ShutdownTempC = _cachedShutdownTemp,
+            MemClockMaxMhz = _cachedMemMaxMhz,
+            PowerTdpPct = latest.PowerDefaultW > 0 ? Math.Round(latest.PowerDrawW * 100.0 / latest.PowerDefaultW, 1) : 0,
+        };
+    }
+
+    private static (string Label, string Severity) DecodePerfCap(ulong r, int gpuLoadPct)
+    {
+        const ulong Idle = 0x001;
+        const ulong AppClocks = 0x002;
+        const ulong SwPowerCap = 0x004;
+        const ulong HwSlowdown = 0x008;
+        const ulong SwThermal = 0x020;
+        const ulong HwThermal = 0x040;
+        const ulong HwPowerBrake = 0x080;
+
+        if ((r & (HwThermal | SwThermal)) != 0) return ("Thermal Limit", "critical");
+        if ((r & (HwPowerBrake | HwSlowdown)) != 0) return ("HW Power/Thermal", "critical");
+        if ((r & SwPowerCap) != 0) return ("Power Limit (Pwr)", "warn");
+        if ((r & AppClocks) != 0) return ("Clock Cap (UV)", "ok");
+        if ((r & Idle) != 0 || gpuLoadPct < 10) return ("Idle", "idle");
+        return ("Voltage / Optimal", "ok");
     }
 
     public SmartUndervoltRecommendation GetSmartUndervoltRecommendation()

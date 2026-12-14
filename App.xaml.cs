@@ -38,6 +38,7 @@ public partial class App : System.Windows.Application
     public UeConfigOptimizerService UeConfigOptimizer { get; private set; } = null!;
     public AdaptiveCrashGuardService CrashGuard { get; private set; } = null!;
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
+    public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
 
     public List<UeGameConfigInfo> UeConfigs { get; private set; } = new();
 
@@ -177,6 +178,7 @@ public partial class App : System.Windows.Application
         NvidiaDrs = new NvidiaDrsService();
         UeConfigOptimizer = new UeConfigOptimizerService();
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
+        HardwareSpecs = new HardwareSpecsService();
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
             Nvml,

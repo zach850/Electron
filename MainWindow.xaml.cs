@@ -446,6 +446,11 @@ public partial class MainWindow : Window
             RefreshPcFansUi();
         }
 
+        if (TabHardware.Visibility == Visibility.Visible)
+        {
+            RefreshHardwareTab(t);
+        }
+
         if (TabOverview.Visibility != Visibility.Visible) return;
 
         GpuHeaderName.Text = t.GpuName;
@@ -872,6 +877,7 @@ public partial class MainWindow : Window
         TabOverlay.Visibility = tab == "overlay" ? Visibility.Visible : Visibility.Collapsed;
         TabGames.Visibility = tab == "games" ? Visibility.Visible : Visibility.Collapsed;
         TabHealth.Visibility = tab == "health" ? Visibility.Visible : Visibility.Collapsed;
+        TabHardware.Visibility = tab == "hardware" ? Visibility.Visible : Visibility.Collapsed;
         TabFocus.Visibility = tab == "focus" ? Visibility.Visible : Visibility.Collapsed;
 
         SetNavHighlight(NavOverview, tab == "overview");
@@ -879,6 +885,7 @@ public partial class MainWindow : Window
         SetNavHighlight(NavOverlay, tab == "overlay");
         SetNavHighlight(NavGames, tab == "games");
         SetNavHighlight(NavHealth, tab == "health");
+        SetNavHighlight(NavHardware, tab == "hardware");
         SetNavHighlight(NavFocus, tab == "focus");
 
         if (tab == "games")
@@ -888,6 +895,7 @@ public partial class MainWindow : Window
             RenderGamesList();
         }
         if (tab == "health") RefreshHealthAudit();
+        if (tab == "hardware") RefreshHardwareTab(_app.LatestTelemetry);
         if (tab == "focus") RefreshFocusLiveStatus();
         if (tab == "undervolt") RenderVfCurveGraph(_app.LatestTelemetry);
     }
@@ -957,7 +965,116 @@ public partial class MainWindow : Window
     private void NavOverlay_Click(object sender, RoutedEventArgs e) => SelectTab("overlay");
     private void NavGames_Click(object sender, RoutedEventArgs e) => SelectTab("games");
     private void NavHealth_Click(object sender, RoutedEventArgs e) => SelectTab("health");
+    private void NavHardware_Click(object sender, RoutedEventArgs e) => SelectTab("hardware");
     private void NavFocus_Click(object sender, RoutedEventArgs e) => SelectTab("focus");
+
+    // ==================== HARDWARE & SENSORS (GPU-Z + CPU-Z STYLE) ====================
+    private void RefreshHardwareTab(TelemetrySnapshot t)
+    {
+        if (HwGpuLivePanel == null) return;
+        var deep = _app.Nvml.PollDeepGpuTelemetry(t);
+        var sys = _app.HardwareSpecs.GetSpecs();
+
+        HwGpuName.Text = deep.GpuName;
+        HwGpuArch.Text = string.IsNullOrWhiteSpace(deep.Architecture) ? "GPU Hardware" : deep.Architecture;
+
+        Color capColor = deep.PerfCapSeverity switch
+        {
+            "critical" => Color.FromRgb(251, 113, 133),
+            "warn" => Color.FromRgb(245, 158, 11),
+            "ok" => Color.FromRgb(52, 211, 153),
+            _ => Color.FromRgb(148, 163, 184),
+        };
+        TxtPerfCap.Text = $"PerfCap: {deep.PerfCapReason}";
+        TxtPerfCap.Foreground = new SolidColorBrush(capColor);
+        BadgePerfCap.BorderBrush = new SolidColorBrush(Color.FromArgb(110, capColor.R, capColor.G, capColor.B));
+
+        void AddRow(StackPanel panel, string label, string value, Color? valColor = null)
+        {
+            var dp = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+            var valTb = new TextBlock
+            {
+                Text = value,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(valColor ?? Color.FromRgb(241, 245, 249)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            DockPanel.SetDock(valTb, Dock.Right);
+            dp.Children.Add(valTb);
+            dp.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                Margin = new Thickness(0, 0, 12, 0),
+            });
+            panel.Children.Add(dp);
+        }
+
+        HwGpuLivePanel.Children.Clear();
+        AddRow(HwGpuLivePanel, "Core Clock", t.CoreClockMaxMhz > 0 ? $"{t.CoreClockMhz} MHz  (Max {t.CoreClockMaxMhz})" : $"{t.CoreClockMhz} MHz", Color.FromRgb(34, 211, 238));
+        AddRow(HwGpuLivePanel, "Memory Clock", deep.MemClockMaxMhz > 0 ? $"{t.MemClockMhz} MHz  (Max {deep.MemClockMaxMhz})" : $"{t.MemClockMhz} MHz");
+        AddRow(HwGpuLivePanel, "GPU / Mem Controller", $"{t.GpuLoadPercent}%  /  {deep.MemControllerLoadPct}%");
+        AddRow(HwGpuLivePanel, "Video Engine (Enc / Dec)", $"{deep.EncoderLoadPct}%  /  {deep.DecoderLoadPct}%");
+        AddRow(HwGpuLivePanel, "Core / Hotspot Temp", t.HotspotTempC > 0 ? $"{t.TempC}°C  /  {t.HotspotTempC:F0}°C" : $"{t.TempC}°C",
+            t.TempC >= 80 ? Color.FromRgb(251, 113, 133) : Color.FromRgb(52, 211, 153));
+        AddRow(HwGpuLivePanel, "Board Power", $"{t.PowerDrawW:F1} W  ({deep.PowerTdpPct:F0}% TDP)");
+        AddRow(HwGpuLivePanel, "Core Voltage / P-State", t.VoltageMv > 0 ? $"{t.VoltageMv:F0} mV  •  {t.PState}" : t.PState);
+        AddRow(HwGpuLivePanel, "VRAM Usage", $"{t.VramUsedMb:N0} / {t.VramTotalMb:N0} MB");
+        AddRow(HwGpuLivePanel, "PCIe Throughput", $"TX {deep.PcieTxMbPerSec:F1}  •  RX {deep.PcieRxMbPerSec:F1} MB/s");
+
+        HwGpuSpecsPanel.Children.Clear();
+        AddRow(HwGpuSpecsPanel, "VBIOS Version", deep.VbiosVersion);
+        AddRow(HwGpuSpecsPanel, "Driver / CUDA", $"{deep.DriverVersion}  •  {deep.CudaVersion}");
+        AddRow(HwGpuSpecsPanel, "Bus Interface", deep.PcieMax != "—" ? $"{deep.PcieCurrent}  (Max {deep.PcieMax})" : deep.PcieCurrent);
+        AddRow(HwGpuSpecsPanel, "Power Limit Range", $"{t.PowerMinW}W min  •  {t.PowerDefaultW}W def  •  {t.PowerMaxW}W max");
+        if (deep.SlowdownTempC > 0)
+            AddRow(HwGpuSpecsPanel, "Thermal Thresholds", $"Slowdown {deep.SlowdownTempC}°C  •  Shutdown {deep.ShutdownTempC}°C");
+
+        HwCpuName.Text = sys.CpuName;
+        HwCpuPanel.Children.Clear();
+        AddRow(HwCpuPanel, "Socket / Cores", $"{sys.CpuSocket}  •  {sys.PhysicalCores}C / {sys.LogicalThreads}T");
+        AddRow(HwCpuPanel, "Live Clock / Base", t.CpuClockMhz > 0 ? $"{t.CpuClockMhz / 1000.0:F2} GHz  (Base {sys.CpuBaseMhz / 1000.0:F2} GHz)" : $"{sys.CpuBaseMhz / 1000.0:F2} GHz", Color.FromRgb(52, 211, 153));
+        AddRow(HwCpuPanel, "CPU Load / Package Temp", t.CpuTempAvailable ? $"{t.CpuLoadPercent}%  •  {t.CpuTempC:F0}°C" : $"{t.CpuLoadPercent}%");
+        AddRow(HwCpuPanel, "Cache", sys.CacheSummary);
+
+        HwBoardPanel.Children.Clear();
+        AddRow(HwBoardPanel, "Motherboard", $"{sys.BoardManufacturer} {sys.BoardProduct}".Trim());
+        AddRow(HwBoardPanel, "BIOS", $"{sys.BiosVersion}  ({sys.BiosDate})");
+        AddRow(HwBoardPanel, "Fan / AIO Sensors", _app.PcFans.ControllerLabel);
+
+        HwRamSummary.Text = sys.TotalRamGb > 0 && sys.RamSpeedMts > 0
+            ? $"{sys.TotalRamGb} GB {sys.RamType} · {sys.RamSpeedMts} MT/s"
+            : $"{t.RamTotalGb:F0} GB RAM";
+        HwRamPanel.Children.Clear();
+        AddRow(HwRamPanel, "Live Memory Usage", $"{t.RamUsedGb:F1} / {t.RamTotalGb:F0} GB  ({(t.RamTotalGb > 0 ? Math.Round(t.RamUsedGb * 100.0 / t.RamTotalGb) : 0)}%)", Color.FromRgb(167, 139, 250));
+        foreach (var d in sys.Dimms)
+        {
+            string info = $"{d.SizeGb} GB {d.MemoryType}" + (d.SpeedMts > 0 ? $" @ {d.SpeedMts} MT/s" : "");
+            string brand = string.Join(" ", new[] { d.Manufacturer, d.PartNumber }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            AddRow(HwRamPanel, d.Slot, string.IsNullOrEmpty(brand) ? info : $"{info} · {brand}");
+        }
+    }
+
+    private void BtnCopyHardwareSpecs_Click(object sender, RoutedEventArgs e)
+    {
+        var t = _app.LatestTelemetry;
+        var deep = _app.Nvml.PollDeepGpuTelemetry(t);
+        var sys = _app.HardwareSpecs.GetSpecs();
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"GPU: {deep.GpuName} ({deep.Architecture}) | VBIOS {deep.VbiosVersion} | Driver {deep.DriverVersion} | {deep.PcieCurrent}");
+        sb.AppendLine($"CPU: {sys.CpuName} ({sys.PhysicalCores}C/{sys.LogicalThreads}T, {sys.CpuSocket})");
+        sb.AppendLine($"Board: {sys.BoardManufacturer} {sys.BoardProduct} | BIOS {sys.BiosVersion} ({sys.BiosDate})");
+        sb.AppendLine($"RAM: {sys.TotalRamGb} GB {sys.RamType} @ {sys.RamSpeedMts} MT/s ({sys.Dimms.Count} DIMMs)");
+        try
+        {
+            Clipboard.SetText(sb.ToString().Trim());
+            ShowToast("Copied full PC hardware specs to clipboard!");
+        }
+        catch { ShowToast("Could not access clipboard.", isError: true); }
+    }
 
     // ==================== WINDOW CONTROLS ====================
     private void BtnAdminElevate_Click(object sender, RoutedEventArgs e) => _app.RestartAsAdministrator();

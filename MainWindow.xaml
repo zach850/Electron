@@ -100,6 +100,13 @@
                                 </StackPanel>
                             </Button>
 
+                            <Button x:Name="NavHardware" Style="{StaticResource NavButton}" Click="NavHardware_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE950;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,11,0"/>
+                                    <TextBlock Text="Hardware" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+
                             <Button x:Name="NavFocus" Style="{StaticResource NavButton}" Click="NavFocus_Click">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE768;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,11,0"/>
@@ -736,6 +743,76 @@
                                     </StackPanel>
                                 </DockPanel>
                             </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- ==================== TAB 7: HARDWARE & SENSORS (GPU-Z + CPU-Z STYLE, ZERO BACKGROUND COST) ==================== -->
+                    <ScrollViewer x:Name="TabHardware" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
+                        <StackPanel MaxWidth="920">
+                            <DockPanel Margin="0,0,0,18">
+                                <Button DockPanel.Dock="Right" Content="Copy Specs" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyHardwareSpecs_Click"/>
+                                <StackPanel>
+                                    <TextBlock Text="Hardware &amp; Sensors" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Native GPU, CPU, Motherboard &amp; RAM telemetry — polled only while this tab is open." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- LEFT: GPU Deep Telemetry & Specs (GPU-Z style) -->
+                                <Border Grid.Column="0" Style="{StaticResource CardBorder}" BorderBrush="#1A3A4F" VerticalAlignment="Top">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,12">
+                                            <Border x:Name="BadgePerfCap" DockPanel.Dock="Right" Background="#121E33" BorderBrush="#233047" BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <TextBlock x:Name="TxtPerfCap" Text="PerfCap: Idle" FontSize="10.5" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                            </Border>
+                                            <StackPanel>
+                                                <TextBlock x:Name="HwGpuName" Text="Graphics Card" FontSize="15.5" FontWeight="SemiBold" Foreground="#22D3EE" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock x:Name="HwGpuArch" Text="NVIDIA RTX" FontSize="11.5" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <TextBlock Text="LIVE GPU SENSORS" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="0,0,0,8"/>
+                                        <StackPanel x:Name="HwGpuLivePanel" Margin="0,0,0,14"/>
+
+                                        <Border Height="1" Background="#1C2639" Margin="0,0,0,12"/>
+                                        <TextBlock Text="GPU HARDWARE SPECS" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="0,0,0,8"/>
+                                        <StackPanel x:Name="HwGpuSpecsPanel"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- RIGHT: CPU, Motherboard & RAM (CPU-Z style) -->
+                                <StackPanel Grid.Column="2">
+                                    <Border Style="{StaticResource CardBorder}" BorderBrush="#184238" Margin="0,0,0,14">
+                                        <StackPanel>
+                                            <TextBlock x:Name="HwCpuName" Text="Processor" FontSize="15" FontWeight="SemiBold" Foreground="#34D399" TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+                                            <StackPanel x:Name="HwCpuPanel"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14">
+                                        <StackPanel>
+                                            <TextBlock Text="Motherboard &amp; Cooling" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                            <StackPanel x:Name="HwBoardPanel"/>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Style="{StaticResource CardBorder}" BorderBrush="#2D2152">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,10">
+                                                <TextBlock x:Name="HwRamSummary" DockPanel.Dock="Right" Text="—" FontSize="11.5" FontWeight="SemiBold" Foreground="#A78BFA" VerticalAlignment="Center"/>
+                                                <TextBlock Text="System Memory (RAM)" FontSize="15" FontWeight="SemiBold"/>
+                                            </DockPanel>
+                                            <StackPanel x:Name="HwRamPanel"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </ScrollViewer>
 
