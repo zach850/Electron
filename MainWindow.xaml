@@ -6,7 +6,7 @@
         Icon="pack://application:,,,/Assets/electron.ico"
         Width="1120" Height="700"
         MinWidth="940" MinHeight="620"
-        WindowStartupLocation="CenterScreen"
+        WindowStartupLocation="Manual"
         Background="#080B12"
         WindowStyle="None"
         ResizeMode="CanResize">

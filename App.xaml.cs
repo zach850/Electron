@@ -88,11 +88,12 @@ public partial class App : System.Windows.Application
         }
 
         // 1. Single-instance check BEFORE UAC elevation!
-        //    If Electron is already running in tray, wake it immediately with ZERO UAC prompt!
+        //    If Electron is already running in tray/background, grant foreground rights & wake it with ZERO UAC prompt!
         if (EventWaitHandle.TryOpenExisting(WakeEventName, out var existingWake))
         {
             using (existingWake)
             {
+                AllowSetForegroundWindow(ASFW_ANY);
                 existingWake.Set();
             }
             Shutdown();
@@ -133,7 +134,11 @@ public partial class App : System.Windows.Application
         {
             if (EventWaitHandle.TryOpenExisting(WakeEventName, out var wake2))
             {
-                using (wake2) wake2.Set();
+                using (wake2)
+                {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    wake2.Set();
+                }
             }
             Shutdown();
             return;
@@ -219,9 +224,16 @@ public partial class App : System.Windows.Application
         ProfileChanged += _ => Dispatcher.BeginInvoke(SyncTrayProfileChecks);
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
-            MainWin.Show();
+        {
+            MainWin.CenterOnActiveMonitor();
+            ShowMainWindow();
+            // Safety foreground bring-to-front after UAC desktop transition settles
+            _ = Task.Delay(200).ContinueWith(_ => Dispatcher.BeginInvoke(BringMainWindowToFront));
+        }
         else
+        {
             TrimWorkingSetForTray();
+        }
 
         // Initial fast telemetry sample
         PollTelemetryTick();
@@ -627,8 +639,20 @@ public partial class App : System.Windows.Application
         });
     }
 
+    private const uint ASFW_ANY = 0xFFFFFFFF;
+    private const int SW_RESTORE = 9;
+
     [DllImport("kernel32.dll")]
     private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     public void TrimWorkingSetForTray()
     {
@@ -642,12 +666,33 @@ public partial class App : System.Windows.Application
 
     public void ShowMainWindow()
     {
-        if (!MainWin.IsVisible) MainWin.Show();
-        if (MainWin.WindowState == WindowState.Minimized) MainWin.WindowState = WindowState.Normal;
-        MainWin.Topmost = true;
-        MainWin.Activate();
-        MainWin.Topmost = false;
+        bool wasHidden = !MainWin.IsVisible || MainWin.WindowState == WindowState.Minimized;
+        if (wasHidden)
+            MainWin.CenterOnActiveMonitor();
+        if (!MainWin.IsVisible)
+            MainWin.Show();
+        if (MainWin.WindowState == WindowState.Minimized)
+            MainWin.WindowState = WindowState.Normal;
+        BringMainWindowToFront();
         PollTelemetryTick();
+    }
+
+    private void BringMainWindowToFront()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(MainWin).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+            MainWin.Topmost = true;
+            MainWin.Activate();
+            MainWin.Topmost = false;
+            MainWin.Focus();
+        }
+        catch { }
     }
 
     private static Icon CreateBoltIcon()

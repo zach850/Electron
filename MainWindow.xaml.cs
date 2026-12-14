@@ -67,7 +67,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             ApplyWin11DwmPolish();
-            CenterOnPrimaryMonitor();
+            CenterOnActiveMonitor();
         };
 
         // Hide the Admin elevation button when already elevated — keeps titlebar calm
@@ -84,8 +84,9 @@ public partial class MainWindow : Window
         RenderProfileBenchmarkTable();
         HighlightChartMode();
         SelectTab("overview");
-        RefreshHealthAudit();
         _initializing = false;
+        // Run disk health audit in background priority so the window appears instantaneously after UAC!
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, RefreshHealthAudit);
 
         if (_app.Watchdog.CrashWatchdogTriggered)
         {
@@ -93,11 +94,30 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CenterOnPrimaryMonitor()
+    public void CenterOnActiveMonitor()
     {
-        var work = SystemParameters.WorkArea;
-        Left = work.Left + Math.Max(0, (work.Width - Width) / 2);
-        Top = work.Top + Math.Max(0, (work.Height - Height) / 2);
+        try
+        {
+            var screen = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position);
+            var area = screen.WorkingArea;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+            double leftDip = area.Left / scaleX;
+            double topDip = area.Top / scaleY;
+            double widthDip = area.Width / scaleX;
+            double heightDip = area.Height / scaleY;
+
+            Left = leftDip + Math.Max(0, (widthDip - Width) / 2);
+            Top = topDip + Math.Max(0, (heightDip - Height) / 2);
+        }
+        catch
+        {
+            var work = SystemParameters.WorkArea;
+            Left = work.Left + Math.Max(0, (work.Width - Width) / 2);
+            Top = work.Top + Math.Max(0, (work.Height - Height) / 2);
+        }
     }
 
     private void ApplyWin11DwmPolish()
