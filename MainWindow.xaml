@@ -849,7 +849,7 @@
                                         <CheckBox x:Name="ChkFocusPriority" Content="High CPU priority (non-anti-cheat games only)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
                                         <CheckBox x:Name="ChkFocusHud" Content="Auto-show Corner HUD" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,18" Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
 
-                                        <TextBlock Text="Auto GPU Profile" FontSize="12.5" Foreground="#94A3B8" Margin="0,0,0,8"/>
+                                        <TextBlock Text="Default GPU Profile (Fallback)" FontSize="12.5" Foreground="#94A3B8" Margin="0,0,0,8"/>
                                         <WrapPanel>
                                             <Button x:Name="BtnFocusProfNone" Content="Keep Active" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag=""/>
                                             <Button x:Name="BtnFocusProfQuiet" Content="Quiet" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag="quiet-uv"/>
@@ -871,6 +871,23 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
+
+                            <!-- Per-Game GPU Tuning Overrides (1-click per installed game!) -->
+                            <Border Style="{StaticResource CardBorder}" Margin="0,18,0,0">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,12">
+                                        <TextBox x:Name="TxtFocusGameSearch" DockPanel.Dock="Right" Width="190" Style="{StaticResource DarkTextBox}" Padding="9,5" FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center" ToolTip="Filter installed games" TextChanged="TxtFocusGameSearch_TextChanged"/>
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="Per-Game GPU Tuning" FontSize="15" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="TxtPerGameOverrideCount" Text="" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock Text="Pick a specific profile for any game — overrides the Default fallback above automatically on launch." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <StackPanel x:Name="PerGameProfilesPanel"/>
+                                </StackPanel>
+                            </Border>
 
                             <!-- Game Session Benchmark Logger + CSV Export -->
                             <Border Style="{StaticResource CardBorder}" Margin="0,18,0,0">

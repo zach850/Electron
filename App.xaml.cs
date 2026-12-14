@@ -201,10 +201,14 @@ public partial class App : System.Windows.Application
             Nvml.ResetToStock();
         }
 
-        FocusMode = new FocusModeService(Nvml, Store, SessionLogger, Store.Settings.Focus, visible =>
-        {
-            Dispatcher.BeginInvoke(() => SetCornerHudVisible(visible));
-        });
+        FocusMode = new FocusModeService(
+            Nvml, Store, SessionLogger, Store.Settings.Focus,
+            visible => Dispatcher.BeginInvoke(() => SetCornerHudVisible(visible)),
+            appliedId => Dispatcher.BeginInvoke(() =>
+            {
+                OptimizationGoal = appliedId;
+                ProfileChanged?.Invoke(appliedId);
+            }));
         // Start watching built-in games (bf6, Discovery-d, custom EXEs) immediately before disk scan completes!
         FocusMode.UpdateConfig(Store.Settings.Focus, DiscoveredGames);
 

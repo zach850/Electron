@@ -912,7 +912,11 @@ public partial class MainWindow : Window
         }
         if (tab == "health") RefreshHealthAudit();
         if (tab == "hardware") RefreshHardwareTab(_app.LatestTelemetry);
-        if (tab == "focus") RefreshFocusLiveStatus();
+        if (tab == "focus")
+        {
+            RenderPerGameProfilesList();
+            RefreshFocusLiveStatus();
+        }
         if (tab == "undervolt") RenderVfCurveGraph(_app.LatestTelemetry);
     }
 
@@ -2187,6 +2191,7 @@ public partial class MainWindow : Window
     {
         RenderUeConfigsList();
         RenderGamesList();
+        RenderPerGameProfilesList();
         RenderSessionHistory();
         RefreshFocusLiveStatus();
     }
@@ -2354,44 +2359,6 @@ public partial class MainWindow : Window
             topRow.Children.Add(titleStack);
 
             var rightControls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-
-            // Per-Game Automatic GPU Profile Selector (Auto-applied by Focus Mode!)
-            if (!string.IsNullOrWhiteSpace(game.ExeName))
-            {
-                string exeKey = game.ExeName;
-                string currentProf = _app.Store.Settings.PerGameProfiles.TryGetValue(exeKey, out var p) ? p : "";
-                var profBtn = new Button
-                {
-                    Content = $"Profile: {FormatProfileShort(currentProf)}",
-                    Style = (Style)FindResource("GhostButton"),
-                    Padding = new Thickness(10, 5, 10, 5),
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 8, 0),
-                    ToolTip = "Click to cycle this game's automatic GPU profile (Default → Smart UV → Ultra-Cool → Perf UV → Max Boost)",
-                };
-                if (!string.IsNullOrEmpty(currentProf))
-                    profBtn.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-
-                profBtn.Click += (_, _) =>
-                {
-                    string[] cycle = { "", "quiet-uv", "balanced-uv", "max-power" };
-                    string rawCur = _app.Store.Settings.PerGameProfiles.TryGetValue(exeKey, out var val) ? val : "";
-                    string cur = string.IsNullOrEmpty(rawCur) ? "" : NvmlService.NormalizeProfileId(rawCur);
-                    int nextIdx = (Array.IndexOf(cycle, cur) + 1) % cycle.Length;
-                    string next = cycle[nextIdx];
-                    if (string.IsNullOrEmpty(next))
-                        _app.Store.Settings.PerGameProfiles.Remove(exeKey);
-                    else
-                        _app.Store.Settings.PerGameProfiles[exeKey] = next;
-                    _app.Store.Save();
-                    profBtn.Content = $"Profile: {FormatProfileShort(next)}";
-                    profBtn.BorderBrush = new SolidColorBrush(string.IsNullOrEmpty(next)
-                        ? Color.FromRgb(35, 48, 71)
-                        : Color.FromRgb(34, 211, 238));
-                    ShowToast($"{game.Name} profile → {FormatProfileShort(next)} (active when Game Profiles auto-switch is on).");
-                };
-                rightControls.Children.Add(profBtn);
-            }
 
             var openBtn = new Button
             {
@@ -2685,6 +2652,7 @@ public partial class MainWindow : Window
             _app.Store.Save();
             _app.FocusMode.RebuildWatchList(_app.DiscoveredGames);
             RenderCustomExes();
+            RenderPerGameProfilesList();
             ShowToast($"Added {exe}.");
         }
         TxtCustomExe.Text = "";
@@ -2721,10 +2689,151 @@ public partial class MainWindow : Window
                 _app.Store.Save();
                 _app.FocusMode.RebuildWatchList(_app.DiscoveredGames);
                 RenderCustomExes();
+                RenderPerGameProfilesList();
             };
             sp.Children.Add(del);
             pill.Child = sp;
             CustomExesPanel.Children.Add(pill);
+        }
+    }
+
+    private void TxtFocusGameSearch_TextChanged(object sender, TextChangedEventArgs e) => RenderPerGameProfilesList();
+
+    private void RenderPerGameProfilesList()
+    {
+        if (PerGameProfilesPanel == null) return;
+        PerGameProfilesPanel.Children.Clear();
+
+        var entries = new List<(string Name, string ExeKey, string Tag)>();
+        var seenExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var g in _app.DiscoveredGames)
+        {
+            if (string.IsNullOrWhiteSpace(g.ExeName)) continue;
+            if (seenExes.Add(g.ExeName))
+                entries.Add((g.Name, g.ExeName, g.Launcher.ToUpperInvariant()));
+        }
+        foreach (var exe in _app.Store.Settings.Focus.CustomExes)
+        {
+            if (!string.IsNullOrWhiteSpace(exe) && seenExes.Add(exe))
+                entries.Add((exe.Replace(".exe", "", StringComparison.OrdinalIgnoreCase), exe, "CUSTOM"));
+        }
+
+        int overrideCount = entries.Count(e =>
+            _app.Store.Settings.PerGameProfiles.Any(kv =>
+                kv.Key.Equals(e.ExeKey, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kv.Value)));
+        TxtPerGameOverrideCount.Text = overrideCount > 0
+            ? $"({overrideCount} customized)"
+            : $"({entries.Count} games)";
+
+        string q = (TxtFocusGameSearch?.Text ?? "").Trim();
+        var filtered = string.IsNullOrEmpty(q)
+            ? entries
+            : entries.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                 e.ExeKey.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (filtered.Count == 0)
+        {
+            PerGameProfilesPanel.Children.Add(new TextBlock
+            {
+                Text = entries.Count == 0 ? "Scanning installed games..." : "No games match your filter.",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+            });
+            return;
+        }
+
+        // Build option list: Default (Fallback) + Stock + Quiet + Balanced + Max Power + any user Custom Profiles
+        var choices = new List<(string Id, string Label, Color Accent)>
+        {
+            ("", "Default", Color.FromRgb(148, 163, 184)),
+            ("stock", "Stock", Color.FromRgb(226, 232, 240)),
+            ("quiet-uv", "Quiet", Color.FromRgb(56, 189, 248)),
+            ("balanced-uv", "Balanced", Color.FromRgb(52, 211, 153)),
+            ("max-power", "Max Power", Color.FromRgb(167, 139, 250)),
+        };
+        foreach (var cp in _app.Store.Settings.CustomProfiles)
+            choices.Add((cp.Id, cp.Name, Color.FromRgb(245, 158, 11)));
+
+        foreach (var item in filtered)
+        {
+            var existingKv = _app.Store.Settings.PerGameProfiles.FirstOrDefault(kv =>
+                kv.Key.Equals(item.ExeKey, StringComparison.OrdinalIgnoreCase));
+            string rawCur = existingKv.Value ?? "";
+            bool isCustomCur = _app.Store.Settings.CustomProfiles.Any(c => c.Id.Equals(rawCur, StringComparison.OrdinalIgnoreCase));
+            string curId = string.IsNullOrWhiteSpace(rawCur) ? "" : (isCustomCur ? rawCur : NvmlService.NormalizeProfileId(rawCur));
+
+            var row = new Border
+            {
+                Background = new SolidColorBrush(!string.IsNullOrEmpty(curId) ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26)),
+                BorderBrush = new SolidColorBrush(!string.IsNullOrEmpty(curId) ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(13, 8, 11, 8),
+                Margin = new Thickness(0, 0, 0, 7),
+            };
+
+            var dp = new DockPanel();
+
+            var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            foreach (var ch in choices)
+            {
+                bool active = ch.Id.Equals(curId, StringComparison.OrdinalIgnoreCase);
+                var btn = new Button
+                {
+                    Content = ch.Label,
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    FontSize = 10.5,
+                    Margin = new Thickness(4, 2, 0, 2),
+                    BorderBrush = new SolidColorBrush(active ? ch.Accent : Color.FromRgb(35, 48, 71)),
+                    Background = new SolidColorBrush(active ? Color.FromArgb(40, ch.Accent.R, ch.Accent.G, ch.Accent.B) : Color.FromRgb(18, 26, 43)),
+                    Foreground = new SolidColorBrush(active ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                };
+                string exeKey = item.ExeKey;
+                string gameName = item.Name;
+                string pickId = ch.Id;
+                string pickLbl = ch.Label;
+                btn.Click += (_, _) =>
+                {
+                    // Remove any case-variant key first
+                    var oldKeys = _app.Store.Settings.PerGameProfiles.Keys
+                        .Where(k => k.Equals(exeKey, StringComparison.OrdinalIgnoreCase)).ToList();
+                    foreach (var k in oldKeys) _app.Store.Settings.PerGameProfiles.Remove(k);
+
+                    if (!string.IsNullOrEmpty(pickId))
+                        _app.Store.Settings.PerGameProfiles[exeKey] = pickId;
+
+                    _app.Store.Save();
+                    RenderPerGameProfilesList();
+                    ShowToast(string.IsNullOrEmpty(pickId)
+                        ? $"{gameName} → Default fallback profile."
+                        : $"{gameName} → {pickLbl} (auto-applies on launch).");
+                };
+                pills.Children.Add(btn);
+            }
+            DockPanel.SetDock(pills, Dock.Right);
+            dp.Children.Add(pills);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            left.Children.Add(new TextBlock
+            {
+                Text = item.Name,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{item.Tag}  •  {item.ExeKey}",
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                Margin = new Thickness(0, 1, 0, 0),
+            });
+            dp.Children.Add(left);
+
+            row.Child = dp;
+            PerGameProfilesPanel.Children.Add(row);
         }
     }
 

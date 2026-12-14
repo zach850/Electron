@@ -19,6 +19,7 @@ public sealed class FocusModeService : IDisposable
     private readonly SettingsStore _store;
     private readonly SessionLoggerService _sessionLogger;
     private readonly Action<bool> _setCornerHud;
+    private readonly Action<string>? _onProfileApplied;
     private readonly HashSet<string> _watchedExes = new(StringComparer.OrdinalIgnoreCase);
 
     private Timer? _timer;
@@ -36,13 +37,14 @@ public sealed class FocusModeService : IDisposable
     public string? ActiveGameName => _activeGameName;
     public IReadOnlyList<string> LastActions => _lastActions;
 
-    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud)
+    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null)
     {
         _nvml = nvml;
         _store = store;
         _sessionLogger = sessionLogger;
         _config = config;
         _setCornerHud = setCornerHud;
+        _onProfileApplied = onProfileApplied;
         RebuildWatchList(Array.Empty<DiscoveredGame>());
     }
 
@@ -160,20 +162,45 @@ public sealed class FocusModeService : IDisposable
 
         // Per-Game assigned GPU profile overrides the global Focus Mode default!
         string profileId = _config.AutoGpuProfileId;
-        if (_store.Settings.PerGameProfiles.TryGetValue(_activeExeName, out var perGame) &&
-            !string.IsNullOrWhiteSpace(perGame))
+        var perGameEntry = _store.Settings.PerGameProfiles.FirstOrDefault(kv =>
+            kv.Key.Equals(_activeExeName, StringComparison.OrdinalIgnoreCase) ||
+            StripExe(kv.Key).Equals(StripExe(_activeExeName), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(perGameEntry.Value))
         {
-            profileId = perGame;
+            profileId = perGameEntry.Value;
         }
 
+        string profLabel = "Stock";
         if (!string.IsNullOrWhiteSpace(profileId))
         {
-            string norm = NvmlService.NormalizeProfileId(profileId);
-            var res = _nvml.ApplyUnifiedProfile(norm);
-            if (res.Ok)
+            var custom = _store.Settings.CustomProfiles.FirstOrDefault(c =>
+                c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+            if (custom != null)
             {
-                _appliedGpuProfile = true;
-                _lastActions.Add($"GPU Profile → {NvmlService.GetProfileDisplayName(norm)}");
+                var cRes = _nvml.ApplyUndervolt(
+                    custom.CoreVfOffsetMhz,
+                    custom.MaxClockMhz,
+                    custom.PowerLimitW > 0 ? custom.PowerLimitW : null,
+                    custom.MemVfOffsetMhz);
+                if (cRes.Ok)
+                {
+                    _appliedGpuProfile = true;
+                    profLabel = custom.Name;
+                    _lastActions.Add($"GPU Profile → {custom.Name}");
+                    _onProfileApplied?.Invoke(custom.Id);
+                }
+            }
+            else
+            {
+                string norm = NvmlService.NormalizeProfileId(profileId);
+                var res = _nvml.ApplyUnifiedProfile(norm);
+                if (res.Ok)
+                {
+                    _appliedGpuProfile = true;
+                    profLabel = NvmlService.GetProfileDisplayName(norm);
+                    _lastActions.Add($"GPU Profile → {profLabel}");
+                    _onProfileApplied?.Invoke(norm);
+                }
             }
         }
 
@@ -184,7 +211,6 @@ public sealed class FocusModeService : IDisposable
             _lastActions.Add("Corner HUD → Shown");
         }
 
-        string profLabel = string.IsNullOrEmpty(profileId) ? "Stock" : NvmlService.GetProfileDisplayName(profileId);
         _sessionLogger.StartSession(_activeGameName ?? "Game", profLabel);
 
         StateChanged?.Invoke();
@@ -209,6 +235,7 @@ public sealed class FocusModeService : IDisposable
             _nvml.ResetToStock();
             _lastActions.Add("GPU Tuning → Restored Stock");
             _appliedGpuProfile = false;
+            _onProfileApplied?.Invoke("stock");
         }
 
         if (_autoShowedHud)
