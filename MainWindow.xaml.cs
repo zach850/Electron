@@ -2154,7 +2154,7 @@ public partial class MainWindow : Window
 
     // ==================== OVERLAY & HOTKEYS ====================
     private void BtnTestCornerHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
-    private void BtnTestFullOverlay_Click(object sender, RoutedEventArgs e) => _app.ToggleFullOverlay();
+    private void BtnTestFullOverlay_Click(object sender, RoutedEventArgs e) => _app.ToggleFullOverlay(fromUiButton: true);
 
     private void BtnRecordHudKey_Click(object sender, RoutedEventArgs e)
     {

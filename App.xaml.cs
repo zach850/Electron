@@ -476,11 +476,21 @@ public partial class App : System.Windows.Application
 
     public void ToggleCornerHud() => SetCornerHudVisible(!CornerHud.IsVisible);
 
-    public void ToggleFullOverlay()
+    public void NotifyOverlayStateChanged() => OverlayStateChanged?.Invoke();
+
+    public void ToggleFullOverlay() => ToggleFullOverlay(fromUiButton: false);
+
+    public void ToggleFullOverlay(bool fromUiButton)
     {
         if (FullOverlay.IsVisible)
         {
             FullOverlay.Hide();
+            SyncPresentMonDemand();
+        }
+        else if (fromUiButton && (DateTime.UtcNow - FullOverlay.LastAutoHiddenUtc).TotalMilliseconds < 400)
+        {
+            // Mouse-down on the "Preview Panel" button just deactivated & hid the overlay milliseconds ago —
+            // keep it closed instead of immediately reopening it!
             SyncPresentMonDemand();
         }
         else
@@ -528,7 +538,7 @@ public partial class App : System.Windows.Application
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open Electron", null, (_, _) => Dispatcher.BeginInvoke(ShowMainWindow));
         menu.Items.Add("Toggle Corner HUD", null, (_, _) => Dispatcher.BeginInvoke(ToggleCornerHud));
-        menu.Items.Add("Toggle Full In-Game Overlay", null, (_, _) => Dispatcher.BeginInvoke(ToggleFullOverlay));
+        menu.Items.Add("Toggle Full In-Game Overlay", null, (_, _) => Dispatcher.BeginInvoke(() => ToggleFullOverlay(fromUiButton: true)));
         menu.Items.Add(new Forms.ToolStripSeparator());
 
         var profMenu = new Forms.ToolStripMenuItem("Undervolting Profile");

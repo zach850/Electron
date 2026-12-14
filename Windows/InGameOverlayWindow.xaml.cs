@@ -22,6 +22,7 @@ public partial class InGameOverlayWindow : Window
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     private readonly App _app;
+    public DateTime LastAutoHiddenUtc { get; private set; } = DateTime.MinValue;
 
     public InGameOverlayWindow(App app)
     {
@@ -33,13 +34,19 @@ public partial class InGameOverlayWindow : Window
             if (e.Key == Key.Escape)
             {
                 Hide();
+                _app.NotifyOverlayStateChanged();
                 e.Handled = true;
             }
         };
 
         Deactivated += (_, _) =>
         {
-            if (IsVisible) Hide();
+            if (IsVisible)
+            {
+                LastAutoHiddenUtc = DateTime.UtcNow;
+                Hide();
+                _app.NotifyOverlayStateChanged();
+            }
         };
     }
 
@@ -211,5 +218,9 @@ public partial class InGameOverlayWindow : Window
             : new SolidColorBrush(Color.FromRgb(245, 158, 11));
     }
     private void BtnToggleHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
-    private void BtnClose_Click(object sender, RoutedEventArgs e) => Hide();
+    private void BtnClose_Click(object sender, RoutedEventArgs e)
+    {
+        Hide();
+        _app.NotifyOverlayStateChanged();
+    }
 }
