@@ -1,0 +1,365 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using ElectronLinux.Models;
+
+namespace ElectronLinux.Services;
+
+/// <summary>
+/// Native Linux Motherboard Super I/O &amp; AIO Fan Controller using Linux kernel /sys/class/hwmon.
+/// Zero third-party kernel drivers required — works directly with nct6775/nct6798, it87, asus-ec-sensors,
+/// nzxt-kraken2/3, corsaircpro, aquacomputer, dell_smm, thinkpad, and more!
+/// </summary>
+public sealed class LinuxHwmonFanService : IDisposable
+{
+    private sealed class HwmonChannel
+    {
+        public string Id { get; init; } = "";
+        public string DefaultName { get; init; } = "";
+        public string ControllerName { get; init; } = "";
+        public string PwmFile { get; init; } = "";
+        public string PwmEnableFile { get; init; } = "";
+        public string? RpmFile { get; init; }
+        public bool PossiblePump { get; init; }
+        public int LastWrittenPct { get; set; } = -1;
+        public bool WasEverWritten { get; set; }
+        public string OriginalEnableValue { get; set; } = "2";
+    }
+
+    private static readonly HashSet<string> ExcludedGpuDrivers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "amdgpu", "nouveau", "radeon", "i915", "xe", "nvidia"
+    };
+
+    private readonly List<HwmonChannel> _channels = new();
+    private readonly object _lock = new();
+    private string? _identifyingId;
+
+    public PcFanConfig Config { get; } = new();
+    public bool IsSupported => _channels.Count > 0;
+    public string ControllerLabel { get; private set; } = "Scanning /sys/class/hwmon...";
+    public int LastTargetPct { get; private set; }
+    public int LastEffectiveTempC { get; private set; }
+
+    public LinuxHwmonFanService()
+    {
+        ScanHwmon();
+    }
+
+    public void ScanHwmon()
+    {
+        lock (_lock)
+        {
+            _channels.Clear();
+            if (!OperatingSystem.IsLinux() || !Directory.Exists("/sys/class/hwmon"))
+            {
+                ControllerLabel = "Linux /sys/class/hwmon (no controllers detected)";
+                return;
+            }
+
+            var controllerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int fanCounter = 0;
+
+            foreach (string dir in Directory.GetDirectories("/sys/class/hwmon").OrderBy(x => x))
+            {
+                string nameFile = Path.Combine(dir, "name");
+                if (!File.Exists(nameFile)) continue;
+                string drv = File.ReadAllText(nameFile).Trim();
+                if (ExcludedGpuDrivers.Contains(drv)) continue;
+
+                var pwmFiles = Directory.GetFiles(dir, "pwm*")
+                    .Where(f =>
+                    {
+                        string fn = Path.GetFileName(f);
+                        return fn.Length > 3 && fn.Skip(3).All(char.IsDigit);
+                    })
+                    .OrderBy(f => f)
+                    .ToList();
+
+                if (pwmFiles.Count == 0) continue;
+                controllerNames.Add(drv);
+
+                foreach (string pwmFile in pwmFiles)
+                {
+                    string idxStr = Path.GetFileName(pwmFile)[3..];
+                    string enableFile = Path.Combine(dir, $"pwm{idxStr}_enable");
+                    string rpmFile = Path.Combine(dir, $"fan{idxStr}_input");
+                    string labelFile = Path.Combine(dir, $"fan{idxStr}_label");
+
+                    string? hwLabel = File.Exists(labelFile) ? File.ReadAllText(labelFile).Trim() : null;
+                    fanCounter++;
+                    string defName = !string.IsNullOrWhiteSpace(hwLabel)
+                        ? hwLabel
+                        : (drv.Contains("kraken", StringComparison.OrdinalIgnoreCase) && idxStr == "1"
+                            ? "AIO Pump"
+                            : $"PC Fan #{fanCounter}");
+
+                    bool pump = defName.Contains("pump", StringComparison.OrdinalIgnoreCase) ||
+                                drv.Contains("kraken", StringComparison.OrdinalIgnoreCase);
+
+                    string origEn = "2";
+                    try { if (File.Exists(enableFile)) origEn = File.ReadAllText(enableFile).Trim(); } catch { }
+
+                    _channels.Add(new HwmonChannel
+                    {
+                        Id = $"{drv}:pwm{idxStr}",
+                        DefaultName = defName,
+                        ControllerName = drv,
+                        PwmFile = pwmFile,
+                        PwmEnableFile = enableFile,
+                        RpmFile = File.Exists(rpmFile) ? rpmFile : null,
+                        PossiblePump = pump,
+                        OriginalEnableValue = string.IsNullOrEmpty(origEn) ? "2" : origEn,
+                    });
+                }
+            }
+
+            ControllerLabel = controllerNames.Count > 0
+                ? string.Join(" • ", controllerNames.Take(3))
+                : "No controllable PWM motherboard fans found in /sys/class/hwmon";
+        }
+    }
+
+    public PcFanChannelOverride GetOrCreateOverride(string channelId)
+    {
+        if (!Config.ChannelOverrides.TryGetValue(channelId, out var ov))
+        {
+            ov = new PcFanChannelOverride
+            {
+                Mode = "shared",
+                TempSource = Config.TempSource,
+                FanLowPct = Config.FanLowPct,
+                FanMidPct = Config.FanMidPct,
+                FanHighPct = Config.FanHighPct,
+            };
+            Config.ChannelOverrides[channelId] = ov;
+        }
+        return ov;
+    }
+
+    public void SetChannelCustomName(string channelId, string? name)
+    {
+        var ov = GetOrCreateOverride(channelId);
+        ov.CustomName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+    }
+
+    public void ToggleChannel(string channelId, bool enabled)
+    {
+        if (enabled)
+        {
+            if (!Config.EnabledChannels.Contains(channelId))
+                Config.EnabledChannels.Add(channelId);
+        }
+        else
+        {
+            Config.EnabledChannels.RemoveAll(c => c.Equals(channelId, StringComparison.OrdinalIgnoreCase));
+            RestoreChannelBios(channelId);
+        }
+    }
+
+    public void InvalidateWriteCache(string? channelId = null)
+    {
+        lock (_lock)
+        {
+            foreach (var ch in _channels)
+            {
+                if (channelId == null || ch.Id.Equals(channelId, StringComparison.OrdinalIgnoreCase))
+                    ch.LastWrittenPct = -1;
+            }
+        }
+    }
+
+    public (bool Ok, string Message) SetEnabled(bool enabled)
+    {
+        if (enabled && !IsSupported)
+            return (false, "No controllable PWM motherboard/AIO fans found in /sys/class/hwmon.");
+        if (enabled && !LinuxEnvironment.IsRoot())
+            return (false, "Click 'Unlock Tuning (Root)' to control motherboard & AIO fans.");
+
+        Config.Enabled = enabled;
+        InvalidateWriteCache();
+        if (!enabled)
+        {
+            RestoreAllBiosDefaults();
+            return (true, "PC & case fans restored to motherboard BIOS Auto.");
+        }
+
+        if (Config.EnabledChannels.Count == 0)
+        {
+            foreach (var ch in _channels.Where(c => !c.PossiblePump))
+                Config.EnabledChannels.Add(ch.Id);
+        }
+        return (true, "Custom PC & case fan curves active.");
+    }
+
+    public List<PcFanChannelInfo> GetChannelsSnapshot()
+    {
+        lock (_lock)
+        {
+            var list = new List<PcFanChannelInfo>();
+            foreach (var ch in _channels)
+            {
+                int rpm = 0;
+                if (!string.IsNullOrEmpty(ch.RpmFile) && File.Exists(ch.RpmFile))
+                    int.TryParse(File.ReadAllText(ch.RpmFile).Trim(), out rpm);
+
+                int pwmPct = 0;
+                if (File.Exists(ch.PwmFile) && int.TryParse(File.ReadAllText(ch.PwmFile).Trim(), out int rawPwm))
+                    pwmPct = (int)Math.Clamp(Math.Round(rawPwm * 100.0 / 255.0), 0, 100);
+
+                Config.ChannelOverrides.TryGetValue(ch.Id, out var ov);
+                bool enabled = Config.EnabledChannels.Contains(ch.Id);
+                list.Add(new PcFanChannelInfo
+                {
+                    Id = ch.Id,
+                    DefaultName = ch.DefaultName,
+                    Name = !string.IsNullOrWhiteSpace(ov?.CustomName) ? ov.CustomName : ch.DefaultName,
+                    ControllerName = ch.ControllerName,
+                    Rpm = rpm,
+                    ControlPercent = pwmPct,
+                    IsControlled = Config.Enabled && enabled,
+                    PossiblePump = ch.PossiblePump,
+                    Mode = ov?.Mode ?? "shared",
+                    FixedPct = ov?.FixedPct ?? 75,
+                });
+            }
+            return list;
+        }
+    }
+
+    public void Tick(int gpuTempC, double cpuTempC, bool cpuAvailable, bool forceApply = false)
+    {
+        if (!Config.Enabled || !LinuxEnvironment.IsRoot()) return;
+        int cpuInt = cpuAvailable ? (int)Math.Round(cpuTempC) : gpuTempC;
+        int sharedTemp = SelectTemp(Config.TempSource, gpuTempC, cpuInt);
+        int sharedPct = EvalCurve(sharedTemp, Config.TempLowC, Config.FanLowPct, Config.TempMidC, Config.FanMidPct, Config.TempHighC, Config.FanHighPct);
+        LastEffectiveTempC = sharedTemp;
+        LastTargetPct = sharedPct;
+
+        lock (_lock)
+        {
+            foreach (var ch in _channels)
+            {
+                if (_identifyingId != null && ch.Id.Equals(_identifyingId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!Config.EnabledChannels.Contains(ch.Id))
+                    continue;
+
+                int targetPct = sharedPct;
+                if (Config.ChannelOverrides.TryGetValue(ch.Id, out var ov))
+                {
+                    if (ov.Mode == "fixed")
+                        targetPct = ov.FixedPct;
+                    else if (ov.Mode == "custom-curve")
+                    {
+                        int t = SelectTemp(ov.TempSource, gpuTempC, cpuInt);
+                        targetPct = EvalCurve(t, Config.TempLowC, ov.FanLowPct, Config.TempMidC, ov.FanMidPct, Config.TempHighC, ov.FanHighPct);
+                    }
+                }
+
+                targetPct = Math.Clamp(targetPct, ch.PossiblePump ? 40 : 20, 100);
+                if (!forceApply && ch.LastWrittenPct >= 0 && Math.Abs(targetPct - ch.LastWrittenPct) < 2)
+                    continue;
+
+                WriteChannelPwm(ch, targetPct);
+            }
+        }
+    }
+
+    public async Task<(bool Ok, string Message)> IdentifyChannelAsync(string channelId, int durationMs = 4000)
+    {
+        if (!LinuxEnvironment.IsRoot())
+            return (false, "Click 'Unlock Tuning (Root)' to run the 4-second Identify spin-up test.");
+
+        HwmonChannel? ch;
+        lock (_lock) ch = _channels.FirstOrDefault(c => c.Id.Equals(channelId, StringComparison.OrdinalIgnoreCase));
+        if (ch == null) return (false, "Fan channel not found.");
+
+        _identifyingId = ch.Id;
+        try
+        {
+            WriteChannelPwm(ch, 100);
+            await Task.Delay(durationMs);
+        }
+        finally
+        {
+            _identifyingId = null;
+            if (!Config.Enabled || !Config.EnabledChannels.Contains(ch.Id))
+                RestoreChannelBios(ch.Id);
+            else
+                InvalidateWriteCache(ch.Id);
+        }
+        return (true, $"Finished identifying '{ch.DefaultName}' — restored normal control.");
+    }
+
+    private static void WriteChannelPwm(HwmonChannel ch, int pct)
+    {
+        try
+        {
+            if (File.Exists(ch.PwmEnableFile))
+                File.WriteAllText(ch.PwmEnableFile, "1");
+            int pwmVal = (int)Math.Clamp(Math.Round(pct * 255.0 / 100.0), 0, 255);
+            File.WriteAllText(ch.PwmFile, pwmVal.ToString(CultureInfo.InvariantCulture));
+            ch.LastWrittenPct = pct;
+            ch.WasEverWritten = true;
+        }
+        catch { }
+    }
+
+    private void RestoreChannelBios(string channelId)
+    {
+        lock (_lock)
+        {
+            var ch = _channels.FirstOrDefault(c => c.Id.Equals(channelId, StringComparison.OrdinalIgnoreCase));
+            if (ch == null || !ch.WasEverWritten) return;
+            try
+            {
+                if (File.Exists(ch.PwmEnableFile))
+                    File.WriteAllText(ch.PwmEnableFile, ch.OriginalEnableValue == "1" ? "2" : ch.OriginalEnableValue);
+            }
+            catch { }
+            ch.LastWrittenPct = -1;
+            ch.WasEverWritten = false;
+        }
+    }
+
+    public void RestoreAllBiosDefaults()
+    {
+        lock (_lock)
+        {
+            foreach (var ch in _channels)
+            {
+                if (!ch.WasEverWritten) continue;
+                try
+                {
+                    if (File.Exists(ch.PwmEnableFile))
+                        File.WriteAllText(ch.PwmEnableFile, ch.OriginalEnableValue == "1" ? "2" : ch.OriginalEnableValue);
+                }
+                catch { }
+                ch.LastWrittenPct = -1;
+                ch.WasEverWritten = false;
+            }
+        }
+    }
+
+    private static int SelectTemp(string src, int gpuC, int cpuC) => src switch
+    {
+        "gpu" => gpuC,
+        "cpu" => cpuC,
+        _ => Math.Max(gpuC, cpuC),
+    };
+
+    private static int EvalCurve(int tempC, int tLo, int fLo, int tMid, int fMid, int tHi, int fHi)
+    {
+        if (tempC <= tLo) return fLo;
+        if (tempC >= tHi) return fHi;
+        if (tempC <= tMid)
+            return (int)Math.Round(fLo + (tempC - tLo) / (double)Math.Max(1, tMid - tLo) * (fMid - fLo));
+        return (int)Math.Round(fMid + (tempC - tMid) / (double)Math.Max(1, tHi - tMid) * (fHi - fMid));
+    }
+
+    public void Dispose() => RestoreAllBiosDefaults();
+}

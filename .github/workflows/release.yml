@@ -11,9 +11,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,17 +36,62 @@ jobs:
           dotnet publish ElectronNative.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/standalone
           Copy-Item dist/standalone/Electron.exe dist/Electron-Standalone-win-x64.exe -Force
 
-      - name: Upload Build Artifact
+      - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Electron-Portable-win-x64
-          path: dist/Electron-Portable-win-x64.zip
+          name: Electron-Windows-x64
+          path: |
+            dist/Electron-Portable-win-x64.zip
+            dist/Electron-Standalone-win-x64.exe
+          if-no-files-found: ignore
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build & Publish Self-Contained Single-File (linux-x64)
+        run: |
+          dotnet publish Electron.Linux/Electron.Linux.csproj \
+            -c Release -r linux-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -o dist/linux
+          cp Assets/electron.png dist/linux/electron.png
+          chmod +x dist/linux/Electron
+          tar -czf dist/Electron-Linux-x64.tar.gz -C dist/linux Electron electron.png
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Electron-Linux-x64
+          path: dist/Electron-Linux-x64.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-windows, build-linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Electron-Windows-x64
+          path: release-assets
+
+      - name: Download Linux Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Electron-Linux-x64
+          path: release-assets
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/Electron-Portable-win-x64.zip
-            dist/Electron-Standalone-win-x64.exe
+            release-assets/*

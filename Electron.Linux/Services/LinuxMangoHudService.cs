@@ -1,0 +1,124 @@
+using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using ElectronLinux.Models;
+
+namespace ElectronLinux.Services;
+
+/// <summary>
+/// Native MangoHud integration for Linux (Wayland, X11, Gamescope / SteamOS).
+/// Writes clean ~/.config/MangoHud/MangoHud.conf presets with automatic .electron-backup restore.
+/// </summary>
+public sealed class LinuxMangoHudService
+{
+    public string ConfigPath { get; }
+    public string BackupPath => ConfigPath + ".electron-backup";
+    public bool IsInstalled { get; private set; }
+    public bool IsGameModeInstalled { get; private set; }
+    public string StatusSummary { get; private set; } = "Checking MangoHud...";
+
+    public LinuxMangoHudService()
+    {
+        string home = LinuxEnvironment.GetUserHome();
+        ConfigPath = Path.Combine(home, ".config", "MangoHud", "MangoHud.conf");
+        RefreshStatus();
+    }
+
+    public void RefreshStatus()
+    {
+        IsInstalled = CommandExists("mangohud");
+        IsGameModeInstalled = CommandExists("gamemoderun");
+        StatusSummary = IsInstalled
+            ? $"MangoHud detected • Config: {ConfigPath}"
+            : "MangoHud not installed — install via your distro (sudo apt/pacman/dnf install mangohud).";
+    }
+
+    public string GetRecommendedLaunchOption() =>
+        IsGameModeInstalled ? "gamemoderun mangohud %command%" : "mangohud %command%";
+
+    public bool HasBackup => File.Exists(BackupPath);
+
+    public (bool Ok, string Message) ApplyConfig(MangoHudSettings cfg)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(ConfigPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            if (File.Exists(ConfigPath) && !File.Exists(BackupPath))
+                File.Copy(ConfigPath, BackupPath, overwrite: false);
+
+            double alpha = Math.Clamp(cfg.OpacityPct / 100.0, 0.2, 1.0);
+            var sb = new StringBuilder();
+            sb.AppendLine("# Managed by Electron (Linux) — 1-click backup saved as MangoHud.conf.electron-backup");
+            sb.AppendLine($"position={cfg.Position}");
+            sb.AppendLine($"background_alpha={alpha.ToString("0.00", CultureInfo.InvariantCulture)}");
+            sb.AppendLine("round_corners=8");
+            sb.AppendLine("font_size=20");
+            sb.AppendLine($"toggle_hud={cfg.ToggleKey}");
+            sb.AppendLine("fps");
+            sb.AppendLine("fps_metrics=avg,0.01");
+            sb.AppendLine("frametime=1");
+            sb.AppendLine("gpu_stats");
+            sb.AppendLine("gpu_temp");
+            sb.AppendLine("gpu_power");
+            sb.AppendLine("vram");
+            sb.AppendLine("cpu_stats");
+            sb.AppendLine("cpu_temp");
+
+            if (!cfg.ExpandedCard)
+            {
+                sb.AppendLine("horizontal");
+                sb.AppendLine("hud_no_margin");
+                sb.AppendLine("hud_compact");
+                sb.AppendLine("no_display=0");
+            }
+            else if (cfg.ShowFrameGraph)
+            {
+                sb.AppendLine("frame_timing=1");
+            }
+
+            File.WriteAllText(ConfigPath, sb.ToString());
+            RefreshStatus();
+            return (true, $"Saved MangoHud config ({(cfg.ExpandedCard ? "Expanded Card" : "Subtle 1-Line Bar")}, {cfg.Position}, {cfg.ToggleKey}).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not write MangoHud.conf: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) RestoreBackup()
+    {
+        try
+        {
+            if (!File.Exists(BackupPath))
+                return (false, "No MangoHud backup found.");
+            File.Copy(BackupPath, ConfigPath, overwrite: true);
+            return (true, "Restored your original MangoHud.conf backup.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Restore failed: {ex.Message}");
+        }
+    }
+
+    public static bool CommandExists(string cmd)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("which", cmd)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(1000);
+            return p != null && p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+}

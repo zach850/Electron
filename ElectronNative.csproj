@@ -22,6 +22,7 @@
     <Optimize>true</Optimize>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Electron.Linux\**</DefaultItemExcludes>
     <ApplicationIcon>Assets\electron.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

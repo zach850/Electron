@@ -1,0 +1,1300 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using ElectronLinux.Models;
+using ElectronLinux.Services;
+
+namespace ElectronLinux;
+
+public partial class MainWindow : Window
+{
+    private readonly App _app;
+    private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _toastTimer;
+    private readonly List<LinuxTelemetrySnapshot> _history = new(65);
+    private LinuxTelemetrySnapshot _latest = new();
+
+    private bool _initializing = true;
+    private bool _slidersInitialized;
+    private string _chartMode = "gpu";
+    private string? _selectedPcFanId;
+    private string _lastPcFanSig = "";
+    private string _lastOverviewFansSig = "";
+
+    private List<LinuxGameInfo> _games = new();
+    private List<LinuxUeConfigInfo> _ueConfigs = new();
+
+    public MainWindow() : this((App)Application.Current!) { }
+
+    public MainWindow(App app)
+    {
+        _app = app;
+        InitializeComponent();
+
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            ToastBanner.IsVisible = false;
+            _toastTimer.Stop();
+        };
+
+        Closing += (_, _) => _app.CleanupHardware();
+
+        bool isRoot = LinuxEnvironment.IsRoot();
+        BtnUnlockRoot.IsVisible = !isRoot;
+        SidePrivilegeLabel.Text = isRoot ? "Root Tuning Active" : "Read-Only (Click Unlock)";
+        SidePrivilegeLabel.Foreground = BrushHex(isRoot ? "#34D399" : "#94A3B8");
+        SideBackendLabel.Text = _app.Gpu.Vendor == "NVIDIA"
+            ? "NVML + hwmon"
+            : (_app.Gpu.Vendor == "AMD" ? "DRM sysfs + hwmon" : "sysfs + hwmon");
+
+        LoadSettingsIntoUi();
+        SelectTuningSubTab("fans");
+        SelectTab("overview");
+        HighlightChartMode();
+        _initializing = false;
+
+        PollTick();
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _timer.Tick += (_, _) => PollTick();
+        _timer.Start();
+
+        Task.Run(() =>
+        {
+            var (games, ues) = _app.GameScanner.ScanAll();
+            var health = _app.HealthAudit.RunAudit();
+            Dispatcher.UIThread.Post(() =>
+            {
+                _games = games;
+                _ueConfigs = ues;
+                RenderUeConfigs();
+                RenderGamesList();
+                RenderHealthReport(health);
+            });
+        });
+    }
+
+    // ==================== HELPERS ====================
+    private static SolidColorBrush BrushHex(string hex) => new(Color.Parse(hex));
+
+    private void ShowToast(string msg, bool isError = false)
+    {
+        TxtToast.Text = msg;
+        ToastBanner.BorderBrush = BrushHex(isError ? "#FB7185" : "#22D3EE");
+        ToastBanner.IsVisible = true;
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void LoadSettingsIntoUi()
+    {
+        var fc = _app.Gpu.FanCurve;
+        SliderGpuLow.Value = Math.Clamp(fc.FanLowPct, SliderGpuLow.Minimum, SliderGpuLow.Maximum);
+        SliderGpuMid.Value = Math.Clamp(fc.FanMidPct, SliderGpuMid.Minimum, SliderGpuMid.Maximum);
+        SliderGpuHigh.Value = Math.Clamp(fc.FanHighPct, SliderGpuHigh.Minimum, SliderGpuHigh.Maximum);
+        UpdateGpuFanLabels();
+        HighlightGpuFanPreset();
+
+        var pc = _app.PcFans.Config;
+        SliderPcLow.Value = Math.Clamp(pc.FanLowPct, SliderPcLow.Minimum, SliderPcLow.Maximum);
+        SliderPcMid.Value = Math.Clamp(pc.FanMidPct, SliderPcMid.Minimum, SliderPcMid.Maximum);
+        SliderPcHigh.Value = Math.Clamp(pc.FanHighPct, SliderPcHigh.Minimum, SliderPcHigh.Maximum);
+        UpdatePcFanLabels();
+        HighlightPcFanSourceButton(pc.TempSource);
+        HighlightPcFanPreset();
+
+        var mh = _app.Store.Settings.MangoHud;
+        ChkMangoExpanded.IsChecked = mh.ExpandedCard;
+        ChkMangoGraph.IsChecked = mh.ShowFrameGraph;
+        ChkMangoGraph.IsVisible = mh.ExpandedCard;
+        SliderMangoOpacity.Value = Math.Clamp(mh.OpacityPct, 25, 100);
+        LblMangoOpacity.Text = $"{mh.OpacityPct}%";
+        HighlightMangoPos(mh.Position);
+        HighlightMangoKey(mh.ToggleKey);
+        RefreshMangoHudUi();
+
+        RenderProfilesGrid();
+        RenderSavedCustomProfiles();
+        RefreshPcFansUi();
+    }
+
+    // ==================== LIVE TELEMETRY TICK ====================
+    private void PollTick()
+    {
+        var t = _app.Gpu.Poll();
+        _latest = t;
+        _history.Add(t);
+        if (_history.Count > 60) _history.RemoveAt(0);
+
+        _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
+
+        string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
+        TopGpuPill.Text = $"{shortGpu} • {t.TempC}°C";
+        SideFooterMeta.Text = string.IsNullOrEmpty(t.DriverVersion)
+            ? $"{t.SelfRamMb:F0} MB RAM"
+            : $"{t.DriverVersion} • {t.SelfRamMb:F0} MB RAM";
+
+        if (!_slidersInitialized && t.PowerMaxW > 0)
+        {
+            _slidersInitialized = true;
+            SliderPowerLimit.Minimum = Math.Max(50, t.PowerMinW);
+            SliderPowerLimit.Maximum = Math.Max(t.PowerDefaultW, t.PowerMaxW);
+            SliderPowerLimit.Value = Math.Clamp(t.PowerLimitW > 0 ? t.PowerLimitW : t.PowerDefaultW, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            LblPowerSlider.Text = $"{SliderPowerLimit.Value:F0} W";
+            SliderClockCap.Maximum = Math.Max(2400, t.CoreClockMaxMhz + 200);
+        }
+
+        if (TabOverview.IsVisible)
+        {
+            GpuHeaderName.Text = t.GpuName;
+            GpuHeaderSub.Text = $"{t.CpuName}" +
+                (string.IsNullOrEmpty(t.DriverVersion) ? "" : $"  •  {t.DriverVersion}") +
+                (string.IsNullOrEmpty(t.PcieLink) ? "" : $"  •  {t.PcieLink}");
+
+            KpiGpuLoad.Text = $"{t.GpuLoadPercent}%";
+            KpiGpuClock.Text = $"{t.CoreClockMhz} MHz • {t.PState}" + (t.CoreVfOffsetMhz != 0 ? $" ({t.CoreVfOffsetMhz:+#;-#;0})" : "");
+            KpiTemp.Text = $"{t.TempC}°C";
+            KpiTemp.Foreground = BrushHex(t.TempC >= 82 ? "#FB7185" : t.TempC >= 74 ? "#F59E0B" : "#34D399");
+            KpiFan.Text = t.HotspotTempC > 0 ? $"Hotspot {t.HotspotTempC:F0}°C • Fan {t.FanPercent}%" : $"Fan {t.FanPercent}% • {(_app.Gpu.FanCurve.Enabled ? "Custom" : "Auto")}";
+            KpiPower.Text = $"{t.PowerDrawW:F0} W";
+            KpiPowerLim.Text = t.VoltageMv > 0 ? $"{t.VoltageMv:F0} mV • Limit {t.PowerLimitW} W" : $"Limit {t.PowerLimitW} W";
+            KpiVram.Text = $"{t.VramUsedMb / 1024.0:F1} GB";
+            string cpuT = t.CpuTempAvailable ? $" • {t.CpuTempC:F0}°C" : "";
+            KpiCpuRam.Text = $"of {t.VramTotalMb / 1024.0:F0} GB • CPU {t.CpuLoadPercent}%{cpuT}";
+
+            UpdateMainChart(t);
+            UpdateOverviewFansStrip(t);
+        }
+
+        if (TabTuning.IsVisible)
+        {
+            string capStr = _app.Gpu.ActiveClockCapMhz > 0 ? $"Cap {_app.Gpu.ActiveClockCapMhz} MHz" : "Uncapped";
+            TxtLiveVfReadout.Text = $"V/F {t.CoreVfOffsetMhz:+#;-#;0} MHz • {capStr} • {t.PowerLimitW}W";
+            TxtGpuFanLive.Text = $"{shortGpu} • {(_app.Gpu.FanCurve.Enabled ? "Custom Curve" : "Auto BIOS")} • {t.FanPercent}% • {t.TempC}°C";
+            RenderGpuFanCurveGraph(t);
+            RenderPcFanCurveGraph(t);
+            RefreshPcFansUi();
+        }
+    }
+
+    // ==================== NAVIGATION ====================
+    private void SelectTab(string tab)
+    {
+        TabOverview.IsVisible = tab == "overview";
+        TabTuning.IsVisible = tab == "tuning";
+        TabOverlay.IsVisible = tab == "overlay";
+        TabGames.IsVisible = tab == "games";
+        TabHealth.IsVisible = tab == "health";
+
+        SetNavHighlight(NavOverview, tab == "overview");
+        SetNavHighlight(NavTuning, tab == "tuning");
+        SetNavHighlight(NavOverlay, tab == "overlay");
+        SetNavHighlight(NavGames, tab == "games");
+        SetNavHighlight(NavHealth, tab == "health");
+
+        if (tab == "tuning")
+        {
+            RenderGpuFanCurveGraph(_latest);
+            RenderPcFanCurveGraph(_latest);
+            RefreshPcFansUi();
+        }
+        if (tab == "health")
+            RenderHealthReport(_app.HealthAudit.RunAudit());
+    }
+
+    private static void SetNavHighlight(Button btn, bool active)
+    {
+        btn.Background = active ? BrushHex("#102134") : Brushes.Transparent;
+        btn.BorderBrush = active ? BrushHex("#22D3EE") : Brushes.Transparent;
+        btn.Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8");
+    }
+
+    private void NavOverview_Click(object? s, RoutedEventArgs e) => SelectTab("overview");
+    private void NavTuning_Click(object? s, RoutedEventArgs e) => SelectTab("tuning");
+    private void NavOverlay_Click(object? s, RoutedEventArgs e) => SelectTab("overlay");
+    private void NavGames_Click(object? s, RoutedEventArgs e) => SelectTab("games");
+    private void NavHealth_Click(object? s, RoutedEventArgs e) => SelectTab("health");
+
+    private void OverviewFansCard_Pressed(object? s, PointerPressedEventArgs e)
+    {
+        SelectTuningSubTab("fans");
+        SelectTab("tuning");
+    }
+
+    private void BtnUnlockRoot_Click(object? s, RoutedEventArgs e)
+    {
+        var res = LinuxEnvironment.RelaunchAsRoot();
+        ShowToast(res.Message, !res.Ok);
+        if (res.Ok) Close();
+    }
+
+    // ==================== OVERVIEW CHART & PROFILES ====================
+    private void UpdateMainChart(LinuxTelemetrySnapshot t)
+    {
+        if (_chartMode == "gpu")
+        {
+            TxtChartTitle.Text = "Live GPU Utilization";
+            TxtChartCurrent.Text = $"{t.GpuLoadPercent}%";
+            TxtChartCurrent.Foreground = BrushHex("#22D3EE");
+            MainChartLine.Stroke = BrushHex("#22D3EE");
+            RenderPolyline(MainChartCanvas, MainChartLine, _history.Select(x => (double)x.GpuLoadPercent).ToList(), 0, 100);
+        }
+        else if (_chartMode == "cpu-temp")
+        {
+            TxtChartTitle.Text = "Live CPU Package Temperature";
+            TxtChartCurrent.Text = t.CpuTempAvailable ? $"{t.CpuTempC:F0}°C" : "N/A";
+            TxtChartCurrent.Foreground = BrushHex("#F59E0B");
+            MainChartLine.Stroke = BrushHex("#F59E0B");
+            RenderPolyline(MainChartCanvas, MainChartLine, _history.Select(x => x.CpuTempC).ToList(), 25, 100);
+        }
+        else
+        {
+            TxtChartTitle.Text = "Live GPU Temperature";
+            TxtChartCurrent.Text = $"{t.TempC}°C";
+            TxtChartCurrent.Foreground = BrushHex("#34D399");
+            MainChartLine.Stroke = BrushHex("#34D399");
+            RenderPolyline(MainChartCanvas, MainChartLine, _history.Select(x => (double)x.TempC).ToList(), 25, 95);
+        }
+    }
+
+    private static void RenderPolyline(Canvas canvas, Polyline line, IReadOnlyList<double> values, double minVal, double maxVal)
+    {
+        if (values.Count < 2) return;
+        double w = canvas.Bounds.Width > 10 ? canvas.Bounds.Width : 780;
+        double h = canvas.Bounds.Height > 10 ? canvas.Bounds.Height : 120;
+        var pts = new Points();
+        for (int i = 0; i < values.Count; i++)
+        {
+            double x = (double)i / (values.Count - 1) * w;
+            double norm = Math.Clamp((values[i] - minVal) / Math.Max(1, maxVal - minVal), 0, 1);
+            double y = h - norm * (h - 8) - 4;
+            pts.Add(new Point(x, y));
+        }
+        line.Points = pts;
+    }
+
+    private void BtnChartGpu_Click(object? s, RoutedEventArgs e) { _chartMode = "gpu"; HighlightChartMode(); UpdateMainChart(_latest); }
+    private void BtnChartTemp_Click(object? s, RoutedEventArgs e) { _chartMode = "temp"; HighlightChartMode(); UpdateMainChart(_latest); }
+    private void BtnChartCpuTemp_Click(object? s, RoutedEventArgs e) { _chartMode = "cpu-temp"; HighlightChartMode(); UpdateMainChart(_latest); }
+
+    private void HighlightChartMode()
+    {
+        BtnChartGpu.BorderBrush = BrushHex(_chartMode == "gpu" ? "#22D3EE" : "#233047");
+        BtnChartTemp.BorderBrush = BrushHex(_chartMode == "temp" ? "#34D399" : "#233047");
+        BtnChartCpuTemp.BorderBrush = BrushHex(_chartMode == "cpu-temp" ? "#F59E0B" : "#233047");
+    }
+
+    private void UpdateOverviewFansStrip(LinuxTelemetrySnapshot t)
+    {
+        var pcCh = _app.PcFans.GetChannelsSnapshot();
+        string sig = $"{t.FanPercent}|{_app.Gpu.FanCurve.Enabled}|{string.Join(";", pcCh.Select(c => $"{c.Name}:{c.Rpm}:{c.ControlPercent}:{c.IsControlled}"))}";
+        if (sig == _lastOverviewFansSig) return;
+        _lastOverviewFansSig = sig;
+
+        OverviewFansPanel.Children.Clear();
+        void AddChip(string name, string val, string accentHex, bool customOn)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock { Text = name, FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(accentHex) });
+            sp.Children.Add(new TextBlock { Text = val, FontSize = 11, Foreground = BrushHex("#E2E8F0") });
+            OverviewFansPanel.Children.Add(new Border
+            {
+                Background = BrushHex(customOn ? "#0C212C" : "#0A0F1A"),
+                BorderBrush = BrushHex(customOn ? accentHex : "#1C2639"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 4),
+                Margin = new Thickness(0, 2, 6, 2),
+                Child = sp,
+            });
+        }
+
+        AddChip("GPU", $"{t.FanPercent}%", "#22D3EE", _app.Gpu.FanCurve.Enabled);
+        foreach (var ch in pcCh)
+            AddChip(ch.Name, ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM" : $"{ch.ControlPercent}%", ch.PossiblePump ? "#F59E0B" : "#34D399", ch.IsControlled);
+    }
+
+    private void RenderProfilesGrid()
+    {
+        ProfilesGrid.Children.Clear();
+        string activeId = _app.Gpu.ActiveProfileId;
+        var builtIns = _app.Gpu.GetBuiltInPresets();
+
+        void AddCard(string id, string title, string sub, string accentHex, bool isCustom)
+        {
+            bool selected = id.Equals(activeId, StringComparison.OrdinalIgnoreCase);
+            var sp = new StackPanel { Spacing = 4 };
+            var top = new DockPanel();
+            if (isCustom)
+            {
+                var del = new Button
+                {
+                    Content = "✕",
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = BrushHex("#94A3B8"),
+                    Padding = new Thickness(4, 0),
+                    FontSize = 10,
+                    Cursor = new Cursor(StandardCursorType.Hand),
+                };
+                del.Click += (_, ev) =>
+                {
+                    ev.Handled = true;
+                    DeleteCustomProfile(id);
+                };
+                DockPanel.SetDock(del, Dock.Right);
+                top.Children.Add(del);
+            }
+            top.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(accentHex) });
+            sp.Children.Add(top);
+            sp.Children.Add(new TextBlock { Text = sub, FontSize = 11, Foreground = BrushHex("#94A3B8"), TextTrimming = TextTrimming.CharacterEllipsis });
+
+            var box = new Border
+            {
+                Width = 205,
+                Background = BrushHex(selected ? "#0F2234" : "#0A0F1A"),
+                BorderBrush = BrushHex(selected ? accentHex : "#1C2639"),
+                BorderThickness = new Thickness(selected ? 1.4 : 1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(12, 10),
+                Margin = new Thickness(0, 0, 8, 8),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = sp,
+            };
+            box.PointerPressed += (_, _) =>
+            {
+                var res = _app.Gpu.ApplyProfile(id, _app.Store.Settings.CustomProfiles);
+                if (res.Ok)
+                {
+                    _app.Store.Settings.ActiveProfileId = id;
+                    _app.Store.Save();
+                    TxtActiveProfileSummary.Text = title;
+                    HighlightGpuFanPreset();
+                    RenderProfilesGrid();
+                }
+                ShowToast(res.Message, !res.Ok);
+            };
+            ProfilesGrid.Children.Add(box);
+        }
+
+        foreach (var p in builtIns)
+            AddCard(p.Id, p.Name, p.Tagline, p.AccentHex, false);
+
+        foreach (var cp in _app.Store.Settings.CustomProfiles)
+        {
+            string capStr = cp.MaxClockMhz > 0 ? $"{cp.MaxClockMhz} MHz" : "Uncapped";
+            AddCard(cp.Id, cp.Name, $"{cp.CoreVfOffsetMhz:+#;-#;0} • {capStr} • {cp.PowerLimitW}W", "#FBBF24", true);
+        }
+    }
+
+    // ==================== TUNING & FAN ====================
+    private void SelectTuningSubTab(string sub)
+    {
+        bool fans = sub != "profiles";
+        SubTabFans.IsVisible = fans;
+        SubTabProfiles.IsVisible = !fans;
+        BtnSubFans.BorderBrush = BrushHex(fans ? "#34D399" : "#233047");
+        BtnSubFans.Background = BrushHex(fans ? "#0B2622" : "#121A2B");
+        BtnSubProfiles.BorderBrush = BrushHex(!fans ? "#22D3EE" : "#233047");
+        BtnSubProfiles.Background = BrushHex(!fans ? "#10273A" : "#121A2B");
+    }
+
+    private void BtnSubFans_Click(object? s, RoutedEventArgs e) => SelectTuningSubTab("fans");
+    private void BtnSubProfiles_Click(object? s, RoutedEventArgs e) => SelectTuningSubTab("profiles");
+
+    private void BtnResetStock_Click(object? s, RoutedEventArgs e)
+    {
+        var res = _app.Gpu.ResetToStock();
+        HighlightGpuFanPreset();
+        RenderProfilesGrid();
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void GpuFanSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        if (_initializing) return;
+        _app.Gpu.FanCurve.FanLowPct = (int)SliderGpuLow.Value;
+        _app.Gpu.FanCurve.FanMidPct = (int)SliderGpuMid.Value;
+        _app.Gpu.FanCurve.FanHighPct = (int)SliderGpuHigh.Value;
+        _app.Store.Settings.GpuFanCurve.FanLowPct = _app.Gpu.FanCurve.FanLowPct;
+        _app.Store.Settings.GpuFanCurve.FanMidPct = _app.Gpu.FanCurve.FanMidPct;
+        _app.Store.Settings.GpuFanCurve.FanHighPct = _app.Gpu.FanCurve.FanHighPct;
+
+        if (!_app.Gpu.FanCurve.Enabled)
+        {
+            var en = _app.Gpu.SetFanCurveEnabled(true);
+            if (!en.Ok) ShowToast(en.Message, isError: true);
+        }
+        _app.Store.Save();
+        UpdateGpuFanLabels();
+        HighlightGpuFanPreset();
+        RenderGpuFanCurveGraph(_latest);
+    }
+
+    private void BtnGpuFanPreset_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string preset) return;
+        if (preset == "auto")
+        {
+            var r = _app.Gpu.SetFanCurveEnabled(false);
+            HighlightGpuFanPreset();
+            RenderGpuFanCurveGraph(_latest);
+            ShowToast(r.Message, !r.Ok);
+            return;
+        }
+        var (lo, mid, hi, label) = preset switch
+        {
+            "silent" => (30, 50, 75, "Silent"),
+            "cool" => (45, 75, 100, "Cool"),
+            _ => (35, 60, 85, "Balanced"),
+        };
+        _initializing = true;
+        SliderGpuLow.Value = lo;
+        SliderGpuMid.Value = mid;
+        SliderGpuHigh.Value = hi;
+        _initializing = false;
+
+        _app.Gpu.FanCurve.FanLowPct = lo;
+        _app.Gpu.FanCurve.FanMidPct = mid;
+        _app.Gpu.FanCurve.FanHighPct = hi;
+        _app.Store.Settings.GpuFanCurve.FanLowPct = lo;
+        _app.Store.Settings.GpuFanCurve.FanMidPct = mid;
+        _app.Store.Settings.GpuFanCurve.FanHighPct = hi;
+        var en = _app.Gpu.SetFanCurveEnabled(true);
+        _app.Store.Save();
+        UpdateGpuFanLabels();
+        HighlightGpuFanPreset();
+        RenderGpuFanCurveGraph(_latest);
+        ShowToast(en.Ok ? $"GPU Fan → {label} ({lo}% / {mid}% / {hi}%)." : en.Message, !en.Ok);
+    }
+
+    private void UpdateGpuFanLabels()
+    {
+        var fc = _app.Gpu.FanCurve;
+        LblGpuLow.Text = $"Low ({fc.TempLowC}°C → {fc.FanLowPct}%)";
+        LblGpuMid.Text = $"Gaming ({fc.TempMidC}°C → {fc.FanMidPct}%)";
+        LblGpuHigh.Text = $"Heavy ({fc.TempHighC}°C → {fc.FanHighPct}%)";
+    }
+
+    private void HighlightGpuFanPreset()
+    {
+        var fc = _app.Gpu.FanCurve;
+        string active = !fc.Enabled ? "auto" : (fc.FanLowPct, fc.FanMidPct, fc.FanHighPct) switch
+        {
+            (30, 50, 75) => "silent",
+            (35, 60, 85) => "balanced",
+            (45, 75, 100) => "cool",
+            _ => "custom",
+        };
+        foreach (var b in new[] { BtnGpuPresetAuto, BtnGpuPresetSilent, BtnGpuPresetBalanced, BtnGpuPresetCool })
+        {
+            bool m = string.Equals(b.Tag as string, active, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#22D3EE" : "#233047");
+            b.Background = BrushHex(m ? "#10273A" : "#121A2B");
+            b.Foreground = BrushHex(m ? "#F8FAFC" : "#94A3B8");
+        }
+    }
+
+    private void RenderGpuFanCurveGraph(LinuxTelemetrySnapshot t)
+    {
+        var fc = _app.Gpu.FanCurve;
+        double w = GpuFanCurveCanvas.Bounds.Width > 10 ? GpuFanCurveCanvas.Bounds.Width : 360;
+        double h = GpuFanCurveCanvas.Bounds.Height > 10 ? GpuFanCurveCanvas.Bounds.Height : 74;
+        double ToX(double tc) => Math.Clamp((tc - 30.0) / 60.0, 0, 1) * w;
+        double ToY(double p) => h - (Math.Clamp(p, 0, 100) / 100.0 * (h - 8)) - 4;
+
+        GpuFanCurveLine.Points = new Points
+        {
+            new(ToX(30), ToY(fc.FanLowPct)),
+            new(ToX(fc.TempLowC), ToY(fc.FanLowPct)),
+            new(ToX(fc.TempMidC), ToY(fc.FanMidPct)),
+            new(ToX(fc.TempHighC), ToY(fc.FanHighPct)),
+            new(ToX(90), ToY(fc.FanHighPct)),
+        };
+
+        if (t.TempC > 0)
+        {
+            int pct = fc.Enabled ? _app.Gpu.EvaluateFanCurve(t.TempC) : t.FanPercent;
+            GpuFanLiveDot.IsVisible = true;
+            Canvas.SetLeft(GpuFanLiveDot, ToX(t.TempC) - 4.5);
+            Canvas.SetTop(GpuFanLiveDot, ToY(pct) - 4.5);
+        }
+        else GpuFanLiveDot.IsVisible = false;
+    }
+
+    // ==================== PC / CASE FANS (HWMON) ====================
+    private void SelectPcFanTarget(string? id)
+    {
+        _selectedPcFanId = id;
+        var pc = _app.PcFans;
+        _initializing = true;
+        if (string.IsNullOrEmpty(id))
+        {
+            PcFanEditHeaderBox.IsVisible = false;
+            PcFanFixedPanel.IsVisible = false;
+            PcFanCurveSlidersPanel.IsVisible = true;
+            SliderPcLow.Value = Math.Clamp(pc.Config.FanLowPct, SliderPcLow.Minimum, SliderPcLow.Maximum);
+            SliderPcMid.Value = Math.Clamp(pc.Config.FanMidPct, SliderPcMid.Minimum, SliderPcMid.Maximum);
+            SliderPcHigh.Value = Math.Clamp(pc.Config.FanHighPct, SliderPcHigh.Minimum, SliderPcHigh.Maximum);
+            HighlightPcFanSourceButton(pc.Config.TempSource);
+        }
+        else
+        {
+            var ch = pc.GetChannelsSnapshot().FirstOrDefault(c => c.Id == id);
+            var ov = pc.GetOrCreateOverride(id);
+            PcFanEditHeaderBox.IsVisible = true;
+            TxtPcFanEditTarget.Text = $"Editing: {ch?.Name ?? "PC Fan"}";
+            TxtPcFanRename.Text = ov.CustomName ?? ch?.DefaultName ?? "PC Fan";
+            HighlightPcFanModeButton(ov.Mode);
+            if (ov.Mode == "fixed")
+            {
+                PcFanFixedPanel.IsVisible = true;
+                PcFanCurveSlidersPanel.IsVisible = false;
+                SliderPcFanFixed.Value = Math.Clamp(ov.FixedPct, 20, 100);
+                LblPcFanFixed.Text = $"{SliderPcFanFixed.Value:F0}%";
+            }
+            else
+            {
+                PcFanFixedPanel.IsVisible = false;
+                PcFanCurveSlidersPanel.IsVisible = true;
+                int lo = ov.Mode == "custom-curve" ? ov.FanLowPct : pc.Config.FanLowPct;
+                int md = ov.Mode == "custom-curve" ? ov.FanMidPct : pc.Config.FanMidPct;
+                int hi = ov.Mode == "custom-curve" ? ov.FanHighPct : pc.Config.FanHighPct;
+                SliderPcLow.Value = Math.Clamp(lo, SliderPcLow.Minimum, SliderPcLow.Maximum);
+                SliderPcMid.Value = Math.Clamp(md, SliderPcMid.Minimum, SliderPcMid.Maximum);
+                SliderPcHigh.Value = Math.Clamp(hi, SliderPcHigh.Minimum, SliderPcHigh.Maximum);
+                HighlightPcFanSourceButton(ov.Mode == "custom-curve" ? ov.TempSource : pc.Config.TempSource);
+            }
+        }
+        _initializing = false;
+        UpdatePcFanLabels();
+        HighlightPcFanPreset();
+        _lastPcFanSig = "";
+        RenderPcFanCurveGraph(_latest);
+        RefreshPcFansUi();
+    }
+
+    private void BtnPcFanBackShared_Click(object? s, RoutedEventArgs e) => SelectPcFanTarget(null);
+
+    private void BtnPcFanSaveName_Click(object? s, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_selectedPcFanId)) return;
+        _app.PcFans.SetChannelCustomName(_selectedPcFanId, TxtPcFanRename.Text);
+        SyncPcFansToStore();
+        SelectPcFanTarget(_selectedPcFanId);
+        ShowToast("Saved custom fan name.");
+    }
+
+    private void BtnPcFanMode_Click(object? s, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_selectedPcFanId) || s is not Button b || b.Tag is not string mode) return;
+        var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+        ov.Mode = mode;
+        _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+        if (!_app.PcFans.Config.Enabled)
+        {
+            var en = _app.PcFans.SetEnabled(true);
+            if (!en.Ok) ShowToast(en.Message, isError: true);
+        }
+        _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
+        SyncPcFansToStore();
+        SelectPcFanTarget(_selectedPcFanId);
+        _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+    }
+
+    private void HighlightPcFanModeButton(string mode)
+    {
+        foreach (var b in new[] { BtnPcModeShared, BtnPcModeCurve, BtnPcModeFixed })
+        {
+            bool m = string.Equals(b.Tag as string, mode, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#22D3EE" : "#233047");
+            b.Background = BrushHex(m ? "#10273A" : "#121A2B");
+        }
+    }
+
+    private void PcFanFixedSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        LblPcFanFixed.Text = $"{e.NewValue:F0}%";
+        if (_initializing || string.IsNullOrEmpty(_selectedPcFanId)) return;
+        var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+        ov.Mode = "fixed";
+        ov.FixedPct = (int)e.NewValue;
+        _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+        if (!_app.PcFans.Config.Enabled)
+        {
+            var en = _app.PcFans.SetEnabled(true);
+            if (!en.Ok) ShowToast(en.Message, isError: true);
+        }
+        _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
+        SyncPcFansToStore();
+        _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+        RenderPcFanCurveGraph(_latest);
+    }
+
+    private void BtnPcFanSource_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string src) return;
+        if (!string.IsNullOrEmpty(_selectedPcFanId))
+        {
+            var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+            ov.Mode = "custom-curve";
+            ov.TempSource = src;
+            HighlightPcFanModeButton("custom-curve");
+            _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
+        }
+        else
+        {
+            _app.PcFans.Config.TempSource = src;
+            _app.PcFans.InvalidateWriteCache();
+        }
+        SyncPcFansToStore();
+        HighlightPcFanSourceButton(src);
+        _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+    }
+
+    private void HighlightPcFanSourceButton(string src)
+    {
+        foreach (var b in new[] { BtnPcSrcMax, BtnPcSrcGpu, BtnPcSrcCpu })
+        {
+            bool m = string.Equals(b.Tag as string, src, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#34D399" : "#233047");
+            b.Background = BrushHex(m ? "#0B2622" : "#121A2B");
+        }
+    }
+
+    private void PcFanSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var pc = _app.PcFans.Config;
+        if (!string.IsNullOrEmpty(_selectedPcFanId))
+        {
+            var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+            ov.Mode = "custom-curve";
+            ov.FanLowPct = (int)SliderPcLow.Value;
+            ov.FanMidPct = (int)SliderPcMid.Value;
+            ov.FanHighPct = (int)SliderPcHigh.Value;
+            HighlightPcFanModeButton("custom-curve");
+            _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
+        }
+        else
+        {
+            pc.FanLowPct = (int)SliderPcLow.Value;
+            pc.FanMidPct = (int)SliderPcMid.Value;
+            pc.FanHighPct = (int)SliderPcHigh.Value;
+            _app.PcFans.InvalidateWriteCache();
+        }
+        if (!pc.Enabled)
+        {
+            var en = _app.PcFans.SetEnabled(true);
+            if (!en.Ok) ShowToast(en.Message, isError: true);
+        }
+        SyncPcFansToStore();
+        UpdatePcFanLabels();
+        HighlightPcFanPreset();
+        RenderPcFanCurveGraph(_latest);
+        _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+    }
+
+    private void BtnPcFanPreset_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string preset) return;
+        if (preset == "auto")
+        {
+            var r = _app.PcFans.SetEnabled(false);
+            SyncPcFansToStore();
+            HighlightPcFanPreset();
+            _lastPcFanSig = "";
+            RefreshPcFansUi();
+            ShowToast(r.Message, !r.Ok);
+            return;
+        }
+        var (lo, mid, hi, label) = preset switch
+        {
+            "silent" => (25, 45, 75, "Silent"),
+            "cool" => (45, 75, 100, "Cool"),
+            _ => (35, 60, 90, "Balanced"),
+        };
+        _initializing = true;
+        SliderPcLow.Value = lo;
+        SliderPcMid.Value = mid;
+        SliderPcHigh.Value = hi;
+        _initializing = false;
+
+        var pc = _app.PcFans.Config;
+        if (!string.IsNullOrEmpty(_selectedPcFanId))
+        {
+            var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+            ov.Mode = "custom-curve";
+            ov.FanLowPct = lo; ov.FanMidPct = mid; ov.FanHighPct = hi;
+            _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+            _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
+        }
+        else
+        {
+            pc.FanLowPct = lo; pc.FanMidPct = mid; pc.FanHighPct = hi;
+            _app.PcFans.InvalidateWriteCache();
+        }
+        var en = pc.Enabled ? (Ok: true, Message: "") : _app.PcFans.SetEnabled(true);
+        SyncPcFansToStore();
+        UpdatePcFanLabels();
+        HighlightPcFanPreset();
+        if (en.Ok) _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+        _lastPcFanSig = "";
+        RenderPcFanCurveGraph(_latest);
+        RefreshPcFansUi();
+        ShowToast(en.Ok ? $"PC Fans → {label} ({lo}% / {mid}% / {hi}%)." : en.Message, !en.Ok);
+    }
+
+    private void UpdatePcFanLabels()
+    {
+        var pc = _app.PcFans.Config;
+        LblPcLow.Text = $"Low ({pc.TempLowC}°C → {(int)SliderPcLow.Value}%)";
+        LblPcMid.Text = $"Gaming ({pc.TempMidC}°C → {(int)SliderPcMid.Value}%)";
+        LblPcHigh.Text = $"Heavy ({pc.TempHighC}°C → {(int)SliderPcHigh.Value}%)";
+    }
+
+    private void HighlightPcFanPreset()
+    {
+        var pc = _app.PcFans.Config;
+        int lo = pc.FanLowPct, md = pc.FanMidPct, hi = pc.FanHighPct;
+        if (!string.IsNullOrEmpty(_selectedPcFanId) && pc.ChannelOverrides.TryGetValue(_selectedPcFanId, out var ov) && ov.Mode == "custom-curve")
+        {
+            lo = ov.FanLowPct; md = ov.FanMidPct; hi = ov.FanHighPct;
+        }
+        string active = !pc.Enabled ? "auto" : (lo, md, hi) switch
+        {
+            (25, 45, 75) => "silent",
+            (35, 60, 90) => "balanced",
+            (45, 75, 100) => "cool",
+            _ => "custom",
+        };
+        foreach (var b in new[] { BtnPcPresetAuto, BtnPcPresetSilent, BtnPcPresetBalanced, BtnPcPresetCool })
+        {
+            bool m = string.Equals(b.Tag as string, active, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#34D399" : "#233047");
+            b.Background = BrushHex(m ? "#0B2622" : "#121A2B");
+            b.Foreground = BrushHex(m ? "#F8FAFC" : "#94A3B8");
+        }
+    }
+
+    private void RenderPcFanCurveGraph(LinuxTelemetrySnapshot t)
+    {
+        var pc = _app.PcFans.Config;
+        double w = PcFanCurveCanvas.Bounds.Width > 10 ? PcFanCurveCanvas.Bounds.Width : 360;
+        double h = PcFanCurveCanvas.Bounds.Height > 10 ? PcFanCurveCanvas.Bounds.Height : 74;
+        double ToX(double tc) => Math.Clamp((tc - 30.0) / 60.0, 0, 1) * w;
+        double ToY(double p) => h - (Math.Clamp(p, 0, 100) / 100.0 * (h - 8)) - 4;
+
+        bool isFixed = false;
+        int fixedPct = 75, lo = pc.FanLowPct, md = pc.FanMidPct, hi = pc.FanHighPct;
+        if (!string.IsNullOrEmpty(_selectedPcFanId) && pc.ChannelOverrides.TryGetValue(_selectedPcFanId, out var ov))
+        {
+            if (ov.Mode == "fixed") { isFixed = true; fixedPct = ov.FixedPct; }
+            else if (ov.Mode == "custom-curve") { lo = ov.FanLowPct; md = ov.FanMidPct; hi = ov.FanHighPct; }
+        }
+
+        PcFanCurveLine.Points = isFixed
+            ? new Points { new(0, ToY(fixedPct)), new(w, ToY(fixedPct)) }
+            : new Points
+            {
+                new(ToX(30), ToY(lo)),
+                new(ToX(pc.TempLowC), ToY(lo)),
+                new(ToX(pc.TempMidC), ToY(md)),
+                new(ToX(pc.TempHighC), ToY(hi)),
+                new(ToX(90), ToY(hi)),
+            };
+
+        int effTemp = Math.Max(t.TempC, t.CpuTempAvailable ? (int)Math.Round(t.CpuTempC) : t.TempC);
+        if (effTemp > 0)
+        {
+            double dotPct = isFixed ? fixedPct : (effTemp <= pc.TempLowC ? lo : effTemp >= pc.TempHighC ? hi : md);
+            PcFanLiveDot.IsVisible = true;
+            Canvas.SetLeft(PcFanLiveDot, ToX(effTemp) - 4.5);
+            Canvas.SetTop(PcFanLiveDot, ToY(dotPct) - 4.5);
+        }
+        else PcFanLiveDot.IsVisible = false;
+    }
+
+    private void SyncPcFansToStore()
+    {
+        var s = _app.PcFans.Config;
+        var d = _app.Store.Settings.PcFans;
+        d.Enabled = s.Enabled;
+        d.TempSource = s.TempSource;
+        d.FanLowPct = s.FanLowPct;
+        d.FanMidPct = s.FanMidPct;
+        d.FanHighPct = s.FanHighPct;
+        d.EnabledChannels = new List<string>(s.EnabledChannels);
+        d.ChannelOverrides = new Dictionary<string, PcFanChannelOverride>(s.ChannelOverrides, StringComparer.OrdinalIgnoreCase);
+        _app.Store.Save();
+    }
+
+    private void RefreshPcFansUi()
+    {
+        var pc = _app.PcFans;
+        TxtPcFanLive.Text = pc.IsSupported
+            ? (pc.Config.Enabled ? $"{pc.ControllerLabel} • Active (Shared → {pc.LastTargetPct}%)" : $"{pc.ControllerLabel} • Auto BIOS")
+            : pc.ControllerLabel;
+
+        var channels = pc.GetChannelsSnapshot();
+        string sig = $"{pc.Config.Enabled}|{_selectedPcFanId}|{string.Join(";", channels.Select(c => $"{c.Id}:{c.Name}:{c.Mode}:{c.Rpm}:{c.ControlPercent}:{c.IsControlled}"))}";
+        if (sig == _lastPcFanSig) return;
+        _lastPcFanSig = sig;
+
+        PcFanChannelsPanel.Children.Clear();
+        if (channels.Count == 0)
+        {
+            PcFanChannelsPanel.Children.Add(new TextBlock
+            {
+                Text = "No controllable motherboard PWM fans found in /sys/class/hwmon. Tip: run 'sudo sensors-detect' or load nct6775/it87.",
+                FontSize = 11.5,
+                Foreground = BrushHex("#64748B"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+
+        for (int i = 0; i < channels.Count; i++)
+        {
+            var ch = channels[i];
+            bool enabledHeader = pc.Config.EnabledChannels.Contains(ch.Id);
+            bool active = pc.Config.Enabled && enabledHeader;
+            bool selected = string.Equals(_selectedPcFanId, ch.Id, StringComparison.OrdinalIgnoreCase);
+
+            var dp = new DockPanel();
+            var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+
+            var idBtn = new Button { Content = "Identify", Padding = new Thickness(8, 3), FontSize = 10 };
+            idBtn.Classes.Add("ghost");
+            string cid = ch.Id, cname = ch.Name;
+            idBtn.Click += async (_, ev) =>
+            {
+                ev.Handled = true;
+                idBtn.IsEnabled = false;
+                idBtn.Content = "100%...";
+                ShowToast($"Spinning '{cname}' to 100% for 4s...");
+                var r = await _app.PcFans.IdentifyChannelAsync(cid, 4000);
+                idBtn.Content = "Identify";
+                idBtn.IsEnabled = true;
+                ShowToast(r.Message, !r.Ok);
+            };
+            rightBtns.Children.Add(idBtn);
+
+            string mLabel = !enabledHeader ? "BIOS Auto" : ch.Mode switch
+            {
+                "fixed" => $"Fixed {ch.FixedPct}%",
+                "custom-curve" => "Own Curve",
+                _ => active ? "Shared ON" : "Shared",
+            };
+            var modeBtn = new Button
+            {
+                Content = mLabel,
+                Padding = new Thickness(8, 3),
+                FontSize = 10,
+                BorderBrush = BrushHex(enabledHeader ? "#34D399" : "#233047"),
+                Foreground = BrushHex(enabledHeader ? "#6EE7B7" : "#94A3B8"),
+            };
+            modeBtn.Classes.Add("ghost");
+            modeBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                bool next = !pc.Config.EnabledChannels.Contains(cid);
+                pc.ToggleChannel(cid, next);
+                if (next && !pc.Config.Enabled) pc.SetEnabled(true);
+                SyncPcFansToStore();
+                HighlightPcFanPreset();
+                pc.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
+                _lastPcFanSig = "";
+                RefreshPcFansUi();
+            };
+            rightBtns.Children.Add(modeBtn);
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            dp.Children.Add(rightBtns);
+
+            var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(new TextBlock
+            {
+                Text = ch.PossiblePump ? $"{ch.Name} [PUMP?]" : ch.Name,
+                FontSize = 12,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = BrushHex(selected ? "#22D3EE" : "#F1F5F9"),
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM  •  {ch.ControlPercent}%" : $"{ch.ControlPercent}%",
+                FontSize = 11,
+                Foreground = BrushHex("#94A3B8"),
+            });
+            dp.Children.Add(left);
+
+            var row = new Border
+            {
+                Background = BrushHex(selected ? "#0F1F31" : active ? "#0B221D" : "#0A0F1A"),
+                BorderBrush = BrushHex(selected ? "#22D3EE" : active ? "#155E4B" : "#1C2639"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8),
+                Margin = new Thickness(i % 2 == 0 ? 0 : 4, 0, i % 2 == 0 ? 4 : 0, 8),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = dp,
+            };
+            row.PointerPressed += (_, _) => SelectPcFanTarget(selected ? null : cid);
+            PcFanChannelsPanel.Children.Add(row);
+        }
+    }
+
+    // ==================== CUSTOM PROFILES ====================
+    private void CustomSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        int vf = (int)SliderVfOffset.Value;
+        LblVfSlider.Text = $"{(vf >= 0 ? "+" : "")}{vf} {(_app.Gpu.Vendor == "AMD" ? "mV" : "MHz")}";
+        LblClockSlider.Text = SliderClockCap.Value <= 0 ? "Uncapped" : $"{SliderClockCap.Value:F0} MHz";
+        LblPowerSlider.Text = $"{SliderPowerLimit.Value:F0} W";
+    }
+
+    private void BtnSaveCustomProfile_Click(object? s, RoutedEventArgs e)
+    {
+        string name = (TxtCustomProfileName.Text ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            ShowToast("Enter a name for your custom profile first.", isError: true);
+            return;
+        }
+        var list = _app.Store.Settings.CustomProfiles;
+        var ex = list.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (ex != null)
+        {
+            ex.CoreVfOffsetMhz = (int)SliderVfOffset.Value;
+            ex.MaxClockMhz = (int)SliderClockCap.Value;
+            ex.PowerLimitW = (int)SliderPowerLimit.Value;
+        }
+        else
+        {
+            ex = new CustomGpuProfile
+            {
+                Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
+                Name = name,
+                CoreVfOffsetMhz = (int)SliderVfOffset.Value,
+                MaxClockMhz = (int)SliderClockCap.Value,
+                PowerLimitW = (int)SliderPowerLimit.Value,
+            };
+            list.Add(ex);
+        }
+        _app.Store.Save();
+        TxtCustomProfileName.Text = "";
+        RenderSavedCustomProfiles();
+        var res = _app.Gpu.ApplyProfile(ex.Id, list);
+        RenderProfilesGrid();
+        ShowToast(res.Ok ? $"Saved & applied '{ex.Name}'!" : $"Saved '{ex.Name}' ({res.Message})", !res.Ok);
+    }
+
+    private void BtnApplyCustomProfile_Click(object? s, RoutedEventArgs e)
+    {
+        var res = _app.Gpu.ApplyCustomTuning((int)SliderVfOffset.Value, (int)SliderClockCap.Value, (int)SliderPowerLimit.Value, 0);
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void DeleteCustomProfile(string id)
+    {
+        _app.Store.Settings.CustomProfiles.RemoveAll(c => c.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        _app.Store.Save();
+        RenderSavedCustomProfiles();
+        RenderProfilesGrid();
+        ShowToast("Removed custom profile.");
+    }
+
+    private void RenderSavedCustomProfiles()
+    {
+        SavedCustomProfilesPanel.Children.Clear();
+        foreach (var cp in _app.Store.Settings.CustomProfiles.ToList())
+        {
+            var pill = new Button
+            {
+                Content = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {cp.PowerLimitW}W)",
+                Margin = new Thickness(0, 0, 6, 6),
+                BorderBrush = BrushHex("#78440F"),
+                Foreground = BrushHex("#FBBF24"),
+            };
+            pill.Classes.Add("ghost");
+            pill.Click += (_, _) =>
+            {
+                TxtCustomProfileName.Text = cp.Name;
+                SliderVfOffset.Value = Math.Clamp(cp.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+                SliderClockCap.Value = Math.Clamp(cp.MaxClockMhz, SliderClockCap.Minimum, SliderClockCap.Maximum);
+                SliderPowerLimit.Value = Math.Clamp(cp.PowerLimitW, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            };
+            SavedCustomProfilesPanel.Children.Add(pill);
+        }
+    }
+
+    // ==================== MANGOHUD ====================
+    private void RefreshMangoHudUi()
+    {
+        _app.MangoHud.RefreshStatus();
+        TxtMangoStatus.Text = _app.MangoHud.StatusSummary;
+        TxtMangoStatus.Foreground = BrushHex(_app.MangoHud.IsInstalled ? "#34D399" : "#F59E0B");
+        TxtSteamLaunchOpt.Text = $"Steam Launch Option: {_app.MangoHud.GetRecommendedLaunchOption()}";
+        BtnRestoreMangoHud.IsVisible = _app.MangoHud.HasBackup;
+    }
+
+    private void BtnMangoPos_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string pos) return;
+        _app.Store.Settings.MangoHud.Position = pos;
+        _app.Store.Save();
+        HighlightMangoPos(pos);
+    }
+
+    private void HighlightMangoPos(string pos)
+    {
+        foreach (var b in new[] { BtnPosTL, BtnPosTR, BtnPosBL, BtnPosBR })
+        {
+            bool m = string.Equals(b.Tag as string, pos, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#22D3EE" : "#233047");
+            b.Background = BrushHex(m ? "#10273A" : "#121A2B");
+        }
+    }
+
+    private void BtnMangoKey_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string key) return;
+        _app.Store.Settings.MangoHud.ToggleKey = key;
+        _app.Store.Save();
+        HighlightMangoKey(key);
+    }
+
+    private void HighlightMangoKey(string key)
+    {
+        foreach (var b in new[] { BtnMangoKeyF9, BtnMangoKeyF12 })
+        {
+            bool m = string.Equals(b.Tag as string, key, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = BrushHex(m ? "#22D3EE" : "#233047");
+            b.Background = BrushHex(m ? "#10273A" : "#121A2B");
+        }
+    }
+
+    private void MangoOption_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        bool exp = ChkMangoExpanded.IsChecked == true;
+        ChkMangoGraph.IsVisible = exp;
+        _app.Store.Settings.MangoHud.ExpandedCard = exp;
+        _app.Store.Save();
+    }
+
+    private void SliderMangoOpacity_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        LblMangoOpacity.Text = $"{e.NewValue:F0}%";
+        if (_initializing) return;
+        _app.Store.Settings.MangoHud.OpacityPct = (int)e.NewValue;
+        _app.Store.Save();
+    }
+
+    private void BtnApplyMangoHud_Click(object? s, RoutedEventArgs e)
+    {
+        _app.Store.Settings.MangoHud.ExpandedCard = ChkMangoExpanded.IsChecked == true;
+        _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
+        _app.Store.Save();
+        var res = _app.MangoHud.ApplyConfig(_app.Store.Settings.MangoHud);
+        RefreshMangoHudUi();
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void BtnRestoreMangoHud_Click(object? s, RoutedEventArgs e)
+    {
+        var res = _app.MangoHud.RestoreBackup();
+        RefreshMangoHudUi();
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private async void BtnCopyLaunchOpt_Click(object? s, RoutedEventArgs e)
+    {
+        string opt = _app.MangoHud.GetRecommendedLaunchOption();
+        if (Clipboard != null)
+            await Clipboard.SetTextAsync(opt);
+        ShowToast($"Copied '{opt}' — paste into Steam Game Properties → Launch Options.");
+    }
+
+    // ==================== GAMES & UE PROTON CONFIGS ====================
+    private void BtnRescanGames_Click(object? s, RoutedEventArgs e)
+    {
+        ShowToast("Scanning Linux game libraries...");
+        Task.Run(() =>
+        {
+            var (games, ues) = _app.GameScanner.ScanAll();
+            Dispatcher.UIThread.Post(() =>
+            {
+                _games = games;
+                _ueConfigs = ues;
+                RenderUeConfigs();
+                RenderGamesList();
+                ShowToast($"Found {games.Count} installed games.");
+            });
+        });
+    }
+
+    private void TxtGameSearch_TextChanged(object? s, TextChangedEventArgs e) => RenderGamesList();
+
+    private void RenderUeConfigs()
+    {
+        UeConfigsCard.IsVisible = _ueConfigs.Count > 0;
+        TxtUeCount.Text = $"{_ueConfigs.Count} UE configs";
+        UeConfigsPanel.Children.Clear();
+
+        foreach (var cfg in _ueConfigs.Take(8))
+        {
+            var dp = new DockPanel();
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+            Button MakeBtn(string lbl, string goal)
+            {
+                var b = new Button { Content = lbl, Padding = new Thickness(9, 4), FontSize = 11 };
+                b.Classes.Add("ghost");
+                b.Click += (_, _) =>
+                {
+                    var r = _app.GameScanner.ApplyUePreset(cfg, goal);
+                    ShowToast(r.Message, !r.Ok);
+                };
+                return b;
+            }
+            btns.Children.Add(MakeBtn("Max FPS", "max-fps"));
+            btns.Children.Add(MakeBtn("Balanced", "balanced"));
+            btns.Children.Add(MakeBtn("Best Graphics", "best-graphics"));
+            if (cfg.HasBackup)
+            {
+                var rb = new Button { Content = "Restore", Padding = new Thickness(9, 4), FontSize = 11 };
+                rb.Classes.Add("primary");
+                rb.Click += (_, _) =>
+                {
+                    var r = _app.GameScanner.RestoreUeBackup(cfg);
+                    ShowToast(r.Message, !r.Ok);
+                };
+                btns.Children.Add(rb);
+            }
+            DockPanel.SetDock(btns, Dock.Right);
+            dp.Children.Add(btns);
+            dp.Children.Add(new TextBlock { Text = cfg.DisplayName, FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+            UeConfigsPanel.Children.Add(new Border
+            {
+                Background = BrushHex("#0A0F1A"),
+                BorderBrush = BrushHex("#1C2639"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(12, 8),
+                Child = dp,
+            });
+        }
+    }
+
+    private void RenderGamesList()
+    {
+        TxtGamesSummary.Text = $"{_games.Count} Games  •  {_games.Sum(g => g.Upscalers.Count)} Upscalers  •  {_games.Count(g => !g.ModSafe)} Protected";
+        string q = (TxtGameSearch.Text ?? "").Trim();
+        var filtered = string.IsNullOrEmpty(q)
+            ? _games
+            : _games.Where(g => g.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        GamesListPanel.Children.Clear();
+        if (filtered.Count == 0)
+        {
+            GamesListPanel.Children.Add(new TextBlock { Text = "No games found matching your filter.", Foreground = BrushHex("#64748B"), FontSize = 12.5 });
+            return;
+        }
+
+        foreach (var g in filtered)
+        {
+            var dp = new DockPanel();
+            var openBtn = new Button { Content = "Open Folder", Padding = new Thickness(10, 5), FontSize = 11.5 };
+            openBtn.Classes.Add("ghost");
+            string dir = g.InstallDir;
+            openBtn.Click += (_, _) => { try { Process.Start("xdg-open", dir); } catch { } };
+            DockPanel.SetDock(openBtn, Dock.Right);
+            dp.Children.Add(openBtn);
+
+            var left = new StackPanel { Spacing = 3 };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            head.Children.Add(new TextBlock { Text = g.Name, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
+            head.Children.Add(MakePill(g.Launcher.ToUpperInvariant(), "#94A3B8", "#172134"));
+            head.Children.Add(g.ModSafe ? MakePill("Mod-Safe", "#34D399", "#0A2A22") : MakePill("Anti-Cheat Protected", "#FB7185", "#360F19"));
+            left.Children.Add(head);
+            if (g.Upscalers.Count > 0)
+                left.Children.Add(new TextBlock { Text = $"Upscalers: {string.Join(" • ", g.Upscalers)}", FontSize = 11.5, Foreground = BrushHex("#A78BFA") });
+            dp.Children.Add(left);
+
+            var card = new Border { Child = dp };
+            card.Classes.Add("card");
+            GamesListPanel.Children.Add(card);
+        }
+    }
+
+    // ==================== SYSTEM HEALTH ====================
+    private void BtnRerunHealth_Click(object? s, RoutedEventArgs e)
+    {
+        RenderHealthReport(_app.HealthAudit.RunAudit());
+        ShowToast("Linux health check refreshed.");
+    }
+
+    private void RenderHealthReport(LinuxHealthReport report)
+    {
+        TxtHealthScore.Text = $"{report.Score}";
+        TxtHealthScore.Foreground = BrushHex(report.Score >= 85 ? "#34D399" : report.Score >= 65 ? "#F59E0B" : "#FB7185");
+        TxtHealthSub.Text = report.Score >= 90 ? "Your Linux gaming setup looks great." : "A few proven Linux gaming optimizations are available below.";
+
+        HealthItemsPanel.Children.Clear();
+        foreach (var item in report.Items)
+        {
+            string colorHex = item.Status switch { "action" => "#FB7185", "warn" => "#F59E0B", _ => "#34D399" };
+            string label = item.Status switch { "action" => "Fix Recommended", "warn" => "Can Improve", _ => "Optimal" };
+
+            var dp = new DockPanel();
+            if (item.CanAutoFix)
+            {
+                var fixBtn = new Button { Content = item.Id == "shader-cache" ? "Clean Cache" : "Fix", Padding = new Thickness(14, 7), VerticalAlignment = VerticalAlignment.Center };
+                fixBtn.Classes.Add("primary");
+                string itemId = item.Id;
+                fixBtn.Click += (_, _) =>
+                {
+                    var r = _app.HealthAudit.ApplyFix(itemId);
+                    ShowToast(r.Message, !r.Ok);
+                    RenderHealthReport(_app.HealthAudit.RunAudit());
+                };
+                DockPanel.SetDock(fixBtn, Dock.Right);
+                dp.Children.Add(fixBtn);
+            }
+
+            var left = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 14, 0) };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            head.Children.Add(new TextBlock { Text = item.Title, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
+            head.Children.Add(MakePill(label, colorHex, "#0F172A"));
+            left.Children.Add(head);
+            left.Children.Add(new TextBlock { Text = $"{item.CurrentValue}   →   {item.RecommendedValue}", FontSize = 12, Foreground = BrushHex("#E2E8F0") });
+            left.Children.Add(new TextBlock { Text = item.Impact, FontSize = 11.5, Foreground = BrushHex("#94A3B8"), TextWrapping = TextWrapping.Wrap });
+            dp.Children.Add(left);
+
+            var card = new Border { Child = dp };
+            card.Classes.Add("card");
+            HealthItemsPanel.Children.Add(card);
+        }
+    }
+
+    private static Border MakePill(string text, string fgHex, string bgHex) => new()
+    {
+        Background = BrushHex(bgHex),
+        BorderBrush = BrushHex(fgHex),
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(6),
+        Padding = new Thickness(7, 2),
+        Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(fgHex) },
+    };
+}

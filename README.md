@@ -1,6 +1,6 @@
 # ⚡ Electron — Ultra-Lightweight Native PC Gaming & GPU Control Center
 
-**Electron** is an open-source, native Windows (**C# / .NET 9 WPF**) GPU tuning, telemetry, and gaming utility built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one fast, clean, anti-cheat-safe app — with **zero Chromium bloat**, **zero DLL injection**.
+**Electron** is an open-source, native **Windows (C# / .NET 9 WPF)** & **Linux (C# / .NET 9 Avalonia)** GPU tuning, fan control, telemetry, and gaming utility built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one fast, clean, anti-cheat-safe app — with **zero Chromium bloat** and **zero DLL injection**.
 
 > **Measured real-world footprint:** `~2.3 MB` portable download · **`0.00%` CPU** idle · **`0%` GPU / `0 MB` VRAM** (`SoftwareOnly` WPF) · `~25 MB` RAM in system tray.
 
@@ -8,7 +8,7 @@
 
 ## Quick Download & Install
 
-### Option 1: One-Line PowerShell Installer (Recommended — Easiest)
+### Windows — One-Line PowerShell Installer (Recommended)
 Open **PowerShell** and paste:
 ```powershell
 irm https://raw.githubusercontent.com/zach850/Electron/main/install.ps1 | iex
@@ -22,7 +22,29 @@ This automatically:
 
 ---
 
-### Option 2: Manual Portable ZIP Download
+### Linux (x64) — One-Line Installer (Ubuntu, Arch, Fedora, Bazzite, SteamOS, Pop!_OS)
+Self-contained binary — **no `.NET` runtime install required**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
+```
+- **GPU Support:** Native `libnvidia-ml.so.1` (NVIDIA undervolt/power/clock/fan) AND native `/sys/class/drm` + `hwmon` (AMD Radeon & Intel Arc).
+- **PC & AIO Fans:** Native Linux `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`, `corsaircpro`, etc.) — **zero extra kernel drivers required**, auto-restores BIOS Auto on exit.
+- **In-Game Overlay:** Built-in **MangoHud** preset manager (`~/.config/MangoHud/MangoHud.conf` with 1-click backup/restore + Steam launch option copy).
+- **Games & Health:** Scans Steam, Flatpak Steam, Heroic, and Proton Unreal Engine `.ini` configs, plus real Linux gaming checks (`vm.max_map_count`, CPU governor, GameMode, MangoHud, AMD overdrive).
+- **Unlock Tuning:** Launch normally for read-only telemetry, then click **Unlock Tuning (Root)** inside the app (PolicyKit `pkexec`), or run `sudo -E electron`.
+- **Uninstall:** `curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --uninstall`
+
+To build the Linux version from source:
+```bash
+git clone https://github.com/zach850/Electron.git
+cd Electron
+dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o dist/linux
+./dist/linux/Electron
+```
+
+---
+
+### Windows — Manual Portable ZIP Download
 1. Go to the [**Latest GitHub Release**](https://github.com/zach850/Electron/releases/latest).
 2. Download **`Electron-v1.0.0-Portable-win-x64.zip`** (~2.3 MB).
    - *Requires [.NET 9 Windows Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) — most Windows 11 dev/gaming PCs already have it; or grab the Standalone `.exe` when available.*

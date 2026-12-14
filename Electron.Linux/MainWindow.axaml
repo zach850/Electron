@@ -1,0 +1,470 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="ElectronLinux.MainWindow"
+        Title="Electron — Gaming Control Center (Linux)"
+        Icon="avares://Electron/Assets/electron.png"
+        Width="1120" Height="710"
+        MinWidth="920" MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#080B12">
+
+  <Grid RowDefinitions="50,*">
+    <!-- Top Status Bar -->
+    <Border Grid.Row="0" Background="#0B0F19" BorderBrush="#182234" BorderThickness="0,0,0,1" Padding="18,0,16,0">
+      <DockPanel VerticalAlignment="Center">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Border Background="#0F1625" BorderBrush="#1E2B42" BorderThickness="1" CornerRadius="8" Padding="10,5">
+            <TextBlock x:Name="TopGpuPill" Text="Detecting GPU..." FontSize="11.5" Foreground="#CBD5E1"/>
+          </Border>
+          <Button x:Name="BtnUnlockRoot" Content="Unlock Tuning (Root)" Classes="ghost" Padding="10,5" FontSize="11.5" Click="BtnUnlockRoot_Click"/>
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Image Source="avares://Electron/Assets/electron.png" Width="22" Height="22"/>
+          <TextBlock Text="Electron" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC" VerticalAlignment="Center"/>
+          <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
+            <TextBlock Text="LINUX" FontSize="9.5" FontWeight="Bold" Foreground="#38BDF8"/>
+          </Border>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <!-- Body: Sidebar + Content -->
+    <Grid Grid.Row="1" ColumnDefinitions="214,*">
+      <!-- Sidebar -->
+      <Border Grid.Column="0" Background="#0B0F19" BorderBrush="#182234" BorderThickness="0,0,1,0" Padding="14,18,14,16">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Bottom" Spacing="8">
+            <Border Background="#0F1625" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="10" Padding="12,10">
+              <StackPanel Spacing="4">
+                <TextBlock Text="Linux Native" FontSize="10.5" FontWeight="SemiBold" Foreground="#64748B"/>
+                <TextBlock x:Name="SideBackendLabel" Text="NVML / sysfs / hwmon" FontSize="11.5" Foreground="#22D3EE" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="SidePrivilegeLabel" Text="Read-Only Mode" FontSize="11" Foreground="#94A3B8"/>
+              </StackPanel>
+            </Border>
+            <TextBlock x:Name="SideFooterMeta" Text="Ready" FontSize="10.5" Foreground="#475569" HorizontalAlignment="Center"/>
+          </StackPanel>
+
+          <StackPanel DockPanel.Dock="Top">
+            <Button x:Name="NavOverview" Content="Overview" Classes="nav" Click="NavOverview_Click"/>
+            <Button x:Name="NavTuning" Content="Tuning &amp; Fan" Classes="nav" Click="NavTuning_Click"/>
+            <Button x:Name="NavOverlay" Content="Overlay (MangoHud)" Classes="nav" Click="NavOverlay_Click"/>
+            <Button x:Name="NavGames" Content="Games" Classes="nav" Click="NavGames_Click"/>
+            <Button x:Name="NavHealth" Content="System Health" Classes="nav" Click="NavHealth_Click"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <!-- Main Viewport -->
+      <Grid Grid.Column="1" Background="#080B12">
+        <!-- Floating Toast -->
+        <Border x:Name="ToastBanner" IsVisible="False" ZIndex="99"
+                VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,16,24,0"
+                Background="#102536" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="10" Padding="15,9" MaxWidth="440">
+          <TextBlock x:Name="TxtToast" Text="" FontSize="12.5" Foreground="#F8FAFC" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- ==================== TAB 1: OVERVIEW ==================== -->
+        <ScrollViewer x:Name="TabOverview" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="18">
+            <DockPanel>
+              <Border x:Name="OverviewStatusPill" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0"
+                      Background="#0B221D" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="18" Padding="13,6">
+                <TextBlock x:Name="TxtOverviewStatus" Text="● Telemetry Active" FontSize="12" FontWeight="SemiBold" Foreground="#34D399"/>
+              </Border>
+              <StackPanel>
+                <TextBlock x:Name="GpuHeaderName" Text="Detecting GPU..." FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="GpuHeaderSub" Text="Reading Linux hardware sensors..." FontSize="12.5" Foreground="#64748B" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </DockPanel>
+
+            <!-- 4 KPI Tiles -->
+            <UniformGrid Columns="4">
+              <Border Classes="card" Margin="0,0,10,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="GPU Load" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="KpiGpuLoad" Text="0%" FontSize="28" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                  <TextBlock x:Name="KpiGpuClock" Text="0 MHz" FontSize="11.5" Foreground="#64748B"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="5,0,5,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Temperature" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="KpiTemp" Text="0°C" FontSize="28" FontWeight="SemiBold" Foreground="#34D399"/>
+                  <TextBlock x:Name="KpiFan" Text="Fan 0%" FontSize="11.5" Foreground="#64748B"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="5,0,5,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Power Draw" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="KpiPower" Text="0 W" FontSize="28" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <TextBlock x:Name="KpiPowerLim" Text="Limit 220W" FontSize="11.5" Foreground="#64748B"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="10,0,0,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="VRAM &amp; CPU" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="KpiVram" Text="0.0 GB" FontSize="28" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                  <TextBlock x:Name="KpiCpuRam" Text="CPU 0%" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+
+            <!-- Live Chart -->
+            <Border Classes="card" Height="200">
+              <Grid RowDefinitions="Auto,*">
+                <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="BtnChartGpu" Content="GPU Load" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnChartGpu_Click"/>
+                    <Button x:Name="BtnChartTemp" Content="GPU Temp" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnChartTemp_Click"/>
+                    <Button x:Name="BtnChartCpuTemp" Content="CPU Temp" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnChartCpuTemp_Click"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <TextBlock x:Name="TxtChartTitle" Text="Live GPU Utilization" FontSize="13.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                    <TextBlock x:Name="TxtChartCurrent" Text="0%" FontSize="13.5" FontWeight="Bold" Foreground="#22D3EE"/>
+                  </StackPanel>
+                </DockPanel>
+                <Border Grid.Row="1" Background="#090D16" CornerRadius="10" Padding="8">
+                  <Canvas x:Name="MainChartCanvas" ClipToBounds="True">
+                    <Polyline x:Name="MainChartLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeJoin="Round"/>
+                  </Canvas>
+                </Border>
+              </Grid>
+            </Border>
+
+            <!-- Compact Live Fans Strip -->
+            <Border Classes="card" Padding="14,10" Cursor="Hand" PointerPressed="OverviewFansCard_Pressed">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="Tune →" FontSize="11.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                <TextBlock DockPanel.Dock="Left" Text="Live Fans" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <WrapPanel x:Name="OverviewFansPanel" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+
+            <!-- Unified Undervolting Profile Switcher -->
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <DockPanel>
+                  <TextBlock x:Name="TxtActiveProfileSummary" DockPanel.Dock="Right" Text="Stock" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                  <TextBlock Text="Undervolting &amp; Power Profiles" FontSize="14.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                </DockPanel>
+                <WrapPanel x:Name="ProfilesGrid"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 2: TUNING & FAN ==================== -->
+        <ScrollViewer x:Name="TabTuning" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="16">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="Reset to Stock" Classes="ghost" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnResetStock_Click"/>
+              <StackPanel>
+                <TextBlock Text="Tuning &amp; Fan" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Visual GPU &amp; /sys/class/hwmon fan curves, header identification, and custom profiles." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <!-- Sub-Tab Bar -->
+            <Border Background="#0F1625" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="12" Padding="10,8">
+              <DockPanel>
+                <TextBlock x:Name="TxtLiveVfReadout" DockPanel.Dock="Right" Text="V/F +0 MHz • Stock" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="BtnSubFans" Content="Fans &amp; Cooling" Classes="ghost" Padding="12,5" Click="BtnSubFans_Click"/>
+                  <Button x:Name="BtnSubProfiles" Content="Custom Profiles" Classes="ghost" Padding="12,5" Click="BtnSubProfiles_Click"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+
+            <!-- Sub-View 1: Fans & Cooling -->
+            <StackPanel x:Name="SubTabFans" Spacing="16">
+              <Grid ColumnDefinitions="*,16,*">
+                <!-- GPU Fan Card -->
+                <Border Grid.Column="0" Classes="card" BorderBrush="#1A3A4F">
+                  <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="GPU Fan" FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                      <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
+                        <TextBlock Text="GRAPHICS CARD" FontSize="9" FontWeight="Bold" Foreground="#38BDF8"/>
+                      </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtGpuFanLive" Text="Auto BIOS • 0% • 0°C" FontSize="11.5" Foreground="#94A3B8"/>
+
+                    <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="88" Padding="8,6">
+                      <Grid>
+                        <Canvas x:Name="GpuFanCurveCanvas" ClipToBounds="True">
+                          <Polyline x:Name="GpuFanCurveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeJoin="Round"/>
+                          <Ellipse x:Name="GpuFanLiveDot" Width="9" Height="9" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
+                        </Canvas>
+                        <TextBlock Text="100%" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Left"/>
+                        <TextBlock Text="30°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                        <TextBlock Text="60°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                        <TextBlock Text="90°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                      </Grid>
+                    </Border>
+
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                      <Button x:Name="BtnGpuPresetAuto" Content="Auto" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="auto" Click="BtnGpuFanPreset_Click"/>
+                      <Button x:Name="BtnGpuPresetSilent" Content="Silent" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="silent" Click="BtnGpuFanPreset_Click"/>
+                      <Button x:Name="BtnGpuPresetBalanced" Content="Balanced" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="balanced" Click="BtnGpuFanPreset_Click"/>
+                      <Button x:Name="BtnGpuPresetCool" Content="Cool" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="cool" Click="BtnGpuFanPreset_Click"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="LblGpuLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1"/>
+                    <Slider x:Name="SliderGpuLow" Minimum="25" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="GpuFanSlider_Changed"/>
+
+                    <TextBlock x:Name="LblGpuMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1"/>
+                    <Slider x:Name="SliderGpuMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="GpuFanSlider_Changed"/>
+
+                    <TextBlock x:Name="LblGpuHigh" Text="Heavy (78°C → 85%)" FontSize="12" Foreground="#CBD5E1"/>
+                    <Slider x:Name="SliderGpuHigh" Minimum="50" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="GpuFanSlider_Changed"/>
+                  </StackPanel>
+                </Border>
+
+                <!-- PC & Case Fans Card -->
+                <Border Grid.Column="2" Classes="card" BorderBrush="#184238">
+                  <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                      <TextBlock Text="PC &amp; Case Fans" FontSize="15" FontWeight="SemiBold" Foreground="#34D399"/>
+                      <Border Background="#0C2E24" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
+                        <TextBlock Text="HWMON" FontSize="9" FontWeight="Bold" Foreground="#34D399"/>
+                      </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtPcFanLive" Text="/sys/class/hwmon • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
+
+                    <!-- Per-Fan Editor (only visible when a fan header is clicked below) -->
+                    <Border x:Name="PcFanEditHeaderBox" IsVisible="False" Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="9,7">
+                      <StackPanel Spacing="7">
+                        <DockPanel>
+                          <Button DockPanel.Dock="Right" Content="← All Fans" Classes="ghost" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
+                          <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: Fan" FontSize="11.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <DockPanel>
+                          <Button DockPanel.Dock="Right" Content="Rename" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="6,0,0,0" Click="BtnPcFanSaveName_Click"/>
+                          <TextBox x:Name="TxtPcFanRename" Classes="dark" Padding="8,4" FontSize="11.5"/>
+                        </DockPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                          <Button x:Name="BtnPcModeShared" Content="Shared Curve" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="shared" Click="BtnPcFanMode_Click"/>
+                          <Button x:Name="BtnPcModeCurve" Content="Own Curve" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="custom-curve" Click="BtnPcFanMode_Click"/>
+                          <Button x:Name="BtnPcModeFixed" Content="Fixed %" Classes="ghost" Padding="8,3" FontSize="10.5" Tag="fixed" Click="BtnPcFanMode_Click"/>
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+
+                    <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="88" Padding="8,6">
+                      <Grid>
+                        <Canvas x:Name="PcFanCurveCanvas" ClipToBounds="True">
+                          <Polyline x:Name="PcFanCurveLine" Stroke="#34D399" StrokeThickness="2.2" StrokeJoin="Round"/>
+                          <Ellipse x:Name="PcFanLiveDot" Width="9" Height="9" Fill="#22D3EE" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
+                        </Canvas>
+                        <TextBlock Text="100%" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Left"/>
+                        <TextBlock Text="30°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                        <TextBlock Text="60°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                        <TextBlock Text="90°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                      </Grid>
+                    </Border>
+
+                    <StackPanel x:Name="PcFanFixedPanel" IsVisible="False" Spacing="5">
+                      <DockPanel>
+                        <TextBlock x:Name="LblPcFanFixed" DockPanel.Dock="Right" Text="75%" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                        <TextBlock Text="Fixed Constant Speed" FontSize="12" Foreground="#CBD5E1"/>
+                      </DockPanel>
+                      <Slider x:Name="SliderPcFanFixed" Minimum="20" Maximum="100" Value="75" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanFixedSlider_Changed"/>
+                    </StackPanel>
+
+                    <StackPanel x:Name="PcFanCurveSlidersPanel" Spacing="8">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="3">
+                          <Button x:Name="BtnPcPresetAuto" Content="Auto" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="auto" Click="BtnPcFanPreset_Click"/>
+                          <Button x:Name="BtnPcPresetSilent" Content="Silent" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="silent" Click="BtnPcFanPreset_Click"/>
+                          <Button x:Name="BtnPcPresetBalanced" Content="Balanced" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="balanced" Click="BtnPcFanPreset_Click"/>
+                          <Button x:Name="BtnPcPresetCool" Content="Cool" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="cool" Click="BtnPcFanPreset_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="3">
+                          <Button x:Name="BtnPcSrcMax" Content="Max" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="max" Click="BtnPcFanSource_Click"/>
+                          <Button x:Name="BtnPcSrcGpu" Content="GPU" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="gpu" Click="BtnPcFanSource_Click"/>
+                          <Button x:Name="BtnPcSrcCpu" Content="CPU" Classes="ghost" Padding="7,2" FontSize="10.5" Tag="cpu" Click="BtnPcFanSource_Click"/>
+                        </StackPanel>
+                      </DockPanel>
+
+                      <TextBlock x:Name="LblPcLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1"/>
+                      <Slider x:Name="SliderPcLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                      <TextBlock x:Name="LblPcMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1"/>
+                      <Slider x:Name="SliderPcMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                      <TextBlock x:Name="LblPcHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1"/>
+                      <Slider x:Name="SliderPcHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Border>
+              </Grid>
+
+              <!-- Connected PC & AIO Fan Headers -->
+              <Border Classes="card">
+                <StackPanel Spacing="10">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="Click any fan to edit/rename · Identify spins 100% for 4s" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center"/>
+                    <TextBlock Text="Connected PC &amp; AIO Fan Headers (/sys/class/hwmon)" FontSize="14.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  </DockPanel>
+                  <UniformGrid x:Name="PcFanChannelsPanel" Columns="2"/>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <!-- Sub-View 2: Custom Profiles -->
+            <Border x:Name="SubTabProfiles" IsVisible="False" Classes="card">
+              <StackPanel Spacing="10">
+                <TextBlock Text="Create Custom GPU Profile" FontSize="15.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Tune V/F offset, boost cap, and power limit, name it, and pin it directly to your Overview card." FontSize="12" Foreground="#94A3B8"/>
+
+                <DockPanel>
+                  <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                  <TextBox x:Name="TxtCustomProfileName" Classes="dark" Watermark="e.g. Cool &amp; Quiet, Max OC"/>
+                </DockPanel>
+
+                <DockPanel>
+                  <TextBlock x:Name="LblVfSlider" DockPanel.Dock="Right" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                  <TextBlock Text="Core V/F Offset (NVIDIA +MHz / AMD -mV)" FontSize="12.5" Foreground="#CBD5E1"/>
+                </DockPanel>
+                <Slider x:Name="SliderVfOffset" Minimum="-120" Maximum="225" Value="0" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="CustomSlider_Changed"/>
+
+                <DockPanel>
+                  <TextBlock x:Name="LblClockSlider" DockPanel.Dock="Right" Text="Uncapped" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                  <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
+                </DockPanel>
+                <Slider x:Name="SliderClockCap" Minimum="0" Maximum="2600" Value="0" TickFrequency="15" IsSnapToTickEnabled="True" ValueChanged="CustomSlider_Changed"/>
+
+                <DockPanel>
+                  <TextBlock x:Name="LblPowerSlider" DockPanel.Dock="Right" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                  <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
+                </DockPanel>
+                <Slider x:Name="SliderPowerLimit" Minimum="80" Maximum="450" Value="220" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="CustomSlider_Changed"/>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                  <Button Content="Save to Overview Card" Classes="primary" Click="BtnSaveCustomProfile_Click"/>
+                  <Button Content="Apply Only" Classes="ghost" Click="BtnApplyCustomProfile_Click"/>
+                </StackPanel>
+
+                <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 3: OVERLAY (MANGOHUD) ==================== -->
+        <ScrollViewer x:Name="TabOverlay" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="18">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
+                <Button Content="Apply to MangoHud" Classes="primary" Click="BtnApplyMangoHud_Click"/>
+                <Button x:Name="BtnRestoreMangoHud" Content="Restore Backup" Classes="ghost" IsVisible="False" Click="BtnRestoreMangoHud_Click"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="In-Game Overlay (MangoHud)" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Zero-overhead Vulkan/OpenGL layer for Wayland, X11, and SteamOS / Gamescope." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <Border Classes="card">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Copy Launch Option" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyLaunchOpt_Click"/>
+                <StackPanel Spacing="4">
+                  <TextBlock x:Name="TxtMangoStatus" Text="Checking MangoHud..." FontSize="13.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                  <TextBlock x:Name="TxtSteamLaunchOpt" Text="Steam Launch Option: mangohud %command%" FontSize="12" Foreground="#94A3B8"/>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+
+            <Grid ColumnDefinitions="*,16,*">
+              <Border Grid.Column="0" Classes="card">
+                <StackPanel Spacing="12">
+                  <TextBlock Text="Corner Position" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <UniformGrid Columns="2" Rows="2">
+                    <Button x:Name="BtnPosTL" Content="Top-Left" Classes="ghost" Margin="0,0,6,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="top-left" Click="BtnMangoPos_Click"/>
+                    <Button x:Name="BtnPosTR" Content="Top-Right" Classes="ghost" Margin="0,0,0,6" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="top-right" Click="BtnMangoPos_Click"/>
+                    <Button x:Name="BtnPosBL" Content="Bottom-Left" Classes="ghost" Margin="0,0,6,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="bottom-left" Click="BtnMangoPos_Click"/>
+                    <Button x:Name="BtnPosBR" Content="Bottom-Right" Classes="ghost" Margin="0,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="bottom-right" Click="BtnMangoPos_Click"/>
+                  </UniformGrid>
+                </StackPanel>
+              </Border>
+
+              <Border Grid.Column="2" Classes="card">
+                <StackPanel Spacing="10">
+                  <TextBlock Text="HUD Style &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <ToggleSwitch x:Name="ChkMangoExpanded" OnContent="Expanded Multi-Row Card" OffContent="Ultra-Subtle 1-Line Bar" IsCheckedChanged="MangoOption_Changed"/>
+                  <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False"/>
+                  <DockPanel>
+                    <TextBlock x:Name="LblMangoOpacity" DockPanel.Dock="Right" Text="85%" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                    <TextBlock Text="Background Opacity" FontSize="12" Foreground="#CBD5E1"/>
+                  </DockPanel>
+                  <Slider x:Name="SliderMangoOpacity" Minimum="25" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderMangoOpacity_Changed"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="Toggle Key:" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                    <Button x:Name="BtnMangoKeyF9" Content="F9" Classes="ghost" Padding="10,4" Tag="F9" Click="BtnMangoKey_Click"/>
+                    <Button x:Name="BtnMangoKeyF12" Content="Shift_R+F12" Classes="ghost" Padding="10,4" Tag="Shift_R+F12" Click="BtnMangoKey_Click"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 4: GAMES ==================== -->
+        <ScrollViewer x:Name="TabGames" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="16">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="Rescan" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRescanGames_Click"/>
+              <StackPanel>
+                <TextBlock Text="Installed Games (Steam / Proton / Heroic)" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Auto-detected Linux libraries, upscalers, and Proton UE4/UE5 configs." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <Border x:Name="UeConfigsCard" Classes="card" IsVisible="False">
+              <StackPanel Spacing="10">
+                <DockPanel>
+                  <TextBlock x:Name="TxtUeCount" DockPanel.Dock="Right" Text="0 UE configs" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                  <TextBlock Text="Unreal Engine Proton Config Optimizer" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                </DockPanel>
+                <StackPanel x:Name="UeConfigsPanel" Spacing="7"/>
+              </StackPanel>
+            </Border>
+
+            <DockPanel>
+              <TextBox x:Name="TxtGameSearch" DockPanel.Dock="Right" Width="240" Classes="dark" Watermark="Filter games..." TextChanged="TxtGameSearch_TextChanged"/>
+              <TextBlock x:Name="TxtGamesSummary" Text="Scanning libraries..." FontSize="13" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+            </DockPanel>
+
+            <StackPanel x:Name="GamesListPanel" Spacing="10"/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 5: SYSTEM HEALTH ==================== -->
+        <ScrollViewer x:Name="TabHealth" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="16">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="Re-Check" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRerunHealth_Click"/>
+              <StackPanel>
+                <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Proven Linux gaming checks only — zero snake oil." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <Border Classes="card">
+              <StackPanel Orientation="Horizontal" Spacing="18" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtHealthScore" Text="--" FontSize="36" FontWeight="SemiBold" Foreground="#34D399"/>
+                <StackPanel VerticalAlignment="Center" Spacing="2">
+                  <TextBlock Text="Linux Gaming Readiness Score" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <TextBlock x:Name="TxtHealthSub" Text="Checking vm.max_map_count, CPU governor, GameMode &amp; MangoHud..." FontSize="12.5" Foreground="#94A3B8"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <StackPanel x:Name="HealthItemsPanel" Spacing="10"/>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>
