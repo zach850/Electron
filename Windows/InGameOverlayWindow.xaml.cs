@@ -155,7 +155,7 @@ public partial class InGameOverlayWindow : Window
         string LabelWithFps(string id, string baseName)
         {
             var f = forecasts.FirstOrDefault(x => x.ProfileId == id);
-            if (f == null || (!f.IsMeasured && !f.IsLiveEstimate)) return baseName;
+            if (f == null || !f.IsMeasured) return baseName;
             string compact = f.PrimaryFpsText.Replace(" FPS", "");
             return $"{baseName} ({compact})";
         }
