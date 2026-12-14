@@ -819,13 +819,13 @@ public partial class MainWindow : Window
 
         if (game != null)
         {
-            TxtNowPlayingTitle.Text = $"GPU Tuning · {game.Name}";
+            TxtNowPlayingTitle.Text = $"Undervolting · {game.Name}";
             DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
             NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
         }
         else
         {
-            TxtNowPlayingTitle.Text = "GPU Tuning";
+            TxtNowPlayingTitle.Text = "Undervolting";
             DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(71, 85, 105));
             NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57));
         }
