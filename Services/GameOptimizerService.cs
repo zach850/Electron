@@ -343,10 +343,9 @@ public sealed class GameOptimizerService
     }
 
     /// <summary>
-    /// 100% real data only — ZERO guessed/synthetic FPS estimates:
-    /// 1) Active profile while a game is rendering: live PresentMon FPS + real Watts &amp; MHz.
-    /// 2) Any other profile actually measured in this game: real recorded Avg FPS + Watts &amp; Temp.
-    /// 3) Unmeasured profiles: clean hardware spec (clock cap, V/F shift, wattage limit) — never invents fake "~Est. FPS".
+    /// 100% real electrical telemetry &amp; hardware specs for each GPU Tuning profile (zero FPS guesses):
+    /// - Active profile: live Watts &amp; Voltage (mV) + real Core Clock MHz.
+    /// - Inactive profiles: exact Clock Cap, V/F offset, and Power Limit spec.
     /// </summary>
     public List<ProfileFpsForecast> EstimateAllProfiles(
         TelemetrySnapshot t,
@@ -361,17 +360,13 @@ public sealed class GameOptimizerService
         var rec = nvml.GetSmartUndervoltRecommendation();
         var quietPreset = rec.Presets.FirstOrDefault(p => p.Id == "quiet-uv");
         var balPreset = rec.Presets.FirstOrDefault(p => p.Id == "balanced-uv");
+        var maxPreset = rec.Presets.FirstOrDefault(p => p.Id == "max-power");
 
         int quietCap = quietPreset?.MaxClockMhz ?? 1830;
+        int quietOff = quietPreset?.CoreVfOffsetMhz ?? 90;
         int balCap = balPreset?.MaxClockMhz ?? 1920;
-
-        bool hasLiveGameFps = t.FpsCurrent >= 10 && (t.GpuLoadPercent >= 20 || !string.IsNullOrWhiteSpace(gameName));
-
-        string benchGame = string.IsNullOrWhiteSpace(gameName) ? (t.ActivePresentProcess ?? "Live Load") : gameName;
-        var entries = bench.GetEntries()
-            .Where(e => string.IsNullOrWhiteSpace(gameName) || e.GameName.Equals(benchGame, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var stockBench = entries.FirstOrDefault(e => e.ProfileId == "stock");
+        int balOff = balPreset?.CoreVfOffsetMhz ?? 105;
+        int maxOff = maxPreset?.CoreVfOffsetMhz ?? 60;
 
         string PrimarySpecFor(string id, CustomGpuProfile? cp)
         {
@@ -395,10 +390,10 @@ public sealed class GameOptimizerService
             }
             return id switch
             {
-                "quiet-uv" => $"Coolest • {nvml.PowerDefaultW}W",
-                "balanced-uv" => $"Cooler & steady • {nvml.PowerMaxW}W",
-                "max-power" => $"Full BIOS • {nvml.PowerMaxW}W",
-                _ => $"Stock clocks • {nvml.PowerDefaultW}W",
+                "quiet-uv" => $"+{quietOff} MHz UV • {nvml.PowerDefaultW}W",
+                "balanced-uv" => $"+{balOff} MHz UV • {nvml.PowerMaxW}W",
+                "max-power" => $"+{maxOff} MHz • {nvml.PowerMaxW}W",
+                _ => $"Stock curve • {nvml.PowerDefaultW}W",
             };
         }
 
@@ -419,56 +414,30 @@ public sealed class GameOptimizerService
 
         foreach (var (id, label, cp) in items)
         {
-            var measured = entries.FirstOrDefault(e => e.ProfileId.Equals(id, StringComparison.OrdinalIgnoreCase) && e.AvgFps > 0);
             bool isThisActive = id.Equals(active, StringComparison.OrdinalIgnoreCase);
 
-            // 1. Active profile while playing: live PresentMon FPS + real live Watts & Clock
-            if (hasLiveGameFps && isThisActive)
+            if (isThisActive && t.PowerDrawW > 0)
             {
-                string sub = measured != null
-                    ? $"Avg {measured.AvgFps:F0} • {t.PowerDrawW:F0}W • {t.CoreClockMhz} MHz"
-                    : $"{t.PowerDrawW:F0}W • {t.CoreClockMhz} MHz";
+                string primary = t.VoltageMv > 0
+                    ? $"{t.PowerDrawW:F0}W · {t.VoltageMv:F0} mV"
+                    : $"{t.PowerDrawW:F0}W · {t.CoreClockMhz} MHz";
+                string sub = t.VoltageMv > 0
+                    ? $"{t.CoreClockMhz} MHz • {SubSpecFor(id, cp)}"
+                    : SubSpecFor(id, cp);
+
                 result.Add(new ProfileFpsForecast
                 {
                     ProfileId = id,
                     Label = label,
-                    PrimaryFpsText = $"{t.FpsCurrent:F0} FPS",
+                    PrimaryFpsText = primary,
                     SubText = sub,
-                    DeltaText = "LIVE",
+                    DeltaText = "ACTIVE",
                     IsMeasured = true,
                     IsLiveEstimate = false,
                 });
                 continue;
             }
 
-            // 2. Real measured FPS recorded in this game (never guessed!)
-            if (measured != null)
-            {
-                string delta = "Measured";
-                if (id != "stock" && stockBench != null && stockBench.AvgFps > 0)
-                {
-                    double d = measured.AvgFps - stockBench.AvgFps;
-                    delta = $"{d:+0.0;-0.0;0.0} vs Stock";
-                }
-                else if (id == "stock")
-                {
-                    delta = "Baseline";
-                }
-
-                result.Add(new ProfileFpsForecast
-                {
-                    ProfileId = id,
-                    Label = label,
-                    PrimaryFpsText = $"{measured.AvgFps:F0} FPS",
-                    SubText = $"Avg • {measured.AvgPowerW:F0}W • {measured.AvgTempC}°C",
-                    DeltaText = delta,
-                    IsMeasured = true,
-                    IsLiveEstimate = false,
-                });
-                continue;
-            }
-
-            // 3. Unmeasured profile: honest hardware spec only (zero guessed FPS!)
             result.Add(new ProfileFpsForecast
             {
                 ProfileId = id,
@@ -476,7 +445,7 @@ public sealed class GameOptimizerService
                 PrimaryFpsText = PrimarySpecFor(id, cp),
                 SubText = SubSpecFor(id, cp),
                 DeltaText = isThisActive ? "ACTIVE" : (cp != null ? "Custom" : ""),
-                IsMeasured = false,
+                IsMeasured = isThisActive,
                 IsLiveEstimate = false,
             });
         }

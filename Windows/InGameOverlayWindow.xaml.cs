@@ -150,19 +150,10 @@ public partial class InGameOverlayWindow : Window
         BtnOvBalanced.BorderBrush = new SolidColorBrush(g == "balanced-uv" ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
         BtnOvMax.BorderBrush = new SolidColorBrush(g == "max-power" ? Color.FromRgb(167, 139, 250) : Color.FromRgb(35, 48, 71));
 
-        var forecasts = _app.GameOptimizer.EstimateAllProfiles(
-            _app.LatestTelemetry, _app.Nvml, _app.ProfileBenchmark, _app.ActiveGame?.Name, _app.OptimizationGoal, _app.Store.Settings.CustomProfiles);
-        string LabelWithFps(string id, string baseName)
-        {
-            var f = forecasts.FirstOrDefault(x => x.ProfileId == id);
-            if (f == null || !f.IsMeasured) return baseName;
-            string compact = f.PrimaryFpsText.Replace(" FPS", "");
-            return $"{baseName} ({compact})";
-        }
-        BtnOvStock.Content = LabelWithFps("stock", "Stock");
-        BtnOvQuiet.Content = LabelWithFps("quiet-uv", "Quiet");
-        BtnOvBalanced.Content = LabelWithFps("balanced-uv", "Balanced");
-        BtnOvMax.Content = LabelWithFps("max-power", "Max Power");
+        BtnOvStock.Content = "Stock";
+        BtnOvQuiet.Content = "Quiet";
+        BtnOvBalanced.Content = "Balanced";
+        BtnOvMax.Content = "Max Power";
 
         var bench = _app.ProfileBenchmark;
         if (bench.IsRunning)

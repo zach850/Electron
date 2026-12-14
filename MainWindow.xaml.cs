@@ -819,14 +819,13 @@ public partial class MainWindow : Window
 
         if (game != null)
         {
-            string fps = _app.LatestTelemetry.FpsCurrent > 0 ? $" · {_app.LatestTelemetry.FpsCurrent:F0} FPS" : "";
-            TxtNowPlayingTitle.Text = $"Undervolting · {game.Name}{fps}";
+            TxtNowPlayingTitle.Text = $"GPU Tuning · {game.Name}";
             DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
             NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
         }
         else
         {
-            TxtNowPlayingTitle.Text = "Undervolting";
+            TxtNowPlayingTitle.Text = "GPU Tuning";
             DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(71, 85, 105));
             NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57));
         }

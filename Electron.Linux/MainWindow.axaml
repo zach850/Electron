@@ -146,7 +146,7 @@
               <StackPanel Spacing="10">
                 <DockPanel>
                   <TextBlock x:Name="TxtActiveProfileSummary" DockPanel.Dock="Right" Text="Stock" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center"/>
-                  <TextBlock Text="Undervolting &amp; Power Profiles" FontSize="14.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <TextBlock Text="GPU Tuning" FontSize="14.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                 </DockPanel>
                 <WrapPanel x:Name="ProfilesGrid"/>
               </StackPanel>
