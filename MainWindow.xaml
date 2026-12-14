@@ -229,9 +229,6 @@
                             <Border x:Name="NowPlayingCard" Style="{StaticResource CardBorder}" Margin="0,0,0,18">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,10">
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                                            <Button x:Name="BtnWriteActiveIni" Visibility="Collapsed" Content="Write .ini" Style="{StaticResource PrimaryButton}" Padding="11,5" FontSize="11.5" Click="BtnWriteActiveIni_Click" ToolTip="Write this mode directly to the running UE4/UE5 game's GameUserSettings.ini"/>
-                                        </StackPanel>
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                             <Ellipse x:Name="DotNowPlaying" Width="8" Height="8" Fill="#475569" Margin="0,0,9,0" VerticalAlignment="Center"/>
                                             <TextBlock x:Name="TxtNowPlayingTitle" Text="Undervolting" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>

@@ -245,21 +245,6 @@ public partial class MainWindow : Window
         RefreshNvidiaDrsUi();
     }
 
-    private void BtnWriteActiveIni_Click(object sender, RoutedEventArgs e)
-    {
-        var cfg = _app.UeConfigOptimizer.FindConfigForGame(_app.ActiveGame?.Name, _app.ActiveGame?.ExeName, _app.UeConfigs);
-        if (cfg == null)
-        {
-            ShowToast("No Unreal Engine GameUserSettings.ini found for the active game.", isError: true);
-            return;
-        }
-        var res = _app.UeConfigOptimizer.ApplyGoalToIni(cfg, _app.OptimizationGoal, _app.LatestTelemetry.VramTotalMb);
-        ShowToast(res.Message, !res.Ok);
-        _app.UeConfigs.Clear();
-        _app.UeConfigs.AddRange(_app.UeConfigOptimizer.ScanUeConfigs());
-        RenderUeConfigsList();
-    }
-
     private void RefreshPawnIoUi()
     {
         _app.Nvml.CpuSensors.RefreshPawnIoStatus();
@@ -855,11 +840,6 @@ public partial class MainWindow : Window
         TxtBottleneckBadge.Text = plan.BottleneckBadge;
         TxtBottleneckBadge.Foreground = new SolidColorBrush(badgeColor);
         BadgeBottleneck.BorderBrush = new SolidColorBrush(Color.FromArgb(100, badgeColor.R, badgeColor.G, badgeColor.B));
-
-        var activeUe = _app.UeConfigOptimizer.FindConfigForGame(game?.Name, game?.ExeName, _app.UeConfigs);
-        BtnWriteActiveIni.Visibility = activeUe != null ? Visibility.Visible : Visibility.Collapsed;
-        if (activeUe != null)
-            BtnWriteActiveIni.Content = $"Write .ini";
 
         var t = _app.LatestTelemetry;
         string vfStr = t.CoreVfOffsetMhz != 0 ? $"Core {t.CoreVfOffsetMhz:+#;-#;0}" : "Stock";
