@@ -131,7 +131,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 - **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by official MIT **Intel PresentMon 2.6.1** (read-only ETW — zero DLL hooks, safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat), live `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
 - **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope (1-line subtle bar or expanded card, corner & opacity controls, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`).
 
-### 4. Built-In Hardware & Sensors Inspector (GPU-Z + CPU-Z Style)
+### 4. Built-In Hardware & Sensors Inspector
 - **Live GPU Deep Telemetry (polled only while the tab is open):** Real-time **PerfCap Reason** (`Power Limit`, `Thermal`, `Clock Cap`, `Voltage/Optimal`), Core & Memory clocks, GPU & Memory Controller load, **NVENC / NVDEC** video engine utilization, Core & Hotspot temps, Board Power (`% TDP`), Voltage (`mV`), VRAM, PCIe `TX/RX MB/s`, VBIOS, CUDA version, and Thermal thresholds.
 - **Native SMBIOS System Specs (`<1 ms`, zero external apps):** Processor socket, cores/threads, live & base GHz, L2/L3 cache, motherboard model & BIOS version/date, detected Super I/O & AIO controllers, and physical RAM DIMM details (`GB`, `DDR4/DDR5`, `MT/s`, manufacturer & part numbers) with 1-click **Copy Specs**.
 
