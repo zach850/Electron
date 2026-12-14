@@ -96,14 +96,21 @@ Re-running the 1-line installer automatically updates Electron to the latest Git
 
 ## Why Electron?
 
-Measured real-world resource usage on Windows 11 (RTX 3070):
+Simultaneous 10-second live head-to-head benchmark measured on **Windows 11 (i9-10900K · RTX 3070)** using exact `TotalProcessorTime` deltas & Windows GPU performance counters:
 
-| Application | Idle CPU | Memory | GPU / VRAM | Game DLL Injection |
-|---|---:|---:|---:|---|
-| **Electron** | **0.00%** | **~25 MB tray / ~89 MB open** | **0% / 0 MB** | **None (100% Anti-Cheat Safe)** |
-| MSI Afterburner + RTSS | ~0.1–0.3% | ~35–45 MB | Low | Yes (RTSS hooks DX/Vulkan) |
-| NVIDIA App / GeForce Exp. | ~0.5–2.0% | ~350–650 MB | Yes (CEF) | Yes (Overlay hook) |
-| iCUE / Synapse / Armoury | ~1.0–4.0% | ~400–1,200 MB | Yes | Background services |
+| Metric | **Electron + PresentMon** | **MSI Afterburner + RTSS** |
+|---|---:|---:|
+| **CPU Usage (Window Open)** | **`0.062%`** (`125 ms / 10s`) | `0.218%` (`438 ms / 10s`) |
+| **CPU Usage (Minimized / Tray)** | **`0.031%`** (`62.5 ms / 10s`) | `0.140%` (`281 ms / 10s`) |
+| **GPU Usage / Dedicated VRAM** | **`0%` / `0.0 MB`** | `0%` / `0.0 MB` *(desktop)* |
+| **Working Set RAM (Minimized)** | **`198.8 MB`** *(~25 MB in tray via `✕`)* | `235.0 MB` |
+| **Private RAM (Minimized)** | `97.3 MB` | **`39.3 MB`** |
+| **Background Processes / OS Handles** | **`2`** / **`810`** | `4` / `1,190` |
+| **Install Footprint on Disk** | **`5.57 MB`** *(2.36 MB ZIP)* | `204.72 MB` |
+| **Game DLL Injection** | **None (ETW + Hardware MPO)** | Yes (`RTSSHooksLoader64`) |
+| **Kernel Drivers** | **0 by default** *(opt-in WHQL PawnIO)* | `RTCore64.sys` |
+
+*(For comparison, heavyweight vendor suites like NVIDIA App / GeForce Experience or iCUE / Armoury Crate typically consume `0.5–4.0%` idle CPU and `350–1,200 MB` RAM.)*
 
 ---
 
