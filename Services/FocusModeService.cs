@@ -184,7 +184,7 @@ public sealed class FocusModeService : IDisposable
             _lastActions.Add("Corner HUD → Shown");
         }
 
-        string profLabel = string.IsNullOrEmpty(profileId) ? "Stock" : profileId;
+        string profLabel = string.IsNullOrEmpty(profileId) ? "Stock" : NvmlService.GetProfileDisplayName(profileId);
         _sessionLogger.StartSession(_activeGameName ?? "Game", profLabel);
 
         StateChanged?.Invoke();

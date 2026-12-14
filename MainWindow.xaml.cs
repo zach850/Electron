@@ -265,26 +265,6 @@ public partial class MainWindow : Window
         ShowToast(res.Message, !res.Ok);
     }
 
-    private void BtnRecordSession_Click(object sender, RoutedEventArgs e)
-    {
-        if (_app.SessionLogger.IsRecording)
-        {
-            var rec = _app.SessionLogger.StopSession();
-            ShowToast(rec != null
-                ? $"Saved session ({rec.DurationSeconds}s • Avg {rec.AvgPowerW:F0}W • Max {rec.MaxGpuTempC}°C)."
-                : "Session recording stopped (too short to log).");
-        }
-        else
-        {
-            string prof = _app.LatestTelemetry.CoreVfOffsetMhz != 0
-                ? $"UV +{_app.LatestTelemetry.CoreVfOffsetMhz} MHz"
-                : "Stock";
-            _app.SessionLogger.StartSession("Manual Benchmark", prof);
-            ShowToast("Session benchmark recording started...");
-        }
-        RenderSessionHistory();
-    }
-
     private void BtnExportSessions_Click(object sender, RoutedEventArgs e)
     {
         if (_app.SessionLogger.History.Count == 0)
@@ -305,11 +285,47 @@ public partial class MainWindow : Window
         }
     }
 
+    private string FormatSessionGameName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Game";
+        string trimmed = raw.Trim();
+        // Match against discovered Steam/Epic games by executable name first
+        var match = _app.DiscoveredGames.FirstOrDefault(g =>
+            !string.IsNullOrWhiteSpace(g.ExeName) &&
+            (g.ExeName.Equals(trimmed, StringComparison.OrdinalIgnoreCase) ||
+             g.ExeName.Equals(trimmed + ".exe", StringComparison.OrdinalIgnoreCase)));
+        if (match != null) return match.Name;
+
+        string clean = trimmed
+            .Replace("-Win64-Shipping", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("-WinGDK-Shipping", "", StringComparison.OrdinalIgnoreCase)
+            .Replace(".exe", "", StringComparison.OrdinalIgnoreCase);
+
+        return clean.ToLowerInvariant() switch
+        {
+            "bf6" or "bf2042" => "Battlefield 6",
+            "discovery-d" or "discovery" => "THE FINALS",
+            "ride" => "RV There Yet?",
+            _ => clean,
+        };
+    }
+
+    private string FormatSessionProfileName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Stock";
+        var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c =>
+            c.Id.Equals(raw, StringComparison.OrdinalIgnoreCase) || c.Name.Equals(raw, StringComparison.OrdinalIgnoreCase));
+        if (custom != null) return custom.Name;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "stock" or "quiet-uv" or "uv-cool" or "silent-cool" or "balanced-uv" or "uv-sweet" or "balanced"
+                or "max-power" or "uv-perf" or "max-perf" or "max-fps" or "best-graphics" => NvmlService.GetProfileDisplayName(raw),
+            _ => raw,
+        };
+    }
+
     private void RenderSessionHistory()
     {
-        BtnRecordSession.Content = _app.SessionLogger.IsRecording
-            ? $"Stop ({_app.SessionLogger.ActiveGameName})"
-            : "Start Recording";
         if (BtnExportSessions != null)
             BtnExportSessions.Visibility = _app.SessionLogger.History.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -318,7 +334,7 @@ public partial class MainWindow : Window
         {
             SessionsHistoryPanel.Children.Add(new TextBlock
             {
-                Text = "No sessions logged yet. Launch a game with Game Profiles active, or click Start Recording.",
+                Text = "No sessions logged yet — launch any game with Auto-Switch active to record match stats automatically.",
                 FontSize = 12,
                 Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
             });
@@ -340,7 +356,7 @@ public partial class MainWindow : Window
             var left = new StackPanel();
             left.Children.Add(new TextBlock
             {
-                Text = $"{s.GameName}  •  {s.GpuProfile}",
+                Text = $"{FormatSessionGameName(s.GameName)}  •  {FormatSessionProfileName(s.GpuProfile)}",
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
             });
@@ -2171,6 +2187,7 @@ public partial class MainWindow : Window
     {
         RenderUeConfigsList();
         RenderGamesList();
+        RenderSessionHistory();
         RefreshFocusLiveStatus();
     }
 
@@ -2731,7 +2748,9 @@ public partial class MainWindow : Window
             TxtFocusLiveTitle.Foreground = new SolidColorBrush(Color.FromRgb(248, 250, 252));
             TxtFocusLiveSub.Text = _app.FocusMode.LastActions.Count > 0
                 ? $"Last revert: {string.Join(" • ", _app.FocusMode.LastActions)}"
-                : "Turn on Auto-Switch to apply per-game GPU tuning & log benchmarks automatically.";
+                : (_app.Store.Settings.Focus.Enabled
+                    ? "Auto-switches GPU profile & logs match stats when you launch a game."
+                    : "Turn on Auto-Switch to apply per-game GPU tuning & log match stats automatically.");
             FocusStatusCard.BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57));
         }
     }

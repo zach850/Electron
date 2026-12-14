@@ -881,7 +881,6 @@
                                             <TextBlock Text="Auto-records FPS, 1% Low, Temp, Hotspot, Watts &amp; Voltage per session." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
                                         </StackPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                            <Button x:Name="BtnRecordSession" Content="Start Recording" Style="{StaticResource PrimaryButton}" Padding="12,6" FontSize="12" Margin="0,0,8,0" Click="BtnRecordSession_Click"/>
                                             <Button x:Name="BtnExportSessions" Content="Export CSV" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="12" Click="BtnExportSessions_Click"/>
                                         </StackPanel>
                                     </DockPanel>
