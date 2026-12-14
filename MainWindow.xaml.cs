@@ -21,13 +21,57 @@ public partial class MainWindow : Window
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    private static SolidColorBrush FreezeBrush(byte r, byte g, byte b, byte a = 255)
+    {
+        var br = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    // Frozen zero-allocation brushes for hot 1-second telemetry ticks
+    private static readonly SolidColorBrush BrCyan = FreezeBrush(34, 211, 238);
+    private static readonly SolidColorBrush BrGreen = FreezeBrush(52, 211, 153);
+    private static readonly SolidColorBrush BrAmber = FreezeBrush(245, 158, 11);
+    private static readonly SolidColorBrush BrRose = FreezeBrush(251, 113, 133);
+    private static readonly SolidColorBrush BrPurple = FreezeBrush(167, 139, 250);
+    private static readonly SolidColorBrush BrSky = FreezeBrush(56, 189, 248);
+    private static readonly SolidColorBrush BrWhite = FreezeBrush(248, 250, 252);
+    private static readonly SolidColorBrush BrLight = FreezeBrush(226, 232, 240);
+    private static readonly SolidColorBrush BrSlate = FreezeBrush(148, 163, 184);
+    private static readonly SolidColorBrush BrMuted = FreezeBrush(100, 116, 139);
+    private static readonly SolidColorBrush BrDotIdle = FreezeBrush(71, 85, 105);
+    private static readonly SolidColorBrush BrCardBg = FreezeBrush(10, 15, 26);
+    private static readonly SolidColorBrush BrCardActiveBg = FreezeBrush(15, 31, 49);
+    private static readonly SolidColorBrush BrCardBorder = FreezeBrush(28, 38, 57);
+    private static readonly SolidColorBrush BrFanActiveBg = FreezeBrush(12, 33, 44);
+    private static readonly SolidColorBrush BrOkPillBg = FreezeBrush(11, 34, 29);
+    private static readonly SolidColorBrush BrOkPillBorder = FreezeBrush(21, 94, 75);
+    private static readonly SolidColorBrush BrWarnPillBg = FreezeBrush(42, 28, 10);
+    private static readonly SolidColorBrush BrWarnPillBorder = FreezeBrush(120, 68, 15);
+    private static readonly SolidColorBrush BrCritPillBg = FreezeBrush(46, 13, 22);
+    private static readonly SolidColorBrush BrCritPillBorder = FreezeBrush(136, 19, 55);
+    private static readonly SolidColorBrush BrBadgeOkBorder = FreezeBrush(52, 211, 153, 100);
+    private static readonly SolidColorBrush BrBadgeWarnBorder = FreezeBrush(245, 158, 11, 100);
+    private static readonly SolidColorBrush BrBadgeCritBorder = FreezeBrush(251, 113, 133, 100);
+    private static readonly SolidColorBrush BrBadgeIdleBorder = FreezeBrush(148, 163, 184, 100);
+
+    private static void SetText(TextBlock tb, string text)
+    {
+        if (!string.Equals(tb.Text, text, StringComparison.Ordinal))
+            tb.Text = text;
+    }
+
     private readonly App _app;
     private readonly DispatcherTimer _toastTimer;
     private bool _initializing = true;
     private bool _slidersInitialized;
     private string? _recordingHotkeyTarget;
-    private string _chartMode = "gpu"; // "gpu" | "temp"
+    private string _chartMode = "gpu"; // "gpu" | "temp" | "cpu-temp"
     private string _lastOptimizerSig = "";
+    private string _lastDiagSeverity = "";
+    private int _chartTickCounter;
+    private readonly List<TextBlock> _overviewFanValueBoxes = new();
+    private readonly Dictionary<string, (TextBlock Primary, TextBlock Sub)> _optimizerTileRefs = new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindow(App app)
     {
@@ -426,10 +470,10 @@ public partial class MainWindow : Window
     private void OnTelemetryUpdated(TelemetrySnapshot t)
     {
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
-        TopGpuPill.Text = t.FpsCurrent > 0
+        SetText(TopGpuPill, t.FpsCurrent > 0
             ? $"{t.FpsCurrent:F0} FPS • {shortGpu} • {t.TempC}°C"
-            : $"{shortGpu} • {t.TempC}°C";
-        SideFooterMeta.Text = $"Driver {t.DriverVersion} • {t.SelfRamMb:F0} MB RAM";
+            : $"{shortGpu} • {t.TempC}°C");
+        SetText(SideFooterMeta, $"Driver {t.DriverVersion} • {t.SelfRamMb:F0} MB RAM");
 
         if (!_slidersInitialized && t.PowerMaxW > 0)
         {
@@ -446,17 +490,16 @@ public partial class MainWindow : Window
         {
             string voltStr = t.VoltageMv > 0 ? $" • {t.VoltageMv:F0} mV" : "";
             string hotStr = t.HotspotTempC > 0 ? $" • Hotspot {t.HotspotTempC:F0}°C" : "";
-            TxtLiveVfReadout.Text = t.SupportsVfOffset
+            SetText(TxtLiveVfReadout, t.SupportsVfOffset
                 ? $"V/F {(t.CoreVfOffsetMhz >= 0 ? "+" : "")}{t.CoreVfOffsetMhz} MHz{voltStr}{hotStr}"
-                : $"{t.CoreClockMhz} MHz{voltStr}{hotStr}";
-            TxtVfCurvePoint.Text = t.VoltageMv > 0
+                : $"{t.CoreClockMhz} MHz{voltStr}{hotStr}");
+            SetText(TxtVfCurvePoint, t.VoltageMv > 0
                 ? $"  •  Live: {t.VoltageMv:F0} mV @ {t.CoreClockMhz} MHz"
-                : $"  •  Live: {t.CoreClockMhz} MHz";
+                : $"  •  Live: {t.CoreClockMhz} MHz");
             RenderVfCurveGraph(t);
 
-            string gpuShort = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
             string gpuMode = _app.Nvml.FanCurve.Enabled ? "Custom Curve" : "Auto BIOS";
-            TxtGpuFanLive.Text = $"{gpuShort} • {gpuMode} • {t.FanPercent}% • {t.TempC}°C";
+            SetText(TxtGpuFanLive, $"{shortGpu} • {gpuMode} • {t.FanPercent}% • {t.TempC}°C");
             RenderGpuFanCurveGraph(t);
             RenderPcFanCurveGraph(t);
             RefreshPcFansUi();
@@ -469,54 +512,56 @@ public partial class MainWindow : Window
 
         if (TabOverview.Visibility != Visibility.Visible) return;
 
-        GpuHeaderName.Text = t.GpuName;
-        GpuHeaderSub.Text = $"{t.CpuName}  •  Driver {t.DriverVersion}" + (string.IsNullOrEmpty(t.PcieLink) ? "" : $"  •  {t.PcieLink}");
+        SetText(GpuHeaderName, t.GpuName);
+        SetText(GpuHeaderSub, $"{t.CpuName}  •  Driver {t.DriverVersion}" + (string.IsNullOrEmpty(t.PcieLink) ? "" : $"  •  {t.PcieLink}"));
 
-        KpiGpuLoad.Text = $"{t.GpuLoadPercent}%";
-        KpiGpuClock.Text = $"{t.CoreClockMhz} MHz • {t.PState}" + (t.CoreVfOffsetMhz != 0 ? $" ({t.CoreVfOffsetMhz:+#;-#;0})" : "");
-        KpiTemp.Text = $"{t.TempC}°C";
-        KpiTemp.Foreground = t.TempC >= 82
-            ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
-            : t.TempC >= 74
-                ? new SolidColorBrush(Color.FromRgb(245, 158, 11))
-                : new SolidColorBrush(Color.FromRgb(52, 211, 153));
-        KpiFan.Text = t.HotspotTempC > 0
+        SetText(KpiGpuLoad, $"{t.GpuLoadPercent}%");
+        SetText(KpiGpuClock, $"{t.CoreClockMhz} MHz • {t.PState}" + (t.CoreVfOffsetMhz != 0 ? $" ({t.CoreVfOffsetMhz:+#;-#;0})" : ""));
+        SetText(KpiTemp, $"{t.TempC}°C");
+        var tempBrush = t.TempC >= 82 ? BrRose : (t.TempC >= 74 ? BrAmber : BrGreen);
+        if (!ReferenceEquals(KpiTemp.Foreground, tempBrush)) KpiTemp.Foreground = tempBrush;
+
+        SetText(KpiFan, t.HotspotTempC > 0
             ? $"Hotspot {t.HotspotTempC:F0}°C • Fan {t.FanPercent}%"
-            : $"Fan {t.FanPercent}% • {(_app.Nvml.FanCurve.Enabled ? "Custom" : "Auto")}";
-        KpiPower.Text = $"{t.PowerDrawW:F0} W";
-        KpiPowerLim.Text = t.VoltageMv > 0
+            : $"Fan {t.FanPercent}% • {(_app.Nvml.FanCurve.Enabled ? "Custom" : "Auto")}");
+        SetText(KpiPower, $"{t.PowerDrawW:F0} W");
+        SetText(KpiPowerLim, t.VoltageMv > 0
             ? $"{t.VoltageMv:F0} mV • Limit {t.PowerLimitW} W"
-            : $"Limit {t.PowerLimitW} W";
-        KpiVram.Text = $"{t.VramUsedMb / 1024.0:F1} GB";
+            : $"Limit {t.PowerLimitW} W");
+        SetText(KpiVram, $"{t.VramUsedMb / 1024.0:F1} GB");
         string cpuTempStr = t.CpuTempAvailable ? $" • {t.CpuTempC:F0}°C" : (t.CpuClockMhz > 0 ? $" @ {t.CpuClockMhz / 1000.0:F2} GHz" : "");
-        KpiCpuRam.Text = $"of {t.VramTotalMb / 1024.0:F0} GB • CPU {t.CpuLoadPercent}%{cpuTempStr}";
+        SetText(KpiCpuRam, $"of {t.VramTotalMb / 1024.0:F0} GB • CPU {t.CpuLoadPercent}%{cpuTempStr}");
 
-        // Calm top status pill from Bottleneck Doctor
-        var topDiag = NvmlService.Diagnose(t).First();
+        // Calm top status pill — only mutate brushes when severity changes!
+        string sev = t.TempC >= 88 ? "critical" : (t.TempC >= 80 || (t.VramTotalMb > 0 && t.VramUsedMb * 100.0 / t.VramTotalMb >= 92) ? "warn" : "ok");
+        if (sev != _lastDiagSeverity)
+        {
+            _lastDiagSeverity = sev;
+            if (sev == "critical")
+            {
+                TxtOverviewStatus.Text = "● Attention Needed";
+                TxtOverviewStatus.Foreground = BrRose;
+                OverviewStatusPill.Background = BrCritPillBg;
+                OverviewStatusPill.BorderBrush = BrCritPillBorder;
+            }
+            else if (sev == "warn")
+            {
+                TxtOverviewStatus.Text = "● Advisory";
+                TxtOverviewStatus.Foreground = BrAmber;
+                OverviewStatusPill.Background = BrWarnPillBg;
+                OverviewStatusPill.BorderBrush = BrWarnPillBorder;
+            }
+            else
+            {
+                TxtOverviewStatus.Text = "● All Systems Optimal";
+                TxtOverviewStatus.Foreground = BrGreen;
+                OverviewStatusPill.Background = BrOkPillBg;
+                OverviewStatusPill.BorderBrush = BrOkPillBorder;
+            }
+        }
 
-        if (topDiag.Severity == "critical")
-        {
-            TxtOverviewStatus.Text = "● Attention Needed";
-            TxtOverviewStatus.Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133));
-            OverviewStatusPill.Background = new SolidColorBrush(Color.FromRgb(46, 13, 22));
-            OverviewStatusPill.BorderBrush = new SolidColorBrush(Color.FromRgb(136, 19, 55));
-        }
-        else if (topDiag.Severity == "warn")
-        {
-            TxtOverviewStatus.Text = "● Advisory";
-            TxtOverviewStatus.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
-            OverviewStatusPill.Background = new SolidColorBrush(Color.FromRgb(42, 28, 10));
-            OverviewStatusPill.BorderBrush = new SolidColorBrush(Color.FromRgb(120, 68, 15));
-        }
-        else
-        {
-            TxtOverviewStatus.Text = "● All Systems Optimal";
-            TxtOverviewStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-            OverviewStatusPill.Background = new SolidColorBrush(Color.FromRgb(11, 34, 29));
-            OverviewStatusPill.BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75));
-        }
-
-        UpdateUnifiedChart(t);
+        _chartTickCounter++;
+        UpdateUnifiedChart(t, redrawLine: _chartTickCounter % 2 == 1);
         UpdateOverviewFansStrip(t);
         UpdateNowPlayingOptimizerUi();
     }
@@ -562,56 +607,64 @@ public partial class MainWindow : Window
     {
         if (OverviewFansPanel == null) return;
         var pcChannels = _app.PcFans.GetChannelsSnapshot();
-        string sig = $"{t.FanPercent}|{_app.Nvml.FanCurve.Enabled}|{string.Join(";", pcChannels.Select(c => $"{c.Name}:{c.Rpm}:{c.ControlPercent}:{c.IsControlled}"))}";
-        if (sig == _lastOverviewFansSig) return;
-        _lastOverviewFansSig = sig;
-
-        OverviewFansPanel.Children.Clear();
-
-        void AddFanChip(string name, string valueText, Color accent, bool activeCustom)
+        // Structural signature only (never includes live RPM!) — prevents tearing down WPF elements every second!
+        string structSig = $"{_app.Nvml.FanCurve.Enabled}|{string.Join(";", pcChannels.Select(c => $"{c.Name}:{c.IsControlled}:{c.PossiblePump}"))}";
+        if (structSig != _lastOverviewFansSig || _overviewFanValueBoxes.Count != pcChannels.Count + 1)
         {
-            var chip = new Border
+            _lastOverviewFansSig = structSig;
+            OverviewFansPanel.Children.Clear();
+            _overviewFanValueBoxes.Clear();
+
+            void AddFanChip(string name, string valueText, SolidColorBrush accentBrush, bool activeCustom)
             {
-                Background = new SolidColorBrush(activeCustom ? Color.FromRgb(12, 33, 44) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(activeCustom ? Color.FromArgb(140, accent.R, accent.G, accent.B) : Color.FromRgb(28, 38, 57)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 2, 6, 2),
-            };
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock
+                var chip = new Border
+                {
+                    Background = activeCustom ? BrFanActiveBg : BrCardBg,
+                    BorderBrush = activeCustom ? accentBrush : BrCardBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(9, 4, 9, 4),
+                    Margin = new Thickness(0, 2, 6, 2),
+                };
+                var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                sp.Children.Add(new TextBlock
+                {
+                    Text = name,
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = accentBrush,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                var valTb = new TextBlock
+                {
+                    Text = valueText,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrLight,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                sp.Children.Add(valTb);
+                chip.Child = sp;
+                OverviewFansPanel.Children.Add(chip);
+                _overviewFanValueBoxes.Add(valTb);
+            }
+
+            AddFanChip("GPU", $"{t.FanPercent}%", BrCyan, _app.Nvml.FanCurve.Enabled);
+            foreach (var ch in pcChannels)
             {
-                Text = name,
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(accent),
-                Margin = new Thickness(0, 0, 6, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            sp.Children.Add(new TextBlock
-            {
-                Text = valueText,
-                FontSize = 11,
-                FontWeight = FontWeights.Medium,
-                Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            chip.Child = sp;
-            OverviewFansPanel.Children.Add(chip);
+                string val = ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM" : $"{ch.ControlPercent}%";
+                AddFanChip(ch.Name, val, ch.PossiblePump ? BrAmber : BrGreen, ch.IsControlled);
+            }
+            return;
         }
 
-        // 1. GPU Fan chip (Cyan)
-        AddFanChip("GPU", $"{t.FanPercent}%", Color.FromRgb(34, 211, 238), _app.Nvml.FanCurve.Enabled);
-
-        // 2. Motherboard / AIO PC Fan chips (Emerald for fans, Amber for Pump)
-        foreach (var ch in pcChannels)
+        // Fast zero-allocation in-place text update!
+        SetText(_overviewFanValueBoxes[0], $"{t.FanPercent}%");
+        for (int i = 0; i < pcChannels.Count; i++)
         {
-            string val = ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM" : $"{ch.ControlPercent}%";
-            Color accent = ch.PossiblePump
-                ? Color.FromRgb(245, 158, 11)
-                : Color.FromRgb(52, 211, 153);
-            AddFanChip(ch.Name, val, accent, ch.IsControlled);
+            var ch = pcChannels[i];
+            SetText(_overviewFanValueBoxes[i + 1], ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM" : $"{ch.ControlPercent}%");
         }
     }
 
@@ -673,185 +726,207 @@ public partial class MainWindow : Window
 
         if (game != null)
         {
-            TxtNowPlayingTitle.Text = $"Undervolting · {game.Name}";
-            DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-            NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            SetText(TxtNowPlayingTitle, $"Undervolting · {game.Name}");
+            if (!ReferenceEquals(DotNowPlaying.Fill, BrGreen)) DotNowPlaying.Fill = BrGreen;
+            if (!ReferenceEquals(NowPlayingCard.BorderBrush, BrCyan)) NowPlayingCard.BorderBrush = BrCyan;
         }
         else
         {
-            TxtNowPlayingTitle.Text = "Undervolting";
-            DotNowPlaying.Fill = new SolidColorBrush(Color.FromRgb(71, 85, 105));
-            NowPlayingCard.BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57));
+            SetText(TxtNowPlayingTitle, "Undervolting");
+            if (!ReferenceEquals(DotNowPlaying.Fill, BrDotIdle)) DotNowPlaying.Fill = BrDotIdle;
+            if (!ReferenceEquals(NowPlayingCard.BorderBrush, BrCardBorder)) NowPlayingCard.BorderBrush = BrCardBorder;
         }
 
-        Color badgeColor = plan.BottleneckSeverity switch
+        var (badgeBrush, badgeBorder) = plan.BottleneckSeverity switch
         {
-            "critical" => Color.FromRgb(251, 113, 133),
-            "warn" => Color.FromRgb(245, 158, 11),
-            _ => game != null ? Color.FromRgb(52, 211, 153) : Color.FromRgb(148, 163, 184),
+            "critical" => (BrRose, BrBadgeCritBorder),
+            "warn" => (BrAmber, BrBadgeWarnBorder),
+            _ => game != null ? (BrGreen, BrBadgeOkBorder) : (BrSlate, BrBadgeIdleBorder),
         };
-        TxtBottleneckBadge.Text = plan.BottleneckBadge;
-        TxtBottleneckBadge.Foreground = new SolidColorBrush(badgeColor);
-        BadgeBottleneck.BorderBrush = new SolidColorBrush(Color.FromArgb(100, badgeColor.R, badgeColor.G, badgeColor.B));
+        SetText(TxtBottleneckBadge, plan.BottleneckBadge);
+        if (!ReferenceEquals(TxtBottleneckBadge.Foreground, badgeBrush)) TxtBottleneckBadge.Foreground = badgeBrush;
+        if (!ReferenceEquals(BadgeBottleneck.BorderBrush, badgeBorder)) BadgeBottleneck.BorderBrush = badgeBorder;
 
         var t = _app.LatestTelemetry;
         string vfStr = t.CoreVfOffsetMhz != 0 ? $"Core {t.CoreVfOffsetMhz:+#;-#;0}" : "Stock";
         string memStr = t.MemVfOffsetMhz != 0 ? $" · VRAM {t.MemVfOffsetMhz:+#;-#;0}" : "";
         string voltStr = t.VoltageMv > 0 ? $" · {t.VoltageMv:F0} mV" : "";
-        TxtOptimizerDiagnosis.Text = $"{plan.LiveDiagnosis}   ({vfStr}{memStr}{voltStr})";
+        SetText(TxtOptimizerDiagnosis, $"{plan.LiveDiagnosis}   ({vfStr}{memStr}{voltStr})");
 
         var customProfiles = _app.Store.Settings.CustomProfiles;
         var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.OptimizationGoal, customProfiles);
         bool isCustomActive = customProfiles.Any(c => c.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase));
         string activeProf = isCustomActive ? _app.OptimizationGoal : NvmlService.NormalizeProfileId(_app.OptimizationGoal);
-        string sig = $"{game?.Name}|{activeProf}|{string.Join(";", forecasts.Select(f => f.ProfileId + f.Label + f.PrimaryFpsText + f.SubText))}";
-        if (sig == _lastOptimizerSig) return;
-        _lastOptimizerSig = sig;
 
-        OptimizerTipsGrid.Children.Clear();
-        for (int i = 0; i < forecasts.Count; i++)
+        // Structural signature only — live Watts/mV update in-place without rebuilding WPF cards!
+        string structSig = $"{activeProf}|{string.Join(";", forecasts.Select(f => f.ProfileId + ":" + f.Label + ":" + f.DeltaText))}";
+        if (structSig != _lastOptimizerSig || _optimizerTileRefs.Count != forecasts.Count)
         {
-            var f = forecasts[i];
-            bool isActive = f.ProfileId.Equals(activeProf, StringComparison.OrdinalIgnoreCase);
-            bool isCustom = f.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase);
-            Color accent = isCustom
-                ? Color.FromRgb(245, 158, 11)
-                : f.ProfileId switch
-                {
-                    "quiet-uv" => Color.FromRgb(56, 189, 248),
-                    "balanced-uv" => Color.FromRgb(52, 211, 153),
-                    "max-power" => Color.FromRgb(167, 139, 250),
-                    _ => Color.FromRgb(226, 232, 240),
-                };
+            _lastOptimizerSig = structSig;
+            OptimizerTipsGrid.Children.Clear();
+            _optimizerTileRefs.Clear();
 
-            int col = i % 4;
-            bool hasSecondRow = forecasts.Count > 4;
-            var box = new Border
+            for (int i = 0; i < forecasts.Count; i++)
             {
-                Background = new SolidColorBrush(isActive ? Color.FromRgb(15, 31, 49) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(isActive ? accent : Color.FromRgb(28, 38, 57)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(11, 9, 11, 9),
-                Margin = new Thickness(col == 0 ? 0 : 4, i >= 4 ? 8 : 0, col == 3 ? 0 : 4, hasSecondRow && i < 4 ? 0 : 0),
-                Cursor = Cursors.Hand,
-                ToolTip = $"Click to apply {f.Label}",
-            };
-            string clickId = f.ProfileId;
-            box.MouseLeftButtonUp += (_, _) => ApplyOverviewProfile(clickId);
+                var f = forecasts[i];
+                bool isActive = f.ProfileId.Equals(activeProf, StringComparison.OrdinalIgnoreCase);
+                bool isCustom = f.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase);
+                var accentBrush = isCustom
+                    ? BrAmber
+                    : f.ProfileId switch
+                    {
+                        "quiet-uv" => BrSky,
+                        "balanced-uv" => BrGreen,
+                        "max-power" => BrPurple,
+                        _ => BrLight,
+                    };
 
-            var sp = new StackPanel();
-            var top = new DockPanel();
-            if (isCustom)
-            {
-                var delBtn = new Button
+                int col = i % 4;
+                var box = new Border
                 {
-                    Content = "✕",
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(0),
-                    Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                    Background = isActive ? BrCardActiveBg : BrCardBg,
+                    BorderBrush = isActive ? accentBrush : BrCardBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(11, 9, 11, 9),
+                    Margin = new Thickness(col == 0 ? 0 : 4, i >= 4 ? 8 : 0, col == 3 ? 0 : 4, 0),
                     Cursor = Cursors.Hand,
-                    FontSize = 10,
-                    Padding = new Thickness(4, 0, 0, 0),
-                    Margin = new Thickness(4, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    ToolTip = $"Remove custom profile '{f.Label}'",
+                    ToolTip = $"Click to apply {f.Label}",
                 };
-                string delId = f.ProfileId;
-                delBtn.Click += (_, ev) =>
-                {
-                    ev.Handled = true;
-                    DeleteCustomProfile(delId);
-                };
-                DockPanel.SetDock(delBtn, Dock.Right);
-                top.Children.Add(delBtn);
-            }
-            if (!string.IsNullOrEmpty(f.DeltaText))
-            {
-                var d = new TextBlock
-                {
-                    Text = f.DeltaText,
-                    FontSize = 9.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(f.IsMeasured ? Color.FromRgb(52, 211, 153) : Color.FromRgb(100, 116, 139)),
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                DockPanel.SetDock(d, Dock.Right);
-                top.Children.Add(d);
-            }
-            top.Children.Add(new TextBlock
-            {
-                Text = f.Label,
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(accent),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            sp.Children.Add(top);
+                string clickId = f.ProfileId;
+                box.MouseLeftButtonUp += (_, _) => ApplyOverviewProfile(clickId);
 
-            sp.Children.Add(new TextBlock
+                var sp = new StackPanel();
+                var top = new DockPanel();
+                if (isCustom)
+                {
+                    var delBtn = new Button
+                    {
+                        Content = "✕",
+                        Background = Brushes.Transparent,
+                        BorderThickness = new Thickness(0),
+                        Foreground = BrMuted,
+                        Cursor = Cursors.Hand,
+                        FontSize = 10,
+                        Padding = new Thickness(4, 0, 0, 0),
+                        Margin = new Thickness(4, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = $"Remove custom profile '{f.Label}'",
+                    };
+                    string delId = f.ProfileId;
+                    delBtn.Click += (_, ev) =>
+                    {
+                        ev.Handled = true;
+                        DeleteCustomProfile(delId);
+                    };
+                    DockPanel.SetDock(delBtn, Dock.Right);
+                    top.Children.Add(delBtn);
+                }
+                if (!string.IsNullOrEmpty(f.DeltaText))
+                {
+                    var d = new TextBlock
+                    {
+                        Text = f.DeltaText,
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = f.IsMeasured ? BrGreen : BrMuted,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    DockPanel.SetDock(d, Dock.Right);
+                    top.Children.Add(d);
+                }
+                top.Children.Add(new TextBlock
+                {
+                    Text = f.Label,
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = accentBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+                sp.Children.Add(top);
+
+                var primaryTb = new TextBlock
+                {
+                    Text = f.PrimaryFpsText,
+                    FontSize = 15,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = f.IsMeasured ? BrGreen : BrWhite,
+                    Margin = new Thickness(0, 4, 0, 2),
+                };
+                var subTb = new TextBlock
+                {
+                    Text = f.SubText,
+                    FontSize = 10.5,
+                    Foreground = BrSlate,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                sp.Children.Add(primaryTb);
+                sp.Children.Add(subTb);
+                box.Child = sp;
+                OptimizerTipsGrid.Children.Add(box);
+                _optimizerTileRefs[f.ProfileId] = (primaryTb, subTb);
+            }
+            return;
+        }
+
+        // Fast zero-allocation in-place update of live Watts · mV on active profile card!
+        foreach (var f in forecasts)
+        {
+            if (_optimizerTileRefs.TryGetValue(f.ProfileId, out var refs))
             {
-                Text = f.PrimaryFpsText,
-                FontSize = 15,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(f.IsMeasured ? Color.FromRgb(52, 211, 153) : Color.FromRgb(248, 250, 252)),
-                Margin = new Thickness(0, 4, 0, 2),
-            });
-            sp.Children.Add(new TextBlock
-            {
-                Text = f.SubText,
-                FontSize = 10.5,
-                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            box.Child = sp;
-            OptimizerTipsGrid.Children.Add(box);
+                SetText(refs.Primary, f.PrimaryFpsText);
+                SetText(refs.Sub, f.SubText);
+            }
         }
     }
 
-    private void UpdateUnifiedChart(TelemetrySnapshot t)
+    private void UpdateUnifiedChart(TelemetrySnapshot t, bool redrawLine = true)
     {
         if (_chartMode == "gpu")
         {
-            TxtChartTitle.Text = "Live GPU Utilization";
-            TxtChartCurrent.Text = $"{t.GpuLoadPercent}%";
-            TxtChartCurrent.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-            MainChartLine.Stroke = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-            RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory.Select(x => (double)x.GpuLoadPercent).ToList(), 0, 100);
+            SetText(TxtChartTitle, "Live GPU Utilization");
+            SetText(TxtChartCurrent, $"{t.GpuLoadPercent}%");
+            if (!ReferenceEquals(TxtChartCurrent.Foreground, BrCyan)) TxtChartCurrent.Foreground = BrCyan;
+            if (!ReferenceEquals(MainChartLine.Stroke, BrCyan)) MainChartLine.Stroke = BrCyan;
+            if (redrawLine) RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory, static x => x.GpuLoadPercent, 0, 100);
         }
         else if (_chartMode == "cpu-temp")
         {
-            TxtChartTitle.Text = "Live CPU Package Temperature";
-            TxtChartCurrent.Text = t.CpuTempAvailable ? $"{t.CpuTempC:F0}°C" : "Install PawnIO";
-            TxtChartCurrent.Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11));
-            MainChartLine.Stroke = new SolidColorBrush(Color.FromRgb(245, 158, 11));
-            RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory.Select(x => x.CpuTempC).ToList(), 25, 100);
+            SetText(TxtChartTitle, "Live CPU Package Temperature");
+            SetText(TxtChartCurrent, t.CpuTempAvailable ? $"{t.CpuTempC:F0}°C" : "Install PawnIO");
+            if (!ReferenceEquals(TxtChartCurrent.Foreground, BrAmber)) TxtChartCurrent.Foreground = BrAmber;
+            if (!ReferenceEquals(MainChartLine.Stroke, BrAmber)) MainChartLine.Stroke = BrAmber;
+            if (redrawLine) RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory, static x => x.CpuTempC, 25, 100);
         }
         else
         {
-            TxtChartTitle.Text = "Live GPU Temperature";
-            TxtChartCurrent.Text = $"{t.TempC}°C";
-            TxtChartCurrent.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-            MainChartLine.Stroke = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-            RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory.Select(x => (double)x.TempC).ToList(), 25, 95);
+            SetText(TxtChartTitle, "Live GPU Temperature");
+            SetText(TxtChartCurrent, $"{t.TempC}°C");
+            if (!ReferenceEquals(TxtChartCurrent.Foreground, BrGreen)) TxtChartCurrent.Foreground = BrGreen;
+            if (!ReferenceEquals(MainChartLine.Stroke, BrGreen)) MainChartLine.Stroke = BrGreen;
+            if (redrawLine) RenderChart(MainChartCanvas, MainChartLine, _app.TelemetryHistory, static x => x.TempC, 25, 95);
         }
     }
 
     private static void RenderChart(Canvas canvas, System.Windows.Shapes.Polyline line,
-        IReadOnlyList<double> values, double minVal, double maxVal)
+        IReadOnlyList<TelemetrySnapshot> history, Func<TelemetrySnapshot, double> selector, double minVal, double maxVal)
     {
-        if (values.Count < 2) return;
+        int count = history.Count;
+        if (count < 2) return;
         double w = canvas.ActualWidth > 10 ? canvas.ActualWidth : 780;
         double h = canvas.ActualHeight > 10 ? canvas.ActualHeight : 120;
-        var pts = new PointCollection(values.Count);
-        for (int i = 0; i < values.Count; i++)
+        double span = Math.Max(1, maxVal - minVal);
+        double invCount = 1.0 / (count - 1);
+        var pts = new PointCollection(count);
+        for (int i = 0; i < count; i++)
         {
-            double x = (double)i / (values.Count - 1) * w;
-            double norm = Math.Clamp((values[i] - minVal) / Math.Max(1, maxVal - minVal), 0, 1);
+            double x = i * invCount * w;
+            double norm = Math.Clamp((selector(history[i]) - minVal) / span, 0, 1);
             double y = h - norm * (h - 8) - 4;
             pts.Add(new Point(x, y));
         }
+        pts.Freeze();
         line.Points = pts;
     }
 
