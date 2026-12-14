@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         LoadSettingsIntoUi();
         PopulateSmartUndervoltCards();
         RenderSavedCustomProfiles();
+        SelectTuningSubTab("fans");
         HighlightOptimizationGoal();
         RenderProfileBenchmarkTable();
         HighlightChartMode();
@@ -429,6 +430,8 @@ public partial class MainWindow : Window
             string gpuShort = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
             string gpuMode = _app.Nvml.FanCurve.Enabled ? "Custom Curve" : "Auto BIOS";
             TxtGpuFanLive.Text = $"{gpuShort} • {gpuMode} • {t.FanPercent}% • {t.TempC}°C";
+            RenderGpuFanCurveGraph(t);
+            RenderPcFanCurveGraph(t);
             RefreshPcFansUi();
         }
 
@@ -488,7 +491,40 @@ public partial class MainWindow : Window
 
     private string _lastOverviewFansSig = "";
 
-    private void OverviewFansCard_Click(object sender, MouseButtonEventArgs e) => SelectTab("undervolt");
+    private void OverviewFansCard_Click(object sender, MouseButtonEventArgs e)
+    {
+        SelectTuningSubTab("fans");
+        SelectTab("undervolt");
+    }
+
+    private void SelectTuningSubTab(string sub)
+    {
+        bool fans = sub != "profiles";
+        if (SubTabFans != null) SubTabFans.Visibility = fans ? Visibility.Visible : Visibility.Collapsed;
+        if (SubTabProfiles != null) SubTabProfiles.Visibility = fans ? Visibility.Collapsed : Visibility.Visible;
+
+        if (BtnSubFans != null)
+        {
+            BtnSubFans.BorderBrush = new SolidColorBrush(fans ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
+            BtnSubFans.Background = new SolidColorBrush(fans ? Color.FromRgb(11, 38, 34) : Color.FromRgb(18, 26, 43));
+            BtnSubFans.Foreground = new SolidColorBrush(fans ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+        if (BtnSubProfiles != null)
+        {
+            BtnSubProfiles.BorderBrush = new SolidColorBrush(!fans ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71));
+            BtnSubProfiles.Background = new SolidColorBrush(!fans ? Color.FromRgb(16, 39, 58) : Color.FromRgb(18, 26, 43));
+            BtnSubProfiles.Foreground = new SolidColorBrush(!fans ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+
+        if (fans)
+        {
+            RenderGpuFanCurveGraph(_app.LatestTelemetry);
+            RenderPcFanCurveGraph(_app.LatestTelemetry);
+        }
+    }
+
+    private void BtnSubFans_Click(object sender, RoutedEventArgs e) => SelectTuningSubTab("fans");
+    private void BtnSubProfiles_Click(object sender, RoutedEventArgs e) => SelectTuningSubTab("profiles");
 
     private void UpdateOverviewFansStrip(TelemetrySnapshot t)
     {
@@ -1138,6 +1174,7 @@ public partial class MainWindow : Window
 
         _isCalibrating = true;
         SetCalibrationButtonsEnabled(false);
+        SelectTuningSubTab("profiles");
 
         try
         {
@@ -1402,6 +1439,148 @@ public partial class MainWindow : Window
         _app.Store.Settings.FanCurve.FanHighPct = _app.Nvml.FanCurve.FanHighPct;
         _app.Store.Save();
         UpdateFanLabels();
+        RenderGpuFanCurveGraph(_app.LatestTelemetry);
+    }
+
+    private void BtnGpuFanPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string preset) return;
+        var (lo, mid, hi, label) = preset switch
+        {
+            "silent" => (30, 50, 75, "Silent"),
+            "cool" => (45, 75, 100, "Cool"),
+            _ => (35, 60, 85, "Balanced"),
+        };
+        SliderFanLow.Value = lo;
+        SliderFanMid.Value = mid;
+        SliderFanHigh.Value = hi;
+        ShowToast($"GPU Fan curve → {label} ({lo}% / {mid}% / {hi}%).");
+    }
+
+    private void RenderGpuFanCurveGraph(TelemetrySnapshot t)
+    {
+        if (GpuFanCurveCanvas == null || GpuFanCurveLine == null) return;
+        var fc = _app.Nvml.FanCurve;
+        double w = GpuFanCurveCanvas.ActualWidth > 10 ? GpuFanCurveCanvas.ActualWidth : 370;
+        double h = GpuFanCurveCanvas.ActualHeight > 10 ? GpuFanCurveCanvas.ActualHeight : 76;
+
+        double ToX(double tempC) => Math.Clamp((tempC - 30.0) / 60.0, 0, 1) * w;
+        double ToY(double pct) => h - (Math.Clamp(pct, 0, 100) / 100.0 * (h - 8)) - 4;
+
+        var pts = new PointCollection
+        {
+            new Point(ToX(30), ToY(fc.FanLowPct)),
+            new Point(ToX(fc.TempLowC), ToY(fc.FanLowPct)),
+            new Point(ToX(fc.TempMidC), ToY(fc.FanMidPct)),
+            new Point(ToX(fc.TempHighC), ToY(fc.FanHighPct)),
+            new Point(ToX(90), ToY(fc.FanHighPct)),
+        };
+        GpuFanCurveLine.Points = pts;
+
+        if (t.TempC > 0)
+        {
+            int dotPct = fc.Enabled ? _app.Nvml.EvaluateFanCurve(t.TempC) : t.FanPercent;
+            GpuFanLiveDot.Visibility = Visibility.Visible;
+            Canvas.SetLeft(GpuFanLiveDot, ToX(t.TempC) - 4.5);
+            Canvas.SetTop(GpuFanLiveDot, ToY(dotPct) - 4.5);
+        }
+        else
+        {
+            GpuFanLiveDot.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RenderPcFanCurveGraph(TelemetrySnapshot t)
+    {
+        if (PcFanCurveCanvas == null || PcFanCurveLine == null) return;
+        var pc = _app.PcFans.Config;
+        double w = PcFanCurveCanvas.ActualWidth > 10 ? PcFanCurveCanvas.ActualWidth : 370;
+        double h = PcFanCurveCanvas.ActualHeight > 10 ? PcFanCurveCanvas.ActualHeight : 76;
+
+        double ToX(double tempC) => Math.Clamp((tempC - 30.0) / 60.0, 0, 1) * w;
+        double ToY(double pct) => h - (Math.Clamp(pct, 0, 100) / 100.0 * (h - 8)) - 4;
+
+        bool isFixed = false;
+        int fixedPct = 75;
+        int lo = pc.FanLowPct, md = pc.FanMidPct, hi = pc.FanHighPct;
+        string src = pc.TempSource;
+
+        if (!string.IsNullOrEmpty(_selectedPcFanId) && pc.ChannelOverrides.TryGetValue(_selectedPcFanId, out var ov))
+        {
+            if (ov.Mode == "fixed")
+            {
+                isFixed = true;
+                fixedPct = ov.FixedPct;
+            }
+            else if (ov.Mode == "custom-curve")
+            {
+                lo = ov.FanLowPct;
+                md = ov.FanMidPct;
+                hi = ov.FanHighPct;
+                src = ov.TempSource;
+            }
+        }
+
+        if (isFixed)
+        {
+            PcFanCurveLine.Points = new PointCollection
+            {
+                new Point(0, ToY(fixedPct)),
+                new Point(w, ToY(fixedPct)),
+            };
+        }
+        else
+        {
+            PcFanCurveLine.Points = new PointCollection
+            {
+                new Point(ToX(30), ToY(lo)),
+                new Point(ToX(pc.TempLowC), ToY(lo)),
+                new Point(ToX(pc.TempMidC), ToY(md)),
+                new Point(ToX(pc.TempHighC), ToY(hi)),
+                new Point(ToX(90), ToY(hi)),
+            };
+        }
+
+        int cpuInt = t.CpuTempAvailable ? (int)Math.Round(t.CpuTempC) : t.TempC;
+        int effTemp = src switch
+        {
+            "gpu" => t.TempC,
+            "cpu" => cpuInt,
+            _ => Math.Max(t.TempC, cpuInt),
+        };
+        if (effTemp > 0)
+        {
+            double dotPct = isFixed
+                ? fixedPct
+                : (effTemp <= pc.TempLowC ? lo
+                    : effTemp >= pc.TempHighC ? hi
+                    : effTemp <= pc.TempMidC
+                        ? lo + (effTemp - pc.TempLowC) / (double)Math.Max(1, pc.TempMidC - pc.TempLowC) * (md - lo)
+                        : md + (effTemp - pc.TempMidC) / (double)Math.Max(1, pc.TempHighC - pc.TempMidC) * (hi - md));
+            PcFanLiveDot.Visibility = Visibility.Visible;
+            Canvas.SetLeft(PcFanLiveDot, ToX(effTemp) - 4.5);
+            Canvas.SetTop(PcFanLiveDot, ToY(dotPct) - 4.5);
+        }
+        else
+        {
+            PcFanLiveDot.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void BtnPcFanPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string preset) return;
+        var (lo, mid, hi, label) = preset switch
+        {
+            "silent" => (25, 45, 75, "Silent"),
+            "cool" => (45, 75, 100, "Cool"),
+            _ => (35, 60, 90, "Balanced"),
+        };
+        SliderPcFanLow.Value = lo;
+        SliderPcFanMid.Value = mid;
+        SliderPcFanHigh.Value = hi;
+        RenderPcFanCurveGraph(_app.LatestTelemetry);
+        ShowToast($"PC Fan curve → {label} ({lo}% / {mid}% / {hi}%).");
     }
 
     private void UpdateFanLabels()
@@ -1482,6 +1661,7 @@ public partial class MainWindow : Window
         }
 
         _lastPcFanSig = "";
+        RenderPcFanCurveGraph(_app.LatestTelemetry);
         RefreshPcFansUi();
     }
 
@@ -1543,6 +1723,7 @@ public partial class MainWindow : Window
             _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
         }
         _lastPcFanSig = "";
+        RenderPcFanCurveGraph(_app.LatestTelemetry);
         RefreshPcFansUi();
     }
 
@@ -1635,6 +1816,7 @@ public partial class MainWindow : Window
         }
         SyncPcFanConfigToStore();
         UpdatePcFanLabels();
+        RenderPcFanCurveGraph(_app.LatestTelemetry);
         if (pc.Enabled)
         {
             var t = _app.LatestTelemetry;
@@ -1729,8 +1911,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        foreach (var ch in channels)
+        for (int i = 0; i < channels.Count; i++)
         {
+            var ch = channels[i];
             bool isEnabledHeader = pc.Config.EnabledChannels.Contains(ch.Id);
             bool activelyDriven = pc.Config.Enabled && isEnabledHeader;
             bool isSelected = string.Equals(_selectedPcFanId, ch.Id, StringComparison.OrdinalIgnoreCase);
@@ -1745,15 +1928,41 @@ public partial class MainWindow : Window
                     : (activelyDriven ? Color.FromRgb(21, 94, 75) : Color.FromRgb(28, 38, 57))),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6, 8, 6),
-                Margin = new Thickness(0, 0, 0, 5),
+                Padding = new Thickness(11, 8, 9, 8),
+                Margin = new Thickness(i % 2 == 0 ? 0 : 4, 0, i % 2 == 0 ? 4 : 0, 8),
                 Cursor = Cursors.Hand,
-                ToolTip = "Click row to customize or rename this fan individually",
+                ToolTip = "Click card to customize or rename this fan individually",
             };
             string rowId = ch.Id;
             row.MouseLeftButtonUp += (_, _) => SelectPcFanTarget(isSelected ? null : rowId);
 
             var dp = new DockPanel();
+
+            var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var idBtn = new Button
+            {
+                Content = "Identify",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 10,
+                Margin = new Thickness(0, 0, 5, 0),
+                ToolTip = "Spin ONLY this fan to 100% for 4 seconds so you can see/hear which physical fan it is",
+            };
+            string idTarget = ch.Id;
+            string idName = ch.Name;
+            idBtn.Click += async (_, ev) =>
+            {
+                ev.Handled = true;
+                idBtn.IsEnabled = false;
+                idBtn.Content = "100%...";
+                ShowToast($"Spinning '{idName}' up for 4 seconds — look/listen to identify it!");
+                var res = await _app.PcFans.IdentifyChannelAsync(idTarget, 4000);
+                idBtn.Content = "Identify";
+                idBtn.IsEnabled = true;
+                ShowToast(res.Message, !res.Ok);
+            };
+            rightBtns.Children.Add(idBtn);
 
             string modeLabel = !isEnabledHeader
                 ? "BIOS Auto"
@@ -1768,8 +1977,8 @@ public partial class MainWindow : Window
             {
                 Content = modeLabel,
                 Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(9, 3, 9, 3),
-                FontSize = 10.5,
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 10,
                 BorderBrush = new SolidColorBrush(isEnabledHeader ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71)),
                 Foreground = new SolidColorBrush(isEnabledHeader ? Color.FromRgb(110, 231, 183) : Color.FromRgb(148, 163, 184)),
             };
@@ -1788,11 +1997,13 @@ public partial class MainWindow : Window
                 _lastPcFanSig = "";
                 RefreshPcFansUi();
             };
-            DockPanel.SetDock(modeBtn, Dock.Right);
-            dp.Children.Add(modeBtn);
+            rightBtns.Children.Add(modeBtn);
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            dp.Children.Add(rightBtns);
 
-            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new TextBlock
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            nameRow.Children.Add(new TextBlock
             {
                 Text = ch.Name,
                 FontSize = 12,
@@ -1802,7 +2013,7 @@ public partial class MainWindow : Window
             });
             if (ch.PossiblePump)
             {
-                left.Children.Add(new Border
+                nameRow.Children.Add(new Border
                 {
                     Background = new SolidColorBrush(Color.FromRgb(42, 28, 10)),
                     BorderBrush = new SolidColorBrush(Color.FromRgb(120, 68, 15)),
@@ -1814,13 +2025,14 @@ public partial class MainWindow : Window
                     Child = new TextBlock { Text = "PUMP?", FontSize = 9, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11)) },
                 });
             }
-            string stats = ch.Rpm > 0 ? $"  •  {ch.Rpm:N0} RPM  ({ch.ControlPercent}%)" : $"  •  {ch.ControlPercent}%";
+            left.Children.Add(nameRow);
+            string stats = ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM  •  {ch.ControlPercent}%" : $"{ch.ControlPercent}%";
             left.Children.Add(new TextBlock
             {
                 Text = stats,
-                FontSize = 11.5,
+                FontSize = 11,
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0),
             });
             dp.Children.Add(left);
 

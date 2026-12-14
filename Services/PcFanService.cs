@@ -37,6 +37,7 @@ public sealed class PcFanService : IDisposable
     private readonly List<IHardware> _hardwareNodes = new();
     private readonly List<ChannelBinding> _channels = new();
     private DateTime _lastPollUtc = DateTime.MinValue;
+    private string? _identifyingChannelId;
     private bool _initialized;
 
     public PcFanConfig Config { get; } = new();
@@ -230,6 +231,59 @@ public sealed class PcFanService : IDisposable
         }
     }
 
+    public async System.Threading.Tasks.Task<(bool Ok, string Message)> IdentifyChannelAsync(string channelId, int durationMs = 4000)
+    {
+        ChannelBinding? ch;
+        string displayName;
+        int testPct;
+
+        lock (_lock)
+        {
+            if (!_initialized) return (false, "Motherboard fan controller not ready.");
+            ch = _channels.FirstOrDefault(c => c.Id == channelId);
+            if (ch == null || ch.ControlSensor.Control == null)
+                return (false, "Fan header control unavailable.");
+
+            Config.ChannelOverrides.TryGetValue(ch.Id, out var ov);
+            displayName = !string.IsNullOrWhiteSpace(ov?.CustomName) ? ov!.CustomName! : ch.Name;
+            bool pumpLike = ch.LastRpm >= 2500 || ch.Name.Contains("Pump", StringComparison.OrdinalIgnoreCase);
+            testPct = pumpLike ? 90 : 100;
+            _identifyingChannelId = channelId;
+
+            try { ch.ControlSensor.Control.SetSoftware(testPct); }
+            catch (Exception ex)
+            {
+                _identifyingChannelId = null;
+                return (false, $"Could not spin up {displayName}: {ex.Message}");
+            }
+        }
+
+        await System.Threading.Tasks.Task.Delay(Math.Clamp(durationMs, 1500, 6000));
+
+        lock (_lock)
+        {
+            if (_identifyingChannelId == channelId)
+                _identifyingChannelId = null;
+
+            if (ch.ControlSensor.Control != null)
+            {
+                bool shouldBeDriven = Config.Enabled && Config.EnabledChannels.Contains(ch.Id);
+                if (shouldBeDriven)
+                {
+                    ch.LastWrittenPct = -1; // Next tick restores exact curve/fixed speed
+                }
+                else
+                {
+                    try { ch.ControlSensor.Control.SetDefault(); } catch { }
+                    ch.WasSoftwareControlled = false;
+                    ch.LastWrittenPct = -1;
+                }
+            }
+        }
+
+        return (true, $"Finished identifying '{displayName}' (restored previous fan mode).");
+    }
+
     public void InvalidateChannelWriteCache(string? channelId = null)
     {
         lock (_lock)
@@ -420,6 +474,7 @@ public sealed class PcFanService : IDisposable
 
             foreach (var c in _channels)
             {
+                if (c.Id == _identifyingChannelId) continue; // Don't overwrite active 4-second Identify test!
                 bool wantControl = Config.EnabledChannels.Contains(c.Id);
                 if (wantControl)
                 {

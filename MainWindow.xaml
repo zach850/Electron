@@ -271,285 +271,339 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- ==================== TAB 2: TUNING & FAN (ZERO DUPLICATION + CUSTOM PROFILE BUILDER) ==================== -->
+                    <!-- ==================== TAB 2: TUNING & FAN (2 CLEAN SUB-VIEWS: FANS & COOLING | PROFILES & WATCHDOG) ==================== -->
                     <ScrollViewer x:Name="TabUndervolt" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
-                            <DockPanel Margin="0,0,0,20">
+                            <DockPanel Margin="0,0,0,16">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                                     <Button x:Name="BtnVerifyActiveProfile" Content="Stability Test Active" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnVerifyActiveProfile_Click" ToolTip="Run D3D11 compute checksum stress test &amp; Before/After proof on your active profile"/>
                                     <Button x:Name="BtnResetStockTop" Content="Reset to Stock" Style="{StaticResource GhostButton}" Click="BtnResetStock_Click"/>
                                 </StackPanel>
                                 <StackPanel>
                                     <TextBlock Text="Tuning &amp; Fan" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Build named custom profiles for your Overview card, verify stability under load, and tune your fan curve." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                                    <TextBlock Text="Tune GPU &amp; PC fan curves visually, identify case headers, and build custom undervolt profiles." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </DockPanel>
 
-                            <!-- Live Status Strip -->
-                            <Border Background="#0F1625" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="12" Padding="16,12" Margin="0,0,0,16">
+                            <!-- Sub-View Switcher + Live Hardware Status Bar -->
+                            <Border Background="#0F1625" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="12" Padding="10,8" Margin="0,0,0,18">
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse Width="8" Height="8" Fill="#34D399" Margin="0,0,9,0"/>
-                                        <TextBlock x:Name="TxtUvArchBadge" Text="NVIDIA Ampere • Direct V/F Curve Ready" FontSize="12.5" FontWeight="Medium" Foreground="#E2E8F0"/>
+                                        <Button x:Name="BtnSubFans" Content="Fans &amp; Cooling" Style="{StaticResource GhostButton}" Padding="13,6" FontSize="12" Margin="0,0,6,0" Click="BtnSubFans_Click"/>
+                                        <Button x:Name="BtnSubProfiles" Content="Profiles &amp; Watchdog" Style="{StaticResource GhostButton}" Padding="13,6" FontSize="12" Click="BtnSubProfiles_Click"/>
                                     </StackPanel>
-                                    <TextBlock x:Name="TxtLiveVfReadout" DockPanel.Dock="Right" Text="V/F: +0 MHz • 0 mV • Hotspot 0°C" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                        <Ellipse Width="7" Height="7" Fill="#34D399" Margin="0,0,7,0"/>
+                                        <TextBlock x:Name="TxtUvArchBadge" Text="NVIDIA Ampere" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,12,0"/>
+                                        <TextBlock x:Name="TxtLiveVfReadout" Text="V/F: +0 MHz • 0 mV • Hotspot 0°C" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                                    </StackPanel>
                                 </DockPanel>
                             </Border>
 
-                            <!-- Visual Live V/F Curve Graph -->
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18" Padding="18,16">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,10">
-                                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock Text="Live Operating Points (Real Hardware Data)" FontSize="14" FontWeight="SemiBold"/>
-                                            <TextBlock x:Name="TxtVfCurvePoint" Text="  •  881 mV @ 1890 MHz" FontSize="12.5" Foreground="#34D399" VerticalAlignment="Center"/>
+                            <!-- ==================== SUB-VIEW 1: FANS & COOLING ==================== -->
+                            <StackPanel x:Name="SubTabFans">
+                                <!-- Balanced Side-by-Side Curve Editors: GPU Fan vs PC / Case Fans -->
+                                <Grid Margin="0,0,0,18">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="16"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- LEFT CARD: GPU FAN (Cyan Accent) -->
+                                    <Border Grid.Column="0" Style="{StaticResource CardBorder}" BorderBrush="#1A3A4F">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,5">
+                                                <CheckBox x:Name="ChkFanCurve" DockPanel.Dock="Right" Content="" Style="{StaticResource ToggleSwitch}"
+                                                          VerticalAlignment="Center" Margin="8,0,0,0" Checked="ChkFanCurve_Changed" Unchecked="ChkFanCurve_Changed"/>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="GPU Fan" FontSize="15.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                                                    <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="GRAPHICS CARD" FontSize="9" FontWeight="Bold" Foreground="#38BDF8"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <TextBlock x:Name="TxtGpuFanLive" Text="RTX GPU · Auto BIOS · 0% · 0°C" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10"/>
+
+                                            <!-- 1-Click GPU Fan Presets -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                                <TextBlock Text="Preset:" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <Button Content="Silent" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Margin="0,0,5,0" Click="BtnGpuFanPreset_Click" Tag="silent"/>
+                                                <Button Content="Balanced" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Margin="0,0,5,0" Click="BtnGpuFanPreset_Click" Tag="balanced"/>
+                                                <Button Content="Cool" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Click="BtnGpuFanPreset_Click" Tag="cool"/>
+                                            </StackPanel>
+
+                                            <!-- Live Mini GPU Fan Curve Preview -->
+                                            <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="90" Padding="8,6" Margin="0,0,0,12">
+                                                <Grid>
+                                                    <Canvas x:Name="GpuFanCurveCanvas" ClipToBounds="True">
+                                                        <Polyline x:Name="GpuFanCurveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeLineJoin="Round"/>
+                                                        <Ellipse x:Name="GpuFanLiveDot" Width="9" Height="9" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" Visibility="Collapsed"/>
+                                                    </Canvas>
+                                                    <TextBlock Text="100%" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Left"/>
+                                                    <TextBlock Text="30°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                                                    <TextBlock Text="60°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="90°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                            </Border>
+
+                                            <TextBlock x:Name="LblFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
+                                            <Slider x:Name="SliderFanLow" Minimum="30" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                            <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,10,0,3"/>
+                                            <Slider x:Name="SliderFanMid" Minimum="40" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                            <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12" Foreground="#CBD5E1" Margin="0,10,0,3"/>
+                                            <Slider x:Name="SliderFanHigh" Minimum="55" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
+
+                                            <TextBlock Text="Auto-restores GPU BIOS fan curve when off or on exit." FontSize="11" Foreground="#64748B" Margin="0,10,0,0"/>
                                         </StackPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                            <TextBlock Text="--- Clock Cap" FontSize="11" Foreground="#A78BFA" Margin="0,0,12,0"/>
-                                            <TextBlock Text="━━ Observed (mV, MHz)" FontSize="11" FontWeight="SemiBold" Foreground="#22D3EE" Margin="0,0,12,0"/>
-                                            <TextBlock Text="● Live" FontSize="11" FontWeight="SemiBold" Foreground="#34D399"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="132" Padding="10,8">
-                                        <Grid>
-                                            <Canvas x:Name="VfCurveCanvas" ClipToBounds="True">
-                                                <Polyline x:Name="VfStockLine" Stroke="#A78BFA" StrokeThickness="1.6" StrokeDashArray="5 4"/>
-                                                <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeLineJoin="Round"/>
-                                                <Ellipse x:Name="VfLiveDot" Width="10" Height="10" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" Visibility="Collapsed"/>
-                                            </Canvas>
-                                            <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
-                                            <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
-                                            <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
-                                        </Grid>
                                     </Border>
-                                </StackPanel>
-                            </Border>
 
-                            <!-- Stability Calibration Progress (Only shown while running) -->
-                            <Border x:Name="UvProgressBox" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#164E63" Padding="16,14" Margin="0,0,0,18">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,8">
-                                        <TextBlock x:Name="TxtUvProgressPct" DockPanel.Dock="Right" Text="0%" FontSize="12.5" FontWeight="Bold" Foreground="#22D3EE" Margin="12,0,0,0"/>
-                                        <TextBlock x:Name="TxtUvProgressMsg" Text="Verifying..." FontSize="12.5" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis"/>
-                                    </DockPanel>
-                                    <ProgressBar x:Name="UvProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"
-                                                 Foreground="#22D3EE" Background="#1E293B" BorderThickness="0"/>
-                                </StackPanel>
-                            </Border>
+                                    <!-- RIGHT CARD: PC & CASE FANS (Emerald Accent) -->
+                                    <Border Grid.Column="2" Style="{StaticResource CardBorder}" BorderBrush="#184238">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,5">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Content="Rescan" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,8,0" Click="BtnRescanPcFans_Click"/>
+                                                    <CheckBox x:Name="ChkPcFanCurve" Content="" Style="{StaticResource ToggleSwitch}"
+                                                              VerticalAlignment="Center" Checked="ChkPcFanCurve_Changed" Unchecked="ChkPcFanCurve_Changed"/>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="PC &amp; Case Fans" FontSize="15.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                    <Border Background="#0C2E24" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="MOTHERBOARD" FontSize="9" FontWeight="Bold" Foreground="#34D399"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <TextBlock x:Name="TxtPcFanLive" Text="Motherboard Super I/O • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
 
-                            <!-- Real Before vs. After Proof Card (Appears after Stability Test!) -->
-                            <Border x:Name="ProofCard" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#155E4B" Background="#0B1B1A" Margin="0,0,0,18">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,14">
-                                        <Button DockPanel.Dock="Right" Content="Save as Startup Profile" Style="{StaticResource PrimaryButton}" Padding="14,7" FontSize="11.5" Margin="16,0,0,0" Click="BtnSaveStartupProfile_Click"/>
-                                        <TextBlock x:Name="TxtProofTitle" Text="Verified Stability Results" FontSize="14.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                    </DockPanel>
-                                    <UniformGrid Columns="4">
-                                        <StackPanel Margin="0,0,10,0">
-                                            <TextBlock Text="Power Delta" FontSize="11.5" Foreground="#94A3B8"/>
-                                            <TextBlock x:Name="ProofPowerDelta" Text="-52 W" FontSize="22" FontWeight="Bold" Foreground="#34D399" Margin="0,3,0,2"/>
-                                            <TextBlock x:Name="ProofPowerSub" Text="218W → 166W" FontSize="11.5" Foreground="#64748B"/>
-                                        </StackPanel>
-                                        <StackPanel Margin="5,0,5,0">
-                                            <TextBlock Text="Voltage Drop" FontSize="11.5" Foreground="#94A3B8"/>
-                                            <TextBlock x:Name="ProofVoltDelta" Text="-180 mV" FontSize="22" FontWeight="Bold" Foreground="#22D3EE" Margin="0,3,0,2"/>
-                                            <TextBlock x:Name="ProofVoltSub" Text="1065 → 885 mV" FontSize="11.5" Foreground="#64748B"/>
-                                        </StackPanel>
-                                        <StackPanel Margin="5,0,5,0">
-                                            <TextBlock Text="Temp / Hotspot" FontSize="11.5" Foreground="#94A3B8"/>
-                                            <TextBlock x:Name="ProofTempDelta" Text="-9°C" FontSize="22" FontWeight="Bold" Foreground="#38BDF8" Margin="0,3,0,2"/>
-                                            <TextBlock x:Name="ProofTempSub" Text="72°C → 63°C" FontSize="11.5" Foreground="#64748B"/>
-                                        </StackPanel>
-                                        <StackPanel Margin="10,0,0,0">
-                                            <TextBlock Text="Sustained Clock" FontSize="11.5" Foreground="#94A3B8"/>
-                                            <TextBlock x:Name="ProofPerfDelta" Text="1890 MHz" FontSize="22" FontWeight="Bold" Foreground="#A78BFA" Margin="0,3,0,2"/>
-                                            <TextBlock x:Name="ProofPerfSub" Text="0 GPU checksum errors" FontSize="11.5" Foreground="#64748B"/>
-                                        </StackPanel>
-                                    </UniformGrid>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Crystal-Clear Side-by-Side Fan Control: GPU Fan vs PC / Case Fans -->
-                            <Grid Margin="0,0,0,18">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="1.25*"/>
-                                </Grid.ColumnDefinitions>
-
-                                <!-- LEFT CARD: GPU FAN (Cyan Accent) -->
-                                <Border Grid.Column="0" Style="{StaticResource CardBorder}" BorderBrush="#1A3A4F">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <CheckBox x:Name="ChkFanCurve" DockPanel.Dock="Right" Content="" Style="{StaticResource ToggleSwitch}"
-                                                      VerticalAlignment="Center" Margin="8,0,0,0" Checked="ChkFanCurve_Changed" Unchecked="ChkFanCurve_Changed"/>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="GPU Fan" FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
-                                                <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="GRAPHICS CARD" FontSize="9" FontWeight="Bold" Foreground="#38BDF8"/>
-                                                </Border>
-                                            </StackPanel>
-                                        </DockPanel>
-                                        <TextBlock x:Name="TxtGpuFanLive" Text="RTX GPU · Auto BIOS · 0% · 0°C" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,14"/>
-
-                                        <TextBlock x:Name="LblFanLow" Text="Low (45°C → 35%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,0,0,4"/>
-                                        <Slider x:Name="SliderFanLow" Minimum="30" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                        <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,12,0,4"/>
-                                        <Slider x:Name="SliderFanMid" Minimum="40" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                        <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12.5" Foreground="#CBD5E1" Margin="0,12,0,4"/>
-                                        <Slider x:Name="SliderFanHigh" Minimum="55" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                        <TextBlock Text="Auto-restores GPU BIOS fan curve when off or on exit." FontSize="11" Foreground="#64748B" Margin="0,14,0,0" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- RIGHT CARD: PC / CASE FANS (Emerald Accent) -->
-                                <Border Grid.Column="2" Style="{StaticResource CardBorder}" BorderBrush="#184238">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,6">
-                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button Content="Rescan" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,8,0" Click="BtnRescanPcFans_Click"/>
-                                                <CheckBox x:Name="ChkPcFanCurve" Content="" Style="{StaticResource ToggleSwitch}"
-                                                          VerticalAlignment="Center" Checked="ChkPcFanCurve_Changed" Unchecked="ChkPcFanCurve_Changed"/>
-                                            </StackPanel>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="PC &amp; Case Fans" FontSize="15" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
-                                                <Border Background="#0C2E24" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                                    <TextBlock Text="MOTHERBOARD" FontSize="9" FontWeight="Bold" Foreground="#34D399"/>
-                                                </Border>
-                                            </StackPanel>
-                                        </DockPanel>
-                                        <TextBlock x:Name="TxtPcFanLive" Text="Motherboard Super I/O • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
-
-                                        <!-- Shared vs Individual Fan Target Header -->
-                                        <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,10">
-                                            <StackPanel>
-                                                <DockPanel>
-                                                    <Button x:Name="BtnPcFanBackShared" DockPanel.Dock="Right" Visibility="Collapsed" Content="← All (Shared)" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
-                                                    <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: All Shared Fans" FontSize="12" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
-                                                </DockPanel>
-
-                                                <!-- Shown when an individual fan header is selected -->
-                                                <StackPanel x:Name="PcFanIndividualPanel" Visibility="Collapsed" Margin="0,8,0,0">
-                                                    <DockPanel Margin="0,0,0,8">
-                                                        <Button DockPanel.Dock="Right" Content="Rename" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="10.5" Margin="6,0,0,0" Click="BtnPcFanSaveName_Click"/>
-                                                        <TextBox x:Name="TxtPcFanRename" Style="{StaticResource DarkTextBox}" Padding="8,4" FontSize="11.5" ToolTip="Custom fan label (e.g. Kraken Rad, Front Intake)"/>
+                                            <!-- Editing Target & Per-Fan Mode Bar -->
+                                            <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="9,6" Margin="0,0,0,10">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <Button x:Name="BtnPcFanBackShared" DockPanel.Dock="Right" Visibility="Collapsed" Content="← All (Shared)" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
+                                                        <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: All Shared Fans" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
                                                     </DockPanel>
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <Button x:Name="BtnPcModeShared" Content="Shared Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="shared"/>
-                                                        <Button x:Name="BtnPcModeCurve" Content="Own Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="custom-curve"/>
-                                                        <Button x:Name="BtnPcModeFixed" Content="Fixed %" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Click="BtnPcFanMode_Click" Tag="fixed"/>
+
+                                                    <StackPanel x:Name="PcFanIndividualPanel" Visibility="Collapsed" Margin="0,7,0,0">
+                                                        <DockPanel Margin="0,0,0,7">
+                                                            <Button DockPanel.Dock="Right" Content="Rename" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="6,0,0,0" Click="BtnPcFanSaveName_Click"/>
+                                                            <TextBox x:Name="TxtPcFanRename" Style="{StaticResource DarkTextBox}" Padding="8,4" FontSize="11.5" ToolTip="Custom fan label (e.g. Kraken Rad, Front Intake)"/>
+                                                        </DockPanel>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Button x:Name="BtnPcModeShared" Content="Shared Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="shared"/>
+                                                            <Button x:Name="BtnPcModeCurve" Content="Own Curve" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,5,0" Click="BtnPcFanMode_Click" Tag="custom-curve"/>
+                                                            <Button x:Name="BtnPcModeFixed" Content="Fixed %" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Click="BtnPcFanMode_Click" Tag="fixed"/>
+                                                        </StackPanel>
                                                     </StackPanel>
                                                 </StackPanel>
+                                            </Border>
+
+                                            <!-- Live Mini PC Fan Curve Preview -->
+                                            <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="90" Padding="8,6" Margin="0,0,0,10">
+                                                <Grid>
+                                                    <Canvas x:Name="PcFanCurveCanvas" ClipToBounds="True">
+                                                        <Polyline x:Name="PcFanCurveLine" Stroke="#34D399" StrokeThickness="2.2" StrokeLineJoin="Round"/>
+                                                        <Ellipse x:Name="PcFanLiveDot" Width="9" Height="9" Fill="#22D3EE" Stroke="#FFFFFF" StrokeThickness="1.5" Visibility="Collapsed"/>
+                                                    </Canvas>
+                                                    <TextBlock Text="100%" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Left"/>
+                                                    <TextBlock Text="30°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                                                    <TextBlock Text="60°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                                                    <TextBlock Text="90°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Fixed Speed Panel (Ideal for NZXT Kraken X3 Pump!) -->
+                                            <StackPanel x:Name="PcFanFixedPanel" Visibility="Collapsed" Margin="0,0,0,4">
+                                                <DockPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="Fixed Speed (Constant)" FontSize="12" Foreground="#CBD5E1"/>
+                                                    <TextBlock x:Name="LblPcFanFixed" Text="75%" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                                                </DockPanel>
+                                                <Slider x:Name="SliderPcFanFixed" Minimum="20" Maximum="100" Value="75" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanFixedSlider_Changed"/>
+                                                <TextBlock Text="Steady constant speed — ideal for AIO pumps or fixed exhaust." FontSize="11" Foreground="#64748B" Margin="0,4,0,0"/>
                                             </StackPanel>
+
+                                            <!-- Curve Sliders Panel -->
+                                            <StackPanel x:Name="PcFanCurveSlidersPanel">
+                                                <DockPanel Margin="0,0,0,8">
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                        <Button Content="Silent" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanPreset_Click" Tag="silent"/>
+                                                        <Button Content="Balanced" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanPreset_Click" Tag="balanced"/>
+                                                        <Button Content="Cool" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Click="BtnPcFanPreset_Click" Tag="cool"/>
+                                                    </StackPanel>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button x:Name="BtnPcSrcMax" Content="Max" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanSource_Click" Tag="max" ToolTip="Max of GPU &amp; CPU temp"/>
+                                                        <Button x:Name="BtnPcSrcGpu" Content="GPU" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
+                                                        <Button x:Name="BtnPcSrcCpu" Content="CPU" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Click="BtnPcFanSource_Click" Tag="cpu"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+
+                                                <TextBlock x:Name="LblPcFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
+                                                <Slider x:Name="SliderPcFanLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                                <TextBlock x:Name="LblPcFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                                <Slider x:Name="SliderPcFanMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+
+                                                <TextBlock x:Name="LblPcFanHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
+                                                <Slider x:Name="SliderPcFanHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- Full-Width Connected PC & AIO Fan Headers Card (2-Column Grid — Zero Vertical Bloat!) -->
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="Click any fan to edit/rename · Identify spins 100% for 4s" DockPanel.Dock="Right" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Connected PC &amp; AIO Fan Headers" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <UniformGrid x:Name="PcFanChannelsPanel" Columns="2"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- ==================== SUB-VIEW 2: PROFILES & WATCHDOG ==================== -->
+                            <StackPanel x:Name="SubTabProfiles" Visibility="Collapsed">
+                                <!-- Visual Live V/F Curve Graph -->
+                                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18" Padding="18,16">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="Live Operating Points (Real Hardware Data)" FontSize="14" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="TxtVfCurvePoint" Text="  •  881 mV @ 1890 MHz" FontSize="12.5" Foreground="#34D399" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                <TextBlock Text="--- Clock Cap" FontSize="11" Foreground="#A78BFA" Margin="0,0,12,0"/>
+                                                <TextBlock Text="━━ Observed (mV, MHz)" FontSize="11" FontWeight="SemiBold" Foreground="#22D3EE" Margin="0,0,12,0"/>
+                                                <TextBlock Text="● Live" FontSize="11" FontWeight="SemiBold" Foreground="#34D399"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="132" Padding="10,8">
+                                            <Grid>
+                                                <Canvas x:Name="VfCurveCanvas" ClipToBounds="True">
+                                                    <Polyline x:Name="VfStockLine" Stroke="#A78BFA" StrokeThickness="1.6" StrokeDashArray="5 4"/>
+                                                    <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeLineJoin="Round"/>
+                                                    <Ellipse x:Name="VfLiveDot" Width="10" Height="10" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" Visibility="Collapsed"/>
+                                                </Canvas>
+                                                <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                                                <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                                                <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                                            </Grid>
                                         </Border>
+                                    </StackPanel>
+                                </Border>
 
-                                        <!-- Fixed Speed Panel (Great for AIO Pumps like NZXT Kraken X3!) -->
-                                        <StackPanel x:Name="PcFanFixedPanel" Visibility="Collapsed" Margin="0,0,0,6">
+                                <!-- Stability Calibration Progress (Only shown while running) -->
+                                <Border x:Name="UvProgressBox" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#164E63" Padding="16,14" Margin="0,0,0,18">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock x:Name="TxtUvProgressPct" DockPanel.Dock="Right" Text="0%" FontSize="12.5" FontWeight="Bold" Foreground="#22D3EE" Margin="12,0,0,0"/>
+                                            <TextBlock x:Name="TxtUvProgressMsg" Text="Verifying..." FontSize="12.5" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <ProgressBar x:Name="UvProgressBar" Height="6" Minimum="0" Maximum="100" Value="0"
+                                                     Foreground="#22D3EE" Background="#1E293B" BorderThickness="0"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Real Before vs. After Proof Card (Appears after Stability Test!) -->
+                                <Border x:Name="ProofCard" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#155E4B" Background="#0B1B1A" Margin="0,0,0,18">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,14">
+                                            <Button DockPanel.Dock="Right" Content="Save as Startup Profile" Style="{StaticResource PrimaryButton}" Padding="14,7" FontSize="11.5" Margin="16,0,0,0" Click="BtnSaveStartupProfile_Click"/>
+                                            <TextBlock x:Name="TxtProofTitle" Text="Verified Stability Results" FontSize="14.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        </DockPanel>
+                                        <UniformGrid Columns="4">
+                                            <StackPanel Margin="0,0,10,0">
+                                                <TextBlock Text="Power Delta" FontSize="11.5" Foreground="#94A3B8"/>
+                                                <TextBlock x:Name="ProofPowerDelta" Text="-52 W" FontSize="22" FontWeight="Bold" Foreground="#34D399" Margin="0,3,0,2"/>
+                                                <TextBlock x:Name="ProofPowerSub" Text="218W → 166W" FontSize="11.5" Foreground="#64748B"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="5,0,5,0">
+                                                <TextBlock Text="Voltage Drop" FontSize="11.5" Foreground="#94A3B8"/>
+                                                <TextBlock x:Name="ProofVoltDelta" Text="-180 mV" FontSize="22" FontWeight="Bold" Foreground="#22D3EE" Margin="0,3,0,2"/>
+                                                <TextBlock x:Name="ProofVoltSub" Text="1065 → 885 mV" FontSize="11.5" Foreground="#64748B"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="5,0,5,0">
+                                                <TextBlock Text="Temp / Hotspot" FontSize="11.5" Foreground="#94A3B8"/>
+                                                <TextBlock x:Name="ProofTempDelta" Text="-9°C" FontSize="22" FontWeight="Bold" Foreground="#38BDF8" Margin="0,3,0,2"/>
+                                                <TextBlock x:Name="ProofTempSub" Text="72°C → 63°C" FontSize="11.5" Foreground="#64748B"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="10,0,0,0">
+                                                <TextBlock Text="Sustained Clock" FontSize="11.5" Foreground="#94A3B8"/>
+                                                <TextBlock x:Name="ProofPerfDelta" Text="1890 MHz" FontSize="22" FontWeight="Bold" Foreground="#A78BFA" Margin="0,3,0,2"/>
+                                                <TextBlock x:Name="ProofPerfSub" Text="0 GPU checksum errors" FontSize="11.5" Foreground="#64748B"/>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Custom Profile Builder + Startup Watchdog Row -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.2*"/>
+                                        <ColumnDefinition Width="16"/>
+                                        <ColumnDefinition Width="1*"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                                        <StackPanel>
+                                            <TextBlock Text="Create Custom Profile" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                            <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,0,0,12" TextWrapping="Wrap"/>
+
+                                            <DockPanel Margin="0,0,0,12">
+                                                <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                                <TextBox x:Name="TxtCustomProfileName" Style="{StaticResource DarkTextBox}" Text="" ToolTip="e.g. BF6 Cool, Silent Night, Max OC"/>
+                                            </DockPanel>
+
                                             <DockPanel Margin="0,0,0,4">
-                                                <TextBlock Text="Fixed Speed (Constant)" FontSize="12" Foreground="#CBD5E1"/>
-                                                <TextBlock x:Name="LblPcFanFixed" Text="75%" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                                                <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                <TextBlock x:Name="LblVfOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
                                             </DockPanel>
-                                            <Slider x:Name="SliderPcFanFixed" Minimum="20" Maximum="100" Value="75" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanFixedSlider_Changed"/>
-                                            <TextBlock Text="Steady constant speed — ideal for AIO water pumps or quiet fixed exhaust." FontSize="11" Foreground="#64748B" Margin="0,4,0,0"/>
-                                        </StackPanel>
+                                            <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
 
-                                        <!-- Curve Sliders Panel (Shared or Individual Own Curve) -->
-                                        <StackPanel x:Name="PcFanCurveSlidersPanel">
-                                            <DockPanel Margin="0,0,0,10">
-                                                <TextBlock Text="Temp Source:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <Button x:Name="BtnPcSrcMax" Content="Max (GPU+CPU)" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="max"/>
-                                                    <Button x:Name="BtnPcSrcGpu" Content="GPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Margin="0,0,5,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
-                                                    <Button x:Name="BtnPcSrcCpu" Content="CPU Temp" Style="{StaticResource GhostButton}" Padding="8,4" FontSize="11" Click="BtnPcFanSource_Click" Tag="cpu"/>
-                                                </StackPanel>
+                                            <DockPanel Margin="0,10,0,4">
+                                                <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                <TextBlock x:Name="LblClockSlider" Text="Stock" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA" HorizontalAlignment="Right"/>
                                             </DockPanel>
+                                            <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
 
-                                            <TextBlock x:Name="LblPcFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
-                                            <Slider x:Name="SliderPcFanLow" Minimum="20" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                            <DockPanel Margin="0,10,0,4">
+                                                <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                <TextBlock x:Name="LblPowerSlider" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                                            </DockPanel>
+                                            <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
 
-                                            <TextBlock x:Name="LblPcFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
-                                            <Slider x:Name="SliderPcFanMid" Minimum="35" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                            <DockPanel Margin="0,10,0,4">
+                                                <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                <TextBlock x:Name="LblMemOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
+                                            </DockPanel>
+                                            <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
 
-                                            <TextBlock x:Name="LblPcFanHigh" Text="Heavy (80°C → 90%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
-                                            <Slider x:Name="SliderPcFanHigh" Minimum="50" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="PcFanSlider_Changed"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                                <Button Content="Save to Undervolting Card" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnSaveCustomProfile_Click"/>
+                                                <Button Content="Apply Only" Style="{StaticResource GhostButton}" Click="BtnApplyCustomTuning_Click"/>
+                                            </StackPanel>
+
+                                            <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,12,0,0"/>
                                         </StackPanel>
+                                    </Border>
 
-                                        <!-- Detected Motherboard Fan Headers (Click row to edit individually; button toggles BIOS Auto) -->
-                                        <TextBlock Text="Connected Fans (click row to edit/rename · button toggles BIOS Auto)" FontSize="11" Foreground="#64748B" Margin="0,12,0,6"/>
-                                        <StackPanel x:Name="PcFanChannelsPanel"/>
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-
-                            <!-- Custom Profile Builder + Startup Watchdog Row -->
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="1.2*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="1*"/>
-                                </Grid.ColumnDefinitions>
-
-                                <!-- Custom Profile Builder & Manual Sliders -->
-                                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <TextBlock Text="Create Custom Profile" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                        <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,0,0,12" TextWrapping="Wrap"/>
-
-                                        <DockPanel Margin="0,0,0,12">
-                                            <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <TextBox x:Name="TxtCustomProfileName" Style="{StaticResource DarkTextBox}" Text="" ToolTip="e.g. BF6 Cool, Silent Night, Max OC"/>
-                                        </DockPanel>
-
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                            <TextBlock x:Name="LblVfOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
-                                        </DockPanel>
-                                        <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
-
-                                        <DockPanel Margin="0,10,0,4">
-                                            <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
-                                            <TextBlock x:Name="LblClockSlider" Text="Stock" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA" HorizontalAlignment="Right"/>
-                                        </DockPanel>
-                                        <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
-
-                                        <DockPanel Margin="0,10,0,4">
-                                            <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
-                                            <TextBlock x:Name="LblPowerSlider" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
-                                        </DockPanel>
-                                        <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
-
-                                        <DockPanel Margin="0,10,0,4">
-                                            <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                            <TextBlock x:Name="LblMemOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
-                                        </DockPanel>
-                                        <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
-
-                                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                                            <Button Content="Save to Undervolting Card" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnSaveCustomProfile_Click"/>
-                                            <Button Content="Apply Only" Style="{StaticResource GhostButton}" Click="BtnApplyCustomTuning_Click"/>
+                                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,12">
+                                                <Button DockPanel.Dock="Right" Content="Save Current" Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5" Margin="8,0,0,0" Click="BtnSaveStartupProfile_Click"/>
+                                                <TextBlock Text="Startup &amp; Watchdog" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                            <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved profile (30s watchdog)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                            <CheckBox x:Name="ChkAdaptiveGuard" Content="Self-healing GPU crash guard (-15 MHz)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
+                                            <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="11.5" Foreground="#64748B" TextWrapping="Wrap"/>
                                         </StackPanel>
-
-                                        <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,12,0,0"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- Startup & Watchdog Card -->
-                                <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <DockPanel Margin="0,0,0,12">
-                                            <Button DockPanel.Dock="Right" Content="Save Current" Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5" Margin="8,0,0,0" Click="BtnSaveStartupProfile_Click"/>
-                                            <TextBlock Text="Startup &amp; Watchdog" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        </DockPanel>
-                                        <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                        <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved profile (30s watchdog)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                        <CheckBox x:Name="ChkAdaptiveGuard" Content="Self-healing GPU crash guard (-15 MHz)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
-                                        <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="11.5" Foreground="#64748B" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
+                                    </Border>
+                                </Grid>
+                            </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
 
