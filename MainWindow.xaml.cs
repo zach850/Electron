@@ -57,6 +57,7 @@ public partial class MainWindow : Window
             ShowToast(msg, isError: false);
         });
         PreviewKeyDown += MainWindow_PreviewKeyDown;
+        Deactivated += (_, _) => CancelHotkeyRecordingIfActive();
 
         SourceInitialized += (_, _) =>
         {
@@ -1910,43 +1911,64 @@ public partial class MainWindow : Window
     private void BtnTestCornerHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
     private void BtnTestFullOverlay_Click(object sender, RoutedEventArgs e) => _app.ToggleFullOverlay(fromUiButton: true);
 
-    private void BtnRecordHudKey_Click(object sender, RoutedEventArgs e)
+    private void BeginHotkeyRecording(string target, string label)
     {
-        _recordingHotkeyTarget = "hud";
+        // Clicking the same button while recording cancels cleanly
+        if (_recordingHotkeyTarget == target)
+        {
+            CancelHotkeyRecordingIfActive();
+            return;
+        }
+        _recordingHotkeyTarget = target;
+        // Temporarily unregister global hotkeys so pressing F9 / Alt+E isn't intercepted by Windows!
+        _app.Hotkeys.UnregisterAll();
+        Focus();
         RefreshOverlayUi();
-        ShowToast("Press your new Mini HUD hotkey (e.g. Alt+Shift+O or F9), or ESC to cancel.");
+        ShowToast($"Press any F-key, Insert/Home/Numpad, or Alt/Ctrl/Shift + key for {label} (ESC to cancel).");
     }
 
-    private void BtnRecordPanelKey_Click(object sender, RoutedEventArgs e)
+    private void CancelHotkeyRecordingIfActive()
     {
-        _recordingHotkeyTarget = "panel";
+        if (_recordingHotkeyTarget == null) return;
+        _recordingHotkeyTarget = null;
+        _app.RegisterConfiguredHotkeys();
         RefreshOverlayUi();
-        ShowToast("Press your new Full Panel hotkey (e.g. Alt+Shift+G or F10), or ESC to cancel.");
     }
+
+    private void BtnRecordHudKey_Click(object sender, RoutedEventArgs e) => BeginHotkeyRecording("hud", "Corner Mini HUD");
+
+    private void BtnRecordPanelKey_Click(object sender, RoutedEventArgs e) => BeginHotkeyRecording("panel", "Full Data Panel");
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (_recordingHotkeyTarget == null) return;
         e.Handled = true;
 
-        if (e.Key == Key.Escape)
+        var rawKey = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (rawKey == Key.Escape)
         {
-            _recordingHotkeyTarget = null;
-            RefreshOverlayUi();
+            CancelHotkeyRecordingIfActive();
+            ShowToast("Hotkey change cancelled.");
             return;
         }
 
-        string? combo = HotkeyManager.FormatKeyEvent(e);
-        if (combo == null) return;
+        string? combo = HotkeyManager.FormatKeyEvent(e, out bool needsModifier);
+        if (combo == null)
+        {
+            if (needsModifier)
+                ShowToast("Hold Alt, Ctrl, or Shift with letters/numbers (e.g. Alt+G), or press F1–F24 / Insert / Home / Numpad.", isError: true);
+            return;
+        }
 
-        if (_recordingHotkeyTarget == "hud")
+        string target = _recordingHotkeyTarget;
+        if (target == "hud")
             _app.Store.Settings.Overlay.HudHotkey = combo;
         else
             _app.Store.Settings.Overlay.PanelHotkey = combo;
 
         _recordingHotkeyTarget = null;
         _app.ApplyOverlayConfig();
-        ShowToast($"Saved shortcut: {combo}");
+        ShowToast($"Saved shortcut: {combo} ({_app.HotkeyStatusMessage})", isError: _app.HotkeyStatusMessage.Contains("conflict", StringComparison.OrdinalIgnoreCase));
     }
 
     private void SetHotkeyPreset(string hud, string panel)

@@ -105,10 +105,26 @@ public sealed class HotkeyManager : IDisposable
                 case "shift": modifiers |= MOD_SHIFT; break;
                 case "win":
                 case "super": modifiers |= MOD_WIN; break;
+                case "~":
+                case "`":
+                case "tilde": key = Key.Oem3; break;
+                case "ins": key = Key.Insert; break;
+                case "del": key = Key.Delete; break;
+                case "pgup": key = Key.PageUp; break;
+                case "pgdn": key = Key.PageDown; break;
+                case "num*": key = Key.Multiply; break;
+                case "num+": key = Key.Add; break;
+                case "num-": key = Key.Subtract; break;
+                case "num/": key = Key.Divide; break;
+                case "num.": key = Key.Decimal; break;
                 default:
                     if (p.Length == 1 && char.IsDigit(p[0]))
                     {
                         key = Key.D0 + (p[0] - '0');
+                    }
+                    else if (p.Length == 4 && p.StartsWith("num", StringComparison.OrdinalIgnoreCase) && char.IsDigit(p[3]))
+                    {
+                        key = Key.NumPad0 + (p[3] - '0');
                     }
                     else if (Enum.TryParse<Key>(p, ignoreCase: true, out var parsed))
                     {
@@ -123,12 +139,22 @@ public sealed class HotkeyManager : IDisposable
         return virtualKey != 0;
     }
 
-    public static string? FormatKeyEvent(KeyEventArgs e)
+    public static bool IsModifierKey(Key key) => key is
+        Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
+        or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.None;
+
+    public static bool IsStandaloneAllowedKey(Key key) =>
+        (key >= Key.F1 && key <= Key.F24) ||
+        (key >= Key.NumPad0 && key <= Key.NumPad9) ||
+        key is Key.Insert or Key.Home or Key.End or Key.PageUp or Key.PageDown
+            or Key.Pause or Key.Scroll or Key.Oem3
+            or Key.Multiply or Key.Add or Key.Subtract or Key.Divide or Key.Decimal;
+
+    public static string? FormatKeyEvent(KeyEventArgs e, out bool needsModifier)
     {
+        needsModifier = false;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin
-            or Key.Escape or Key.None)
+        if (IsModifierKey(key) || key == Key.Escape)
             return null;
 
         var mods = Keyboard.Modifiers;
@@ -137,11 +163,27 @@ public sealed class HotkeyManager : IDisposable
         if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
         if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
 
-        // Allow bare F-keys (F1..F12), otherwise require at least one modifier
-        bool isFKey = key >= Key.F1 && key <= Key.F12;
-        if (parts.Count == 0 && !isFKey) return null;
+        // Allow standalone F1..F24, Insert, Home, End, PgUp/PgDn, Pause, ~, and Numpad keys;
+        // regular typing letters/numbers require a modifier so they don't break typing/gaming!
+        if (parts.Count == 0 && !IsStandaloneAllowedKey(key))
+        {
+            needsModifier = true;
+            return null;
+        }
 
-        string keyStr = key.ToString();
+        string keyStr = key switch
+        {
+            Key.Oem3 => "~",
+            Key.PageUp => "PgUp",
+            Key.PageDown => "PgDn",
+            Key.Multiply => "Num*",
+            Key.Add => "Num+",
+            Key.Subtract => "Num-",
+            Key.Divide => "Num/",
+            Key.Decimal => "Num.",
+            >= Key.NumPad0 and <= Key.NumPad9 => $"Num{(int)(key - Key.NumPad0)}",
+            _ => key.ToString(),
+        };
         if (keyStr.Length == 2 && keyStr[0] == 'D' && char.IsDigit(keyStr[1]))
             keyStr = keyStr[1].ToString();
 
