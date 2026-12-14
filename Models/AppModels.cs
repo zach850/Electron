@@ -319,23 +319,6 @@ public sealed class GameSessionRecord
     public double EnergyWh => Math.Round(AvgPowerW * (DurationSeconds / 3600.0), 2);
 }
 
-public sealed class ProfileBenchmarkEntry
-{
-    public string GameName { get; init; } = "Live Load";
-    public string ProfileId { get; init; } = "stock";
-    public string ProfileLabel { get; init; } = "Stock";
-    public double AvgFps { get; init; }
-    public double OnePercentLowFps { get; init; }
-    public double AvgPowerW { get; init; }
-    public int AvgTempC { get; init; }
-    public int AvgClockMhz { get; init; }
-    public int AvgVoltageMv { get; init; }
-    public int SampleCount { get; init; }
-    public int DurationSeconds { get; init; }
-    public bool IsManual15s { get; init; }
-    public DateTime CapturedAt { get; init; } = DateTime.Now;
-}
-
 public sealed class CustomGpuProfile
 {
     public string Id { get; set; } = "";

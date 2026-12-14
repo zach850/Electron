@@ -154,18 +154,6 @@ public partial class InGameOverlayWindow : Window
         BtnOvQuiet.Content = "Quiet";
         BtnOvBalanced.Content = "Balanced";
         BtnOvMax.Content = "Max Power";
-
-        var bench = _app.ProfileBenchmark;
-        if (bench.IsRunning)
-        {
-            BtnOvBench.Content = $"Sampling ({bench.RemainingSeconds}s)";
-            TxtQuickStatus.Text = $"Recording {bench.ActiveProfileLabel} ({bench.RemainingSeconds}s left) — press ESC to keep playing";
-            TxtQuickStatus.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-        }
-        else
-        {
-            BtnOvBench.Content = "Benchmark 15s";
-        }
     }
 
     private static void RenderGraph(System.Windows.Controls.Canvas canvas, System.Windows.Shapes.Polyline line,
@@ -199,15 +187,6 @@ public partial class InGameOverlayWindow : Window
     private void BtnQuiet_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("quiet-uv");
     private void BtnBalanced_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("balanced-uv");
     private void BtnMax_Click(object sender, RoutedEventArgs e) => ApplyOverlayProfile("max-power");
-    private void BtnBench_Click(object sender, RoutedEventArgs e)
-    {
-        var (started, msg) = _app.StartProfileBenchmark();
-        SyncOverlayProfileButtons();
-        TxtQuickStatus.Text = msg;
-        TxtQuickStatus.Foreground = started
-            ? new SolidColorBrush(Color.FromRgb(34, 211, 238))
-            : new SolidColorBrush(Color.FromRgb(245, 158, 11));
-    }
     private void BtnToggleHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
     private void BtnClose_Click(object sender, RoutedEventArgs e)
     {

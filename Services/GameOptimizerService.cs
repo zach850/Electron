@@ -350,8 +350,6 @@ public sealed class GameOptimizerService
     public List<ProfileFpsForecast> EstimateAllProfiles(
         TelemetrySnapshot t,
         NvmlService nvml,
-        ProfileBenchmarkService bench,
-        string? gameName,
         string activeProfileId,
         IReadOnlyList<CustomGpuProfile>? customProfiles = null)
     {

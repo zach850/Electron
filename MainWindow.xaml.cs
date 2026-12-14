@@ -48,12 +48,6 @@ public partial class MainWindow : Window
             HighlightOptimizationGoal();
             UpdateNowPlayingOptimizerUi();
         });
-        _app.ProfileBenchmark.StateChanged += () => Dispatcher.BeginInvoke(() =>
-        {
-            RenderProfileBenchmarkTable();
-            _lastOptimizerSig = "";
-            UpdateNowPlayingOptimizerUi();
-        });
         _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
         _app.CrashGuard.GuardAdjusted += msg => Dispatcher.BeginInvoke(() =>
@@ -81,7 +75,6 @@ public partial class MainWindow : Window
         RenderSavedCustomProfiles();
         SelectTuningSubTab("fans");
         HighlightOptimizationGoal();
-        RenderProfileBenchmarkTable();
         HighlightChartMode();
         SelectTab("overview");
         _initializing = false;
@@ -651,171 +644,10 @@ public partial class MainWindow : Window
         ShowToast(res.Message, !res.Ok);
     }
 
-    private void BtnRunProfileBench_Click(object sender, RoutedEventArgs e)
-    {
-        var (started, msg) = _app.StartProfileBenchmark();
-        ShowToast(msg, isError: !started && !msg.StartsWith("Cancelled"));
-    }
-
-    private void BtnClearProfileBench_Click(object sender, RoutedEventArgs e)
-    {
-        _app.ProfileBenchmark.ClearEntries();
-        ShowToast("Cleared profile benchmark table.");
-    }
-
-    private void RenderProfileBenchmarkTable()
-    {
-        var bench = _app.ProfileBenchmark;
-        var entries = bench.GetEntries();
-        bool hasGame = _app.ActiveGame != null || _app.LatestTelemetry.FpsCurrent >= 10;
-
-        // Keep Overview ultra-clean on desktop: only show In-Game Profile Comparison while gaming or when real game runs exist!
-        ProfileBenchCard.Visibility = (hasGame || entries.Count > 0 || bench.IsRunning)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        if (ProfileBenchCard.Visibility != Visibility.Visible) return;
-
-        BtnRunProfileBench.IsEnabled = hasGame || bench.IsRunning;
-
-        if (bench.IsRunning)
-        {
-            int left = bench.RemainingSeconds;
-            BtnRunProfileBench.Content = $"Stop ({left}s)";
-            TxtBenchStatus.Text = $"  •  Recording 15s snapshot for {bench.ActiveProfileLabel} in {bench.ActiveGameName} ({left}s left)...";
-            TxtBenchStatus.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-            BenchProgressBar.Visibility = Visibility.Visible;
-            BenchProgressBar.Value = bench.ElapsedSeconds;
-        }
-        else
-        {
-            BtnRunProfileBench.Content = "15s Snapshot";
-            BenchProgressBar.Visibility = Visibility.Collapsed;
-            if (entries.Count == 0)
-            {
-                TxtBenchStatus.Text = "  •  Auto-comparing profiles as you play — switch profiles anytime to compare real FPS, Watts & Temp";
-                TxtBenchStatus.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
-            }
-            else
-            {
-                TxtBenchStatus.Text = $"  •  Live in-game comparison ({entries.Count} profile{(entries.Count == 1 ? "" : "s")} measured)";
-                TxtBenchStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-            }
-        }
-
-        ProfileBenchRowsPanel.Children.Clear();
-        if (entries.Count == 0) return;
-
-        // Compact table header
-        Grid MakeRowGrid()
-        {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) }); // Profile / Game
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star) }); // Avg FPS
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star) }); // 1% Low
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.65, GridUnitType.Star) }); // Watts
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.55, GridUnitType.Star) }); // Temp
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) }); // Clock / mV
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) }); // vs Stock
-            return g;
-        }
-
-        void AddCell(Grid g, int col, string text, Color color, FontWeight? weight = null, HorizontalAlignment align = HorizontalAlignment.Left)
-        {
-            var tb = new TextBlock
-            {
-                Text = text,
-                FontSize = 11.5,
-                FontWeight = weight ?? FontWeights.Normal,
-                Foreground = new SolidColorBrush(color),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = align,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            Grid.SetColumn(tb, col);
-            g.Children.Add(tb);
-        }
-
-        var hdr = MakeRowGrid();
-        hdr.Margin = new Thickness(10, 0, 10, 6);
-        var muted = Color.FromRgb(100, 116, 139);
-        AddCell(hdr, 0, "PROFILE", muted, FontWeights.Bold);
-        AddCell(hdr, 1, "AVG FPS", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        AddCell(hdr, 2, "1% LOW", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        AddCell(hdr, 3, "WATTS", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        AddCell(hdr, 4, "TEMP", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        AddCell(hdr, 5, "CLOCK / mV", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        AddCell(hdr, 6, "VS STOCK", muted, FontWeights.Bold, HorizontalAlignment.Right);
-        ProfileBenchRowsPanel.Children.Add(hdr);
-
-        foreach (var e in entries)
-        {
-            bool isCurrent = e.ProfileId == NvmlService.NormalizeProfileId(_app.OptimizationGoal);
-            var rowBorder = new Border
-            {
-                Background = new SolidColorBrush(isCurrent ? Color.FromRgb(14, 29, 46) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(isCurrent ? Color.FromRgb(34, 211, 238) : Color.FromRgb(28, 38, 57)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 0, 5),
-            };
-
-            var row = MakeRowGrid();
-            Color profColor = e.ProfileId switch
-            {
-                "quiet-uv" => Color.FromRgb(56, 189, 248),
-                "balanced-uv" => Color.FromRgb(52, 211, 153),
-                "max-power" => Color.FromRgb(167, 139, 250),
-                _ => Color.FromRgb(226, 232, 240),
-            };
-            string durTxt = e.DurationSeconds >= 60
-                ? $"{e.DurationSeconds / 60}m {e.DurationSeconds % 60:D2}s"
-                : $"{e.DurationSeconds}s";
-            AddCell(row, 0, $"{e.ProfileLabel}  ·  {e.GameName} ({durTxt})", profColor, FontWeights.SemiBold);
-            AddCell(row, 1, e.AvgFps > 0 ? $"{e.AvgFps:F1}" : "—", Color.FromRgb(248, 250, 252), FontWeights.SemiBold, HorizontalAlignment.Right);
-            AddCell(row, 2, e.OnePercentLowFps > 0 ? $"{e.OnePercentLowFps:F1}" : "—", Color.FromRgb(203, 213, 225), null, HorizontalAlignment.Right);
-            AddCell(row, 3, $"{e.AvgPowerW:F0}W", Color.FromRgb(248, 250, 252), null, HorizontalAlignment.Right);
-            AddCell(row, 4, $"{e.AvgTempC}°C", e.AvgTempC >= 78 ? Color.FromRgb(245, 158, 11) : Color.FromRgb(52, 211, 153), null, HorizontalAlignment.Right);
-            AddCell(row, 5, e.AvgVoltageMv > 0 ? $"{e.AvgClockMhz} · {e.AvgVoltageMv}mV" : $"{e.AvgClockMhz} MHz", Color.FromRgb(148, 163, 184), null, HorizontalAlignment.Right);
-
-            string deltaTxt = "Baseline";
-            Color deltaCol = Color.FromRgb(100, 116, 139);
-            if (e.ProfileId != "stock")
-            {
-                var baseline = bench.FindStockBaseline(e.GameName);
-                if (baseline != null)
-                {
-                    var parts = new List<string>();
-                    double dFps = e.AvgFps - baseline.AvgFps;
-                    double dW = e.AvgPowerW - baseline.AvgPowerW;
-                    int dTemp = e.AvgTempC - baseline.AvgTempC;
-                    if (e.AvgFps > 0 && baseline.AvgFps > 0)
-                        parts.Add($"{dFps:+0.0;-0.0;0.0} FPS");
-                    parts.Add($"{dW:+0;-0;0}W");
-                    if (dTemp != 0) parts.Add($"{dTemp:+0;-0}°C");
-                    deltaTxt = string.Join(" · ", parts);
-                    deltaCol = dFps >= -1.0 ? Color.FromRgb(52, 211, 153) : Color.FromRgb(245, 158, 11);
-                }
-                else
-                {
-                    deltaTxt = "Record Stock to compare";
-                }
-            }
-            AddCell(row, 6, deltaTxt, deltaCol, FontWeights.SemiBold, HorizontalAlignment.Right);
-
-            rowBorder.Child = row;
-            ProfileBenchRowsPanel.Children.Add(rowBorder);
-        }
-    }
-
     private void UpdateNowPlayingOptimizerUi()
     {
         var game = _app.ActiveGame;
         var plan = _app.GameOptimizer.BuildPlan(game, _app.LatestTelemetry, _app.OptimizationGoal);
-
-        bool benchShouldShow = game != null || _app.LatestTelemetry.FpsCurrent >= 10 || _app.ProfileBenchmark.IsRunning || _app.ProfileBenchmark.GetEntries().Count > 0;
-        if ((ProfileBenchCard.Visibility == Visibility.Visible) != benchShouldShow)
-            RenderProfileBenchmarkTable();
 
         if (game != null)
         {
@@ -847,7 +679,7 @@ public partial class MainWindow : Window
         TxtOptimizerDiagnosis.Text = $"{plan.LiveDiagnosis}   ({vfStr}{memStr}{voltStr})";
 
         var customProfiles = _app.Store.Settings.CustomProfiles;
-        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.ProfileBenchmark, game?.Name, _app.OptimizationGoal, customProfiles);
+        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.OptimizationGoal, customProfiles);
         bool isCustomActive = customProfiles.Any(c => c.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase));
         string activeProf = isCustomActive ? _app.OptimizationGoal : NvmlService.NormalizeProfileId(_app.OptimizationGoal);
         string sig = $"{game?.Name}|{activeProf}|{string.Join(";", forecasts.Select(f => f.ProfileId + f.Label + f.PrimaryFpsText + f.SubText))}";

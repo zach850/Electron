@@ -159,8 +159,7 @@
                         <Button x:Name="BtnOvStock" Content="Stock" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnStock_Click"/>
                         <Button x:Name="BtnOvQuiet" Content="Quiet" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnQuiet_Click"/>
                         <Button x:Name="BtnOvBalanced" Content="Balanced" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,6,0" Click="BtnBalanced_Click"/>
-                        <Button x:Name="BtnOvMax" Content="Max Power" Style="{StaticResource GhostButton}" Padding="10,5" Margin="0,0,10,0" Click="BtnMax_Click"/>
-                        <Button x:Name="BtnOvBench" Content="Benchmark 15s" Style="{StaticResource PrimaryButton}" Padding="11,5" Click="BtnBench_Click"/>
+                        <Button x:Name="BtnOvMax" Content="Max Power" Style="{StaticResource GhostButton}" Padding="10,5" Click="BtnMax_Click"/>
                     </StackPanel>
                     <TextBlock x:Name="TxtQuickStatus" DockPanel.Dock="Right" Text="Click outside or press ESC to return to game"
                                FontSize="11" Foreground="#64748B" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Margin="10,0,0,0"/>

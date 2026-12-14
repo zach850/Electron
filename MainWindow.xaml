@@ -226,7 +226,7 @@
                             </Border>
 
                             <!-- Compact Now Playing & Unified 4-Profile Switcher -->
-                            <Border x:Name="NowPlayingCard" Style="{StaticResource CardBorder}" Margin="0,0,0,18">
+                            <Border x:Name="NowPlayingCard" Style="{StaticResource CardBorder}">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,10">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -242,27 +242,6 @@
                                                FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
 
                                     <UniformGrid x:Name="OptimizerTipsGrid" Columns="4"/>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Real 15-Second In-Game Profile Benchmark Comparison -->
-                            <Border x:Name="ProfileBenchCard" Style="{StaticResource CardBorder}">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,10">
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Button x:Name="BtnRunProfileBench" Content="Benchmark 15s" Style="{StaticResource PrimaryButton}" Padding="12,5" FontSize="11.5" Margin="0,0,6,0" Click="BtnRunProfileBench_Click"/>
-                                            <Button x:Name="BtnClearProfileBench" Content="Clear" Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5" Click="BtnClearProfileBench_Click"/>
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <TextBlock Text="Profile Benchmark Comparison" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="TxtBenchStatus" Text="  •  Record 15s on Stock, then switch profiles to compare real FPS, Watts &amp; Temp" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DockPanel>
-
-                                    <ProgressBar x:Name="BenchProgressBar" Height="4" Minimum="0" Maximum="15" Value="0" Visibility="Collapsed"
-                                                 Foreground="#22D3EE" Background="#1E293B" BorderThickness="0" Margin="0,0,0,10"/>
-
-                                    <StackPanel x:Name="ProfileBenchRowsPanel"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

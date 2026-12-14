@@ -38,7 +38,6 @@ public partial class App : System.Windows.Application
     public UeConfigOptimizerService UeConfigOptimizer { get; private set; } = null!;
     public AdaptiveCrashGuardService CrashGuard { get; private set; } = null!;
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
-    public ProfileBenchmarkService ProfileBenchmark { get; private set; } = null!;
 
     public List<UeGameConfigInfo> UeConfigs { get; private set; } = new();
 
@@ -178,8 +177,6 @@ public partial class App : System.Windows.Application
         NvidiaDrs = new NvidiaDrsService();
         UeConfigOptimizer = new UeConfigOptimizerService();
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
-        ProfileBenchmark = new ProfileBenchmarkService();
-        ProfileBenchmark.StateChanged += () => Dispatcher.BeginInvoke(SyncPresentMonDemand);
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
             Nvml,
@@ -332,7 +329,7 @@ public partial class App : System.Windows.Application
                             || CornerHud.IsVisible
                             || FullOverlay.IsVisible;
 
-        if (!anyUiVisible && !SessionLogger.IsRecording && !ProfileBenchmark.IsRunning)
+        if (!anyUiVisible && !SessionLogger.IsRecording)
         {
             // Zero-waste tray mode: only touch NVML/SuperIO every 3s if a custom GPU or PC fan curve is actively driving fans
             if (!Nvml.FanCurve.Enabled && !PcFans.Config.Enabled) return;
@@ -340,9 +337,9 @@ public partial class App : System.Windows.Application
             if (_idleTickCounter % 3 != 0) return;
         }
 
-        // Ultra-low-overhead gaming mode: when a game is running and neither Overlay nor 15s Benchmark is active,
+        // Ultra-low-overhead gaming mode: when a game is running and no Overlay is visible,
         // poll NVML/NVAPI/CPU every 3 seconds instead of every 1s (cuts NVIDIA RM driver lock IOCTLs by 67%!).
-        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible && !ProfileBenchmark.IsRunning;
+        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible;
         _gameDetectTick++;
         if (inGameQuietPoll && _gameDetectTick % 3 != 0)
             return;
@@ -351,7 +348,6 @@ public partial class App : System.Windows.Application
         LatestTelemetry = snap;
         PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsFanDisplayVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
-        ProfileBenchmark.RecordTick(snap, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), ActiveGame?.Name ?? snap.ActivePresentProcess);
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);
 
         // Detect active running game every 6 ticks (cuts Process.GetProcesses OS snapshots in half!)
@@ -373,7 +369,7 @@ public partial class App : System.Windows.Application
             // Zero-FPS-loss rule: when a game is running and MainWindow sits open on a 2nd monitor,
             // only redraw MainWindow every 3s!
             bool mainVisible = MainWin.IsVisible && MainWin.WindowState != WindowState.Minimized;
-            if (mainVisible && (ActiveGame == null || ProfileBenchmark.IsRunning || _gameDetectTick % 3 == 0))
+            if (mainVisible && (ActiveGame == null || _gameDetectTick % 3 == 0))
             {
                 TelemetryUpdated?.Invoke(snap);
             }
@@ -419,24 +415,6 @@ public partial class App : System.Windows.Application
             ProfileChanged?.Invoke(norm);
         }
         return res;
-    }
-
-    public (bool Started, string Message) StartProfileBenchmark()
-    {
-        if (ProfileBenchmark.IsRunning)
-        {
-            ProfileBenchmark.CancelCapture();
-            return (false, "Cancelled 15s snapshot.");
-        }
-        string? game = ActiveGame?.Name ?? LatestTelemetry.ActivePresentProcess;
-        if (string.IsNullOrWhiteSpace(game) || LatestTelemetry.FpsCurrent < 10)
-            return (false, "Launch a game first — Profile Comparison only records real in-game FPS (never desktop idle).");
-
-        string activeId = OptimizationGoal;
-        string label = GetProfileDisplayName(activeId);
-        ProfileBenchmark.StartCapture(activeId, label, game, ProfileBenchmarkService.DefaultDurationSeconds);
-        SyncPresentMonDemand();
-        return (true, $"Recording 15s snapshot for {label} in {game} — play normally!");
     }
 
     public (bool HudOk, bool PanelOk) RegisterConfiguredHotkeys()
