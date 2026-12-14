@@ -314,8 +314,6 @@
                                     <Border Grid.Column="0" Style="{StaticResource CardBorder}" BorderBrush="#1A3A4F">
                                         <StackPanel>
                                             <DockPanel Margin="0,0,0,5">
-                                                <CheckBox x:Name="ChkFanCurve" DockPanel.Dock="Right" Content="" Style="{StaticResource ToggleSwitch}"
-                                                          VerticalAlignment="Center" Margin="8,0,0,0" Checked="ChkFanCurve_Changed" Unchecked="ChkFanCurve_Changed"/>
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                     <TextBlock Text="GPU Fan" FontSize="15.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
                                                     <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
@@ -325,16 +323,8 @@
                                             </DockPanel>
                                             <TextBlock x:Name="TxtGpuFanLive" Text="RTX GPU · Auto BIOS · 0% · 0°C" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10"/>
 
-                                            <!-- 1-Click GPU Fan Presets -->
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                                <TextBlock Text="Preset:" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                <Button Content="Silent" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Margin="0,0,5,0" Click="BtnGpuFanPreset_Click" Tag="silent"/>
-                                                <Button Content="Balanced" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Margin="0,0,5,0" Click="BtnGpuFanPreset_Click" Tag="balanced"/>
-                                                <Button Content="Cool" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Click="BtnGpuFanPreset_Click" Tag="cool"/>
-                                            </StackPanel>
-
                                             <!-- Live Mini GPU Fan Curve Preview -->
-                                            <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="90" Padding="8,6" Margin="0,0,0,12">
+                                            <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="90" Padding="8,6" Margin="0,0,0,10">
                                                 <Grid>
                                                     <Canvas x:Name="GpuFanCurveCanvas" ClipToBounds="True">
                                                         <Polyline x:Name="GpuFanCurveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeLineJoin="Round"/>
@@ -347,16 +337,22 @@
                                                 </Grid>
                                             </Border>
 
+                                            <!-- 1-Click Mode & Preset Bar (Auto = Factory BIOS, or Silent/Balanced/Cool) -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                <Button x:Name="BtnGpuPresetAuto" Content="Auto" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnGpuFanPreset_Click" Tag="auto" ToolTip="Restore GPU factory BIOS fan control"/>
+                                                <Button x:Name="BtnGpuPresetSilent" Content="Silent" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnGpuFanPreset_Click" Tag="silent"/>
+                                                <Button x:Name="BtnGpuPresetBalanced" Content="Balanced" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnGpuFanPreset_Click" Tag="balanced"/>
+                                                <Button x:Name="BtnGpuPresetCool" Content="Cool" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnGpuFanPreset_Click" Tag="cool"/>
+                                            </StackPanel>
+
                                             <TextBlock x:Name="LblFanLow" Text="Low (45°C → 35%)" FontSize="12" Foreground="#CBD5E1" Margin="0,0,0,3"/>
                                             <Slider x:Name="SliderFanLow" Minimum="30" Maximum="70" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
 
-                                            <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,10,0,3"/>
+                                            <TextBlock x:Name="LblFanMid" Text="Gaming (65°C → 60%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
                                             <Slider x:Name="SliderFanMid" Minimum="40" Maximum="90" Value="60" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
 
-                                            <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12" Foreground="#CBD5E1" Margin="0,10,0,3"/>
+                                            <TextBlock x:Name="LblFanHigh" Text="Heavy (78°C → 85%)" FontSize="12" Foreground="#CBD5E1" Margin="0,8,0,3"/>
                                             <Slider x:Name="SliderFanHigh" Minimum="55" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="FanSlider_Changed"/>
-
-                                            <TextBlock Text="Auto-restores GPU BIOS fan curve when off or on exit." FontSize="11" Foreground="#64748B" Margin="0,10,0,0"/>
                                         </StackPanel>
                                     </Border>
 
@@ -364,11 +360,6 @@
                                     <Border Grid.Column="2" Style="{StaticResource CardBorder}" BorderBrush="#184238">
                                         <StackPanel>
                                             <DockPanel Margin="0,0,0,5">
-                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Button Content="Rescan" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="0,0,8,0" Click="BtnRescanPcFans_Click"/>
-                                                    <CheckBox x:Name="ChkPcFanCurve" Content="" Style="{StaticResource ToggleSwitch}"
-                                                              VerticalAlignment="Center" Checked="ChkPcFanCurve_Changed" Unchecked="ChkPcFanCurve_Changed"/>
-                                                </StackPanel>
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                     <TextBlock Text="PC &amp; Case Fans" FontSize="15.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
                                                     <Border Background="#0C2E24" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="5" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
@@ -378,15 +369,15 @@
                                             </DockPanel>
                                             <TextBlock x:Name="TxtPcFanLive" Text="Motherboard Super I/O • Auto BIOS" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,10" TextTrimming="CharacterEllipsis"/>
 
-                                            <!-- Editing Target & Per-Fan Mode Bar -->
-                                            <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="9,6" Margin="0,0,0,10">
+                                            <!-- Per-Fan Editor Bar (Only shown when an individual fan header is clicked below!) -->
+                                            <Border x:Name="PcFanEditHeaderBox" Visibility="Collapsed" Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="8" Padding="9,6" Margin="0,0,0,10">
                                                 <StackPanel>
                                                     <DockPanel>
-                                                        <Button x:Name="BtnPcFanBackShared" DockPanel.Dock="Right" Visibility="Collapsed" Content="← All (Shared)" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
-                                                        <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: All Shared Fans" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
+                                                        <Button x:Name="BtnPcFanBackShared" DockPanel.Dock="Right" Content="← All Fans" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Click="BtnPcFanBackShared_Click"/>
+                                                        <TextBlock x:Name="TxtPcFanEditTarget" Text="Editing: PC Fan" FontSize="11.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
                                                     </DockPanel>
 
-                                                    <StackPanel x:Name="PcFanIndividualPanel" Visibility="Collapsed" Margin="0,7,0,0">
+                                                    <StackPanel x:Name="PcFanIndividualPanel" Margin="0,7,0,0">
                                                         <DockPanel Margin="0,0,0,7">
                                                             <Button DockPanel.Dock="Right" Content="Rename" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="10.5" Margin="6,0,0,0" Click="BtnPcFanSaveName_Click"/>
                                                             <TextBox x:Name="TxtPcFanRename" Style="{StaticResource DarkTextBox}" Padding="8,4" FontSize="11.5" ToolTip="Custom fan label (e.g. Kraken Rad, Front Intake)"/>
@@ -428,13 +419,14 @@
                                             <StackPanel x:Name="PcFanCurveSlidersPanel">
                                                 <DockPanel Margin="0,0,0,8">
                                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                                        <Button Content="Silent" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanPreset_Click" Tag="silent"/>
-                                                        <Button Content="Balanced" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanPreset_Click" Tag="balanced"/>
-                                                        <Button Content="Cool" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Click="BtnPcFanPreset_Click" Tag="cool"/>
+                                                        <Button x:Name="BtnPcPresetAuto" Content="Auto" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="BtnPcFanPreset_Click" Tag="auto" ToolTip="Restore motherboard BIOS fan control"/>
+                                                        <Button x:Name="BtnPcPresetSilent" Content="Silent" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="BtnPcFanPreset_Click" Tag="silent"/>
+                                                        <Button x:Name="BtnPcPresetBalanced" Content="Balanced" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="BtnPcFanPreset_Click" Tag="balanced"/>
+                                                        <Button x:Name="BtnPcPresetCool" Content="Cool" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Click="BtnPcFanPreset_Click" Tag="cool"/>
                                                     </StackPanel>
                                                     <StackPanel Orientation="Horizontal">
-                                                        <Button x:Name="BtnPcSrcMax" Content="Max" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanSource_Click" Tag="max" ToolTip="Max of GPU &amp; CPU temp"/>
-                                                        <Button x:Name="BtnPcSrcGpu" Content="GPU" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,4,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
+                                                        <Button x:Name="BtnPcSrcMax" Content="Max" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="BtnPcFanSource_Click" Tag="max" ToolTip="Max of GPU &amp; CPU temp"/>
+                                                        <Button x:Name="BtnPcSrcGpu" Content="GPU" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Margin="0,0,3,0" Click="BtnPcFanSource_Click" Tag="gpu"/>
                                                         <Button x:Name="BtnPcSrcCpu" Content="CPU" Style="{StaticResource GhostButton}" Padding="7,2" FontSize="10.5" Click="BtnPcFanSource_Click" Tag="cpu"/>
                                                     </StackPanel>
                                                 </DockPanel>
@@ -641,7 +633,7 @@
                                                     <TextBlock Text="Corner Mini HUD" FontSize="13.5" FontWeight="SemiBold"/>
                                                     <TextBlock Text="Click-through live stats" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
                                                 </StackPanel>
-                                                <Button x:Name="BtnRecordHudKey" DockPanel.Dock="Right" Content="Alt+Shift+O" Style="{StaticResource PrimaryButton}" MinWidth="112" HorizontalAlignment="Right" Click="BtnRecordHudKey_Click"/>
+                                                <Button x:Name="BtnRecordHudKey" DockPanel.Dock="Right" Content="F9" Style="{StaticResource PrimaryButton}" MinWidth="112" HorizontalAlignment="Right" Click="BtnRecordHudKey_Click"/>
                                             </DockPanel>
                                         </Border>
                                         <Border Grid.Column="2" Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="10" Padding="14">
@@ -650,7 +642,7 @@
                                                     <TextBlock Text="Full Data Panel" FontSize="13.5" FontWeight="SemiBold"/>
                                                     <TextBlock Text="Charts + quick profiles" FontSize="11.5" Foreground="#64748B" Margin="0,2,0,0"/>
                                                 </StackPanel>
-                                                <Button x:Name="BtnRecordPanelKey" DockPanel.Dock="Right" Content="Alt+Shift+G" Style="{StaticResource PrimaryButton}" MinWidth="112" HorizontalAlignment="Right" Click="BtnRecordPanelKey_Click"/>
+                                                <Button x:Name="BtnRecordPanelKey" DockPanel.Dock="Right" Content="Alt+E" Style="{StaticResource PrimaryButton}" MinWidth="112" HorizontalAlignment="Right" Click="BtnRecordPanelKey_Click"/>
                                             </DockPanel>
                                         </Border>
                                     </Grid>
@@ -737,8 +729,8 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- Real UE4/UE5 GameUserSettings.ini Config Optimizer -->
-                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18">
+                            <!-- Real UE4/UE5 GameUserSettings.ini Config Optimizer (Hidden if 0 UE configs found) -->
+                            <Border x:Name="UeConfigsCard" Style="{StaticResource CardBorder}" Margin="0,0,0,18">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,12">
                                         <TextBlock x:Name="TxtUeConfigsCount" DockPanel.Dock="Right" Text="0 UE configs" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
@@ -805,7 +797,12 @@
                                         <TextBlock Text="CPU Package Temperature Sensor (Opt-In PawnIO)" FontSize="14.5" FontWeight="SemiBold"/>
                                         <TextBlock x:Name="TxtPawnIoStatus" Text="Driverless Mode — live CPU Load &amp; Clock MHz active with zero kernel drivers." FontSize="12" Foreground="#94A3B8" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <Button x:Name="BtnInstallPawnIo" DockPanel.Dock="Right" Content="Install PawnIO (Optional)" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Click="BtnInstallPawnIo_Click"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border x:Name="PawnIoActiveBadge" Visibility="Collapsed" Background="#0B221D" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="7" Padding="10,4">
+                                            <TextBlock Text="✓ Active" FontSize="11.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                                        </Border>
+                                        <Button x:Name="BtnInstallPawnIo" Content="Install PawnIO (Optional)" Style="{StaticResource GhostButton}" VerticalAlignment="Center" Click="BtnInstallPawnIo_Click"/>
+                                    </StackPanel>
                                 </DockPanel>
                             </Border>
                         </StackPanel>
@@ -823,11 +820,11 @@
                                           Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
                             </DockPanel>
 
-                            <Border x:Name="FocusStatusCard" Style="{StaticResource CardBorder}" Margin="0,0,0,18">
-                                <StackPanel>
-                                    <TextBlock x:Name="TxtFocusLiveTitle" Text="Standby" FontSize="15" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="TxtFocusLiveSub" Text="Watching installed games." FontSize="12.5" Foreground="#94A3B8" Margin="0,4,0,0"/>
-                                </StackPanel>
+                            <Border x:Name="FocusStatusCard" Style="{StaticResource CardBorder}" Padding="16,11" Margin="0,0,0,16">
+                                <DockPanel>
+                                    <TextBlock x:Name="TxtFocusLiveSub" DockPanel.Dock="Right" Text="Watching installed games." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center" Margin="14,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="TxtFocusLiveTitle" Text="Standby" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
                             </Border>
 
                             <Grid>
@@ -877,7 +874,7 @@
                                         </StackPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                                             <Button x:Name="BtnRecordSession" Content="Start Recording" Style="{StaticResource PrimaryButton}" Padding="12,6" FontSize="12" Margin="0,0,8,0" Click="BtnRecordSession_Click"/>
-                                            <Button Content="Export CSV" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="12" Click="BtnExportSessions_Click"/>
+                                            <Button x:Name="BtnExportSessions" Content="Export CSV" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="12" Click="BtnExportSessions_Click"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <StackPanel x:Name="SessionsHistoryPanel"/>

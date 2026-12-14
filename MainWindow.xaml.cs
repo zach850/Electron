@@ -142,24 +142,25 @@ public partial class MainWindow : Window
         SidePanelKey.Text = ov.PanelHotkey;
         ChkHudDetailed.IsChecked = ov.DetailedLayout;
         ChkHudSparkline.IsChecked = ov.ShowSparkline;
+        ChkHudSparkline.Visibility = ov.DetailedLayout ? Visibility.Visible : Visibility.Collapsed;
         SliderHudOpacity.Value = Math.Round(ov.Opacity * 100);
         LblHudOpacity.Text = ov.Opacity >= 0.99 ? "100% · Hardware MPO" : $"{Math.Round(ov.Opacity * 100)}% · Constant-Alpha";
         HighlightPositionButton(ov.Position);
 
         var fc = _app.Nvml.FanCurve;
-        ChkFanCurve.IsChecked = fc.Enabled;
         SliderFanLow.Value = fc.FanLowPct;
         SliderFanMid.Value = fc.FanMidPct;
         SliderFanHigh.Value = fc.FanHighPct;
         UpdateFanLabels();
+        HighlightGpuFanPreset();
 
         var pc = _app.PcFans.Config;
-        ChkPcFanCurve.IsChecked = pc.Enabled;
         SliderPcFanLow.Value = Math.Clamp(pc.FanLowPct, SliderPcFanLow.Minimum, SliderPcFanLow.Maximum);
         SliderPcFanMid.Value = Math.Clamp(pc.FanMidPct, SliderPcFanMid.Minimum, SliderPcFanMid.Maximum);
         SliderPcFanHigh.Value = Math.Clamp(pc.FanHighPct, SliderPcFanHigh.Minimum, SliderPcFanHigh.Maximum);
         UpdatePcFanLabels();
         HighlightPcFanSourceButton(pc.TempSource);
+        HighlightPcFanPreset();
         RefreshPcFansUi();
 
         var fm = _app.Store.Settings.Focus;
@@ -244,8 +245,11 @@ public partial class MainWindow : Window
     {
         _app.Nvml.CpuSensors.RefreshPawnIoStatus();
         TxtPawnIoStatus.Text = _app.Nvml.CpuSensors.SensorStatus;
-        BtnInstallPawnIo.Content = _app.Nvml.CpuSensors.IsPawnIoInstalled ? "PawnIO Installed" : "Install PawnIO (Optional)";
-        BtnInstallPawnIo.IsEnabled = !_app.Nvml.CpuSensors.IsPawnIoInstalled;
+        bool installed = _app.Nvml.CpuSensors.IsPawnIoInstalled;
+        BtnInstallPawnIo.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        BtnInstallPawnIo.IsEnabled = !installed;
+        BtnInstallPawnIo.Content = "Install PawnIO (Optional)";
+        PawnIoActiveBadge.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void BtnInstallPawnIo_Click(object sender, RoutedEventArgs e)
@@ -254,6 +258,12 @@ public partial class MainWindow : Window
         BtnInstallPawnIo.Content = "Installing...";
         var res = await _app.Nvml.CpuSensors.InstallPawnIoAsync();
         RefreshPawnIoUi();
+        if (res.Ok)
+        {
+            _app.PcFans.Rescan();
+            _lastPcFanSig = "";
+            RefreshPcFansUi();
+        }
         ShowToast(res.Message, !res.Ok);
     }
 
@@ -302,6 +312,8 @@ public partial class MainWindow : Window
         BtnRecordSession.Content = _app.SessionLogger.IsRecording
             ? $"Stop ({_app.SessionLogger.ActiveGameName})"
             : "Start Recording";
+        if (BtnExportSessions != null)
+            BtnExportSessions.Visibility = _app.SessionLogger.History.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         SessionsHistoryPanel.Children.Clear();
         if (_app.SessionLogger.History.Count == 0)
@@ -385,7 +397,8 @@ public partial class MainWindow : Window
 
             TxtHotkeyStatus.Text = _app.HotkeyStatusMessage;
             TxtPresentMonStatus.Text = _app.FpsMonitor.StatusMessage;
-            BtnInstallPresentMon.Content = _app.FpsMonitor.IsInstalled ? "Installed" : "Install PresentMon";
+            BtnInstallPresentMon.Visibility = _app.FpsMonitor.IsInstalled ? Visibility.Collapsed : Visibility.Visible;
+            BtnInstallPresentMon.Content = "Install PresentMon";
             BtnTogglePresentMon.Content = _app.FpsMonitor.IsRunning ? "Stop FPS" : "Start FPS";
 
             var ov = _app.Store.Settings.Overlay;
@@ -609,7 +622,7 @@ public partial class MainWindow : Window
             }
             else if (targetId == "stock")
             {
-                ChkFanCurve.IsChecked = false;
+                HighlightGpuFanPreset();
                 SliderVfOffset.Value = 0;
                 SliderClock.Value = 0;
                 SliderMemOffset.Value = 0;
@@ -1414,20 +1427,6 @@ public partial class MainWindow : Window
 
     private void BtnResetStock_Click(object sender, RoutedEventArgs e) => ApplyOverviewProfile("stock");
 
-    private void ChkFanCurve_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_initializing) return;
-        bool wantOn = ChkFanCurve.IsChecked == true;
-        var res = _app.Nvml.SetFanCurveEnabled(wantOn);
-        if (!res.Ok && wantOn)
-        {
-            _initializing = true;
-            ChkFanCurve.IsChecked = false;
-            _initializing = false;
-        }
-        ShowToast(res.Message, !res.Ok);
-    }
-
     private void FanSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_initializing) return;
@@ -1437,24 +1436,82 @@ public partial class MainWindow : Window
         _app.Store.Settings.FanCurve.FanLowPct = _app.Nvml.FanCurve.FanLowPct;
         _app.Store.Settings.FanCurve.FanMidPct = _app.Nvml.FanCurve.FanMidPct;
         _app.Store.Settings.FanCurve.FanHighPct = _app.Nvml.FanCurve.FanHighPct;
+
+        // Dragging any GPU fan slider immediately activates the custom curve (no extra toggle needed!)
+        if (!_app.Nvml.FanCurve.Enabled)
+        {
+            var res = _app.Nvml.SetFanCurveEnabled(true);
+            if (!res.Ok) ShowToast(res.Message, isError: true);
+        }
+
         _app.Store.Save();
         UpdateFanLabels();
+        HighlightGpuFanPreset();
         RenderGpuFanCurveGraph(_app.LatestTelemetry);
     }
 
     private void BtnGpuFanPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button b || b.Tag is not string preset) return;
+        if (preset == "auto")
+        {
+            var res = _app.Nvml.SetFanCurveEnabled(false);
+            HighlightGpuFanPreset();
+            RenderGpuFanCurveGraph(_app.LatestTelemetry);
+            ShowToast(res.Message, !res.Ok);
+            return;
+        }
+
         var (lo, mid, hi, label) = preset switch
         {
             "silent" => (30, 50, 75, "Silent"),
             "cool" => (45, 75, 100, "Cool"),
             _ => (35, 60, 85, "Balanced"),
         };
+
+        bool prev = _initializing;
+        _initializing = true;
         SliderFanLow.Value = lo;
         SliderFanMid.Value = mid;
         SliderFanHigh.Value = hi;
-        ShowToast($"GPU Fan curve → {label} ({lo}% / {mid}% / {hi}%).");
+        _initializing = prev;
+
+        _app.Nvml.FanCurve.FanLowPct = lo;
+        _app.Nvml.FanCurve.FanMidPct = mid;
+        _app.Nvml.FanCurve.FanHighPct = hi;
+        _app.Store.Settings.FanCurve.FanLowPct = lo;
+        _app.Store.Settings.FanCurve.FanMidPct = mid;
+        _app.Store.Settings.FanCurve.FanHighPct = hi;
+
+        var en = _app.Nvml.SetFanCurveEnabled(true);
+        _app.Store.Save();
+        UpdateFanLabels();
+        HighlightGpuFanPreset();
+        RenderGpuFanCurveGraph(_app.LatestTelemetry);
+        ShowToast(en.Ok ? $"GPU Fan → {label} ({lo}% / {mid}% / {hi}%)." : en.Message, !en.Ok);
+    }
+
+    private void HighlightGpuFanPreset()
+    {
+        var fc = _app.Nvml.FanCurve;
+        string active = !fc.Enabled
+            ? "auto"
+            : (fc.FanLowPct, fc.FanMidPct, fc.FanHighPct) switch
+            {
+                (30, 50, 75) => "silent",
+                (35, 60, 85) => "balanced",
+                (45, 75, 100) => "cool",
+                _ => "custom",
+            };
+
+        foreach (var b in new[] { BtnGpuPresetAuto, BtnGpuPresetSilent, BtnGpuPresetBalanced, BtnGpuPresetCool })
+        {
+            if (b == null) continue;
+            bool match = string.Equals(b.Tag as string, active, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = new SolidColorBrush(match ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71));
+            b.Background = new SolidColorBrush(match ? Color.FromRgb(16, 39, 58) : Color.FromRgb(18, 26, 43));
+            b.Foreground = new SolidColorBrush(match ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
     }
 
     private void RenderGpuFanCurveGraph(TelemetrySnapshot t)
@@ -1570,17 +1627,99 @@ public partial class MainWindow : Window
     private void BtnPcFanPreset_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button b || b.Tag is not string preset) return;
+        if (preset == "auto")
+        {
+            var res = _app.PcFans.SetEnabled(false);
+            SyncPcFanConfigToStore();
+            HighlightPcFanPreset();
+            _lastPcFanSig = "";
+            RenderPcFanCurveGraph(_app.LatestTelemetry);
+            RefreshPcFansUi();
+            ShowToast(res.Message, !res.Ok);
+            return;
+        }
+
         var (lo, mid, hi, label) = preset switch
         {
             "silent" => (25, 45, 75, "Silent"),
             "cool" => (45, 75, 100, "Cool"),
             _ => (35, 60, 90, "Balanced"),
         };
+
+        bool prev = _initializing;
+        _initializing = true;
         SliderPcFanLow.Value = lo;
         SliderPcFanMid.Value = mid;
         SliderPcFanHigh.Value = hi;
+        _initializing = prev;
+
+        var pc = _app.PcFans.Config;
+        if (!string.IsNullOrEmpty(_selectedPcFanId))
+        {
+            var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
+            ov.Mode = "custom-curve";
+            ov.FanLowPct = lo;
+            ov.FanMidPct = mid;
+            ov.FanHighPct = hi;
+            HighlightPcFanModeButton("custom-curve");
+            if (!pc.EnabledChannels.Contains(_selectedPcFanId))
+                _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+            _app.PcFans.InvalidateChannelWriteCache(_selectedPcFanId);
+        }
+        else
+        {
+            pc.FanLowPct = lo;
+            pc.FanMidPct = mid;
+            pc.FanHighPct = hi;
+            _app.PcFans.InvalidateChannelWriteCache();
+        }
+
+        var en = pc.Enabled ? (Ok: true, Message: "") : _app.PcFans.SetEnabled(true);
+        SyncPcFanConfigToStore();
+        UpdatePcFanLabels();
+        HighlightPcFanPreset();
+        if (en.Ok)
+        {
+            var t = _app.LatestTelemetry;
+            _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
+        }
+        _lastPcFanSig = "";
         RenderPcFanCurveGraph(_app.LatestTelemetry);
-        ShowToast($"PC Fan curve → {label} ({lo}% / {mid}% / {hi}%).");
+        RefreshPcFansUi();
+        ShowToast(en.Ok ? $"PC Fans → {label} ({lo}% / {mid}% / {hi}%)." : en.Message, !en.Ok);
+    }
+
+    private void HighlightPcFanPreset()
+    {
+        var pc = _app.PcFans.Config;
+        int lo = pc.FanLowPct, md = pc.FanMidPct, hi = pc.FanHighPct;
+        if (!string.IsNullOrEmpty(_selectedPcFanId) &&
+            pc.ChannelOverrides.TryGetValue(_selectedPcFanId, out var ov) &&
+            ov.Mode == "custom-curve")
+        {
+            lo = ov.FanLowPct;
+            md = ov.FanMidPct;
+            hi = ov.FanHighPct;
+        }
+
+        string active = !pc.Enabled
+            ? "auto"
+            : (lo, md, hi) switch
+            {
+                (25, 45, 75) => "silent",
+                (35, 60, 90) => "balanced",
+                (45, 75, 100) => "cool",
+                _ => "custom",
+            };
+
+        foreach (var b in new[] { BtnPcPresetAuto, BtnPcPresetSilent, BtnPcPresetBalanced, BtnPcPresetCool })
+        {
+            if (b == null) continue;
+            bool match = string.Equals(b.Tag as string, active, StringComparison.OrdinalIgnoreCase);
+            b.BorderBrush = new SolidColorBrush(match ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
+            b.Background = new SolidColorBrush(match ? Color.FromRgb(11, 38, 34) : Color.FromRgb(18, 26, 43));
+            b.Foreground = new SolidColorBrush(match ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
     }
 
     private void UpdateFanLabels()
@@ -1606,10 +1745,7 @@ public partial class MainWindow : Window
         {
             if (string.IsNullOrEmpty(channelId))
             {
-                TxtPcFanEditTarget.Text = "Editing: All Shared Fans";
-                TxtPcFanEditTarget.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
-                BtnPcFanBackShared.Visibility = Visibility.Collapsed;
-                PcFanIndividualPanel.Visibility = Visibility.Collapsed;
+                PcFanEditHeaderBox.Visibility = Visibility.Collapsed;
                 PcFanFixedPanel.Visibility = Visibility.Collapsed;
                 PcFanCurveSlidersPanel.Visibility = Visibility.Visible;
 
@@ -1617,6 +1753,7 @@ public partial class MainWindow : Window
                 SliderPcFanMid.Value = Math.Clamp(pc.Config.FanMidPct, SliderPcFanMid.Minimum, SliderPcFanMid.Maximum);
                 SliderPcFanHigh.Value = Math.Clamp(pc.Config.FanHighPct, SliderPcFanHigh.Minimum, SliderPcFanHigh.Maximum);
                 HighlightPcFanSourceButton(pc.Config.TempSource);
+                HighlightPcFanPreset();
                 UpdatePcFanLabels();
             }
             else
@@ -1625,10 +1762,9 @@ public partial class MainWindow : Window
                 var ov = pc.GetOrCreateOverride(channelId);
                 string dispName = ch?.Name ?? "PC Fan";
 
+                PcFanEditHeaderBox.Visibility = Visibility.Visible;
                 TxtPcFanEditTarget.Text = $"Editing: {dispName}";
                 TxtPcFanEditTarget.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
-                BtnPcFanBackShared.Visibility = Visibility.Visible;
-                PcFanIndividualPanel.Visibility = Visibility.Visible;
                 TxtPcFanRename.Text = ov.CustomName ?? ch?.DefaultName ?? dispName;
 
                 HighlightPcFanModeButton(ov.Mode);
@@ -1651,6 +1787,7 @@ public partial class MainWindow : Window
                     SliderPcFanMid.Value = Math.Clamp(md, SliderPcFanMid.Minimum, SliderPcFanMid.Maximum);
                     SliderPcFanHigh.Value = Math.Clamp(hi, SliderPcFanHigh.Minimum, SliderPcFanHigh.Maximum);
                     HighlightPcFanSourceButton(src);
+                    HighlightPcFanPreset();
                     UpdatePcFanLabels();
                 }
             }
@@ -1681,20 +1818,19 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(_selectedPcFanId) || sender is not Button b || b.Tag is not string mode) return;
         var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
         ov.Mode = mode;
-        // Ensure this fan is actively checked when user gives it an individual mode
+        // Ensure this fan is actively checked and PC fan control is active when user assigns an individual mode
         if (!_app.PcFans.Config.EnabledChannels.Contains(_selectedPcFanId))
             _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+        if (!_app.PcFans.Config.Enabled)
+            _app.PcFans.SetEnabled(true);
         _app.PcFans.InvalidateChannelWriteCache(_selectedPcFanId);
         SyncPcFanConfigToStore();
         SelectPcFanTarget(_selectedPcFanId);
-        if (_app.PcFans.Config.Enabled)
-        {
-            var t = _app.LatestTelemetry;
-            _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
-        }
+        var t = _app.LatestTelemetry;
+        _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
         ShowToast(mode == "fixed"
-            ? $"Set to Fixed {ov.FixedPct}% (turn PC & Case Fans switch ON to apply)."
-            : (mode == "custom-curve" ? "Independent curve enabled for this fan." : "Following Shared Curve."));
+            ? $"Set to Fixed {ov.FixedPct}% (active now)."
+            : (mode == "custom-curve" ? "Independent curve active for this fan." : "Following Shared Curve."));
     }
 
     private void HighlightPcFanModeButton(string mode)
@@ -1715,41 +1851,18 @@ public partial class MainWindow : Window
         var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
         ov.Mode = "fixed";
         ov.FixedPct = (int)e.NewValue;
+        if (!_app.PcFans.Config.EnabledChannels.Contains(_selectedPcFanId))
+            _app.PcFans.ToggleChannel(_selectedPcFanId, true);
+        if (!_app.PcFans.Config.Enabled)
+            _app.PcFans.SetEnabled(true);
         _app.PcFans.InvalidateChannelWriteCache(_selectedPcFanId);
         SyncPcFanConfigToStore();
-        if (_app.PcFans.Config.Enabled)
-        {
-            var t = _app.LatestTelemetry;
-            _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
-        }
+        HighlightPcFanPreset();
+        var t = _app.LatestTelemetry;
+        _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
         _lastPcFanSig = "";
         RenderPcFanCurveGraph(_app.LatestTelemetry);
         RefreshPcFansUi();
-    }
-
-    private void ChkPcFanCurve_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_initializing) return;
-        bool wantOn = ChkPcFanCurve.IsChecked == true;
-        var res = _app.PcFans.SetEnabled(wantOn);
-        if (!res.Ok && wantOn)
-        {
-            _initializing = true;
-            ChkPcFanCurve.IsChecked = false;
-            _initializing = false;
-        }
-        else
-        {
-            SyncPcFanConfigToStore();
-            if (wantOn)
-            {
-                var t = _app.LatestTelemetry;
-                _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
-            }
-        }
-        _lastPcFanSig = "";
-        RefreshPcFansUi();
-        ShowToast(res.Message, !res.Ok);
     }
 
     private void BtnPcFanSource_Click(object sender, RoutedEventArgs e)
@@ -1814,14 +1927,19 @@ public partial class MainWindow : Window
             pc.FanHighPct = (int)SliderPcFanHigh.Value;
             _app.PcFans.InvalidateChannelWriteCache();
         }
+        if (!pc.Enabled)
+            _app.PcFans.SetEnabled(true);
         SyncPcFanConfigToStore();
         UpdatePcFanLabels();
+        HighlightPcFanPreset();
         RenderPcFanCurveGraph(_app.LatestTelemetry);
         if (pc.Enabled)
         {
             var t = _app.LatestTelemetry;
             _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable, uiVisible: true, forceApply: true);
         }
+        _lastPcFanSig = "";
+        RefreshPcFansUi();
     }
 
     private void UpdatePcFanLabels()
@@ -1833,16 +1951,6 @@ public partial class MainWindow : Window
         if (LblPcFanLow != null) LblPcFanLow.Text = $"Low ({pc.TempLowC}°C → {lo}%)";
         if (LblPcFanMid != null) LblPcFanMid.Text = $"Gaming ({pc.TempMidC}°C → {md}%)";
         if (LblPcFanHigh != null) LblPcFanHigh.Text = $"Heavy ({pc.TempHighC}°C → {hi}%)";
-    }
-
-    private void BtnRescanPcFans_Click(object sender, RoutedEventArgs e)
-    {
-        _selectedPcFanId = null;
-        _app.PcFans.Rescan();
-        SelectPcFanTarget(null);
-        ShowToast(_app.PcFans.IsSupported
-            ? $"Detected motherboard fans via {_app.PcFans.ControllerLabel}."
-            : _app.PcFans.ControllerLabel, !_app.PcFans.IsSupported);
     }
 
     private void SyncPcFanConfigToStore()
@@ -1902,7 +2010,7 @@ public partial class MainWindow : Window
             PcFanChannelsPanel.Children.Add(new TextBlock
             {
                 Text = _app.Nvml.CpuSensors.IsPawnIoInstalled
-                    ? "No connected PWM motherboard fans detected — click Rescan to retry."
+                    ? "No connected PWM motherboard fans detected."
                     : "Install optional PawnIO (System Health tab) to unlock motherboard PC & case fan control.",
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
@@ -1988,7 +2096,10 @@ public partial class MainWindow : Window
                 ev.Handled = true;
                 bool next = !pc.Config.EnabledChannels.Contains(idCopy);
                 pc.ToggleChannel(idCopy, next);
+                if (next && !pc.Config.Enabled)
+                    pc.SetEnabled(true);
                 SyncPcFanConfigToStore();
+                HighlightPcFanPreset();
                 if (pc.Config.Enabled)
                 {
                     var t = _app.LatestTelemetry;
@@ -2119,7 +2230,9 @@ public partial class MainWindow : Window
     private void HudOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
-        _app.Store.Settings.Overlay.DetailedLayout = ChkHudDetailed.IsChecked == true;
+        bool detailed = ChkHudDetailed.IsChecked == true;
+        ChkHudSparkline.Visibility = detailed ? Visibility.Visible : Visibility.Collapsed;
+        _app.Store.Settings.Overlay.DetailedLayout = detailed;
         _app.Store.Settings.Overlay.ShowSparkline = ChkHudSparkline.IsChecked == true;
         _app.ApplyOverlayConfig();
     }
@@ -2171,19 +2284,12 @@ public partial class MainWindow : Window
     private void RenderUeConfigsList()
     {
         var configs = _app.UeConfigs;
+        if (UeConfigsCard != null)
+            UeConfigsCard.Visibility = configs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         TxtUeConfigsCount.Text = $"{configs.Count} UE configs found";
         UeConfigsPanel.Children.Clear();
 
-        if (configs.Count == 0)
-        {
-            UeConfigsPanel.Children.Add(new TextBlock
-            {
-                Text = "No Unreal Engine GameUserSettings.ini files detected yet.",
-                FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-            });
-            return;
-        }
+        if (configs.Count == 0) return;
 
         // Show top 8 friendly/most relevant UE configs cleanly without overwhelming the page
         foreach (var cfg in configs.Take(8))
@@ -2544,6 +2650,7 @@ public partial class MainWindow : Window
             ? "Your Windows gaming setup looks great."
             : "A few easy, reversible improvements are available below.";
         TxtSnapshotBadge.Text = report.HasSnapshot ? $"Backup saved {report.SnapshotDate}" : "Auto-backup enabled";
+        BtnRevertAll.Visibility = report.HasSnapshot ? Visibility.Visible : Visibility.Collapsed;
         BtnRevertAll.IsEnabled = report.HasSnapshot;
 
         HealthItemsPanel.Children.Clear();
@@ -2571,9 +2678,9 @@ public partial class MainWindow : Window
             };
             var dp = new DockPanel();
 
-            var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             if (item.CanAutoFix)
             {
+                var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
                 var btn = new Button
                 {
                     Content = item.Id == "shader-cache" ? "Clean Cache" : "Fix",
@@ -2588,13 +2695,9 @@ public partial class MainWindow : Window
                     RefreshHealthAudit();
                 };
                 right.Children.Add(btn);
+                DockPanel.SetDock(right, Dock.Right);
+                dp.Children.Add(right);
             }
-            else
-            {
-                right.Children.Add(MakePill(statusLabel, statusColor, Color.FromRgb(12, 20, 34)));
-            }
-            DockPanel.SetDock(right, Dock.Right);
-            dp.Children.Add(right);
 
             var left = new StackPanel { Margin = new Thickness(0, 0, 18, 0) };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
