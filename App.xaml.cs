@@ -337,7 +337,7 @@ public partial class App : System.Windows.Application
 
         var snap = Nvml.Poll(FpsMonitor, ActiveGame?.ExeName, gameActive: ActiveGame != null, lightMode: !anyUiVisible && !PcFans.Config.Enabled);
         LatestTelemetry = snap;
-        PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsTuningTabVisible);
+        PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsFanDisplayVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
         ProfileBenchmark.RecordTick(snap, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), ActiveGame?.Name ?? snap.ActivePresentProcess);
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);

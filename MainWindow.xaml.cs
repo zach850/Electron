@@ -482,7 +482,69 @@ public partial class MainWindow : Window
         }
 
         UpdateUnifiedChart(t);
+        UpdateOverviewFansStrip(t);
         UpdateNowPlayingOptimizerUi();
+    }
+
+    private string _lastOverviewFansSig = "";
+
+    private void OverviewFansCard_Click(object sender, MouseButtonEventArgs e) => SelectTab("undervolt");
+
+    private void UpdateOverviewFansStrip(TelemetrySnapshot t)
+    {
+        if (OverviewFansPanel == null) return;
+        var pcChannels = _app.PcFans.GetChannelsSnapshot();
+        string sig = $"{t.FanPercent}|{_app.Nvml.FanCurve.Enabled}|{string.Join(";", pcChannels.Select(c => $"{c.Name}:{c.Rpm}:{c.ControlPercent}:{c.IsControlled}"))}";
+        if (sig == _lastOverviewFansSig) return;
+        _lastOverviewFansSig = sig;
+
+        OverviewFansPanel.Children.Clear();
+
+        void AddFanChip(string name, string valueText, Color accent, bool activeCustom)
+        {
+            var chip = new Border
+            {
+                Background = new SolidColorBrush(activeCustom ? Color.FromRgb(12, 33, 44) : Color.FromRgb(10, 15, 26)),
+                BorderBrush = new SolidColorBrush(activeCustom ? Color.FromArgb(140, accent.R, accent.G, accent.B) : Color.FromRgb(28, 38, 57)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 2, 6, 2),
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new TextBlock
+            {
+                Text = name,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(accent),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = valueText,
+                FontSize = 11,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            chip.Child = sp;
+            OverviewFansPanel.Children.Add(chip);
+        }
+
+        // 1. GPU Fan chip (Cyan)
+        AddFanChip("GPU", $"{t.FanPercent}%", Color.FromRgb(34, 211, 238), _app.Nvml.FanCurve.Enabled);
+
+        // 2. Motherboard / AIO PC Fan chips (Emerald for fans, Amber for Pump)
+        foreach (var ch in pcChannels)
+        {
+            string val = ch.Rpm > 0 ? $"{ch.Rpm:N0} RPM" : $"{ch.ControlPercent}%";
+            Color accent = ch.PossiblePump
+                ? Color.FromRgb(245, 158, 11)
+                : Color.FromRgb(52, 211, 153);
+            AddFanChip(ch.Name, val, accent, ch.IsControlled);
+        }
     }
 
     private void HighlightOptimizationGoal()
@@ -924,7 +986,7 @@ public partial class MainWindow : Window
     }
 
     // ==================== NAVIGATION ====================
-    public bool IsTuningTabVisible => IsVisible && WindowState != WindowState.Minimized && TabUndervolt.Visibility == Visibility.Visible;
+    public bool IsFanDisplayVisible => IsVisible && WindowState != WindowState.Minimized && (TabUndervolt.Visibility == Visibility.Visible || TabOverview.Visibility == Visibility.Visible);
 
     private void SelectTab(string tab)
     {

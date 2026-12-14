@@ -214,6 +214,17 @@
                                 </Grid>
                             </Border>
 
+                            <!-- Compact Live Cooling & Fans Strip (GPU Fan + Motherboard/AIO Fans) -->
+                            <Border x:Name="OverviewFansCard" Style="{StaticResource CardBorder}" Padding="14,10" Margin="0,0,0,16" Cursor="Hand" MouseLeftButtonUp="OverviewFansCard_Click" ToolTip="Click to tune GPU &amp; PC fan curves">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="Tune →" FontSize="11.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Live Fans" FontSize="12.5" FontWeight="SemiBold" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <WrapPanel x:Name="OverviewFansPanel" VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Border>
+
                             <!-- Compact Now Playing & Unified 4-Profile Switcher -->
                             <Border x:Name="NowPlayingCard" Style="{StaticResource CardBorder}" Margin="0,0,0,18">
                                 <StackPanel>
