@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="ElectronLinux.MainWindow"
-        Title="Electron — Gaming Control Center (Linux)"
+        Title="Electron"
         Icon="avares://Electron/Assets/electron.png"
         Width="1120" Height="710"
         MinWidth="920" MinHeight="600"

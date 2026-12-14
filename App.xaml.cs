@@ -543,7 +543,7 @@ public partial class App : System.Windows.Application
         _trayIcon = new Forms.NotifyIcon
         {
             Icon = CreateBoltIcon(),
-            Text = "Electron — Ultra-Light Gaming Control Center",
+            Text = "Electron",
             Visible = true,
         };
 
