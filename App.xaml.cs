@@ -692,23 +692,6 @@ public partial class App : System.Windows.Application
             var t1 = nvml.Poll();
             Log($"[NVML/NVAPI] Ready={nvml.IsDirectNvmlReady} GPU={t1.GpuName} Temp={t1.TempC}C HS={t1.HotspotTempC}C Volt={t1.VoltageMv}mV Power={t1.PowerDrawW}W VF={t1.CoreVfOffsetMhz}MHz SupportsVF={t1.SupportsVfOffset} CpuClk={t1.CpuClockMhz}MHz");
 
-            // Stress test GPU warm-up + 2 back-to-back steady bursts to prove repeatability!
-            using var stress = new GpuStressService();
-            bool initOk = stress.EnsureInitialized();
-            Log($"[D3D11 STRESS] Init={initOk} Error={stress.LastError ?? "none"}");
-            if (initOk)
-            {
-                var warm = stress.RunBurstAsync(1500).GetAwaiter().GetResult();
-                Log($"[D3D11 WARMUP] Stable={warm.Stable} Score={warm.ScorePerSec}/s Err={warm.Error ?? "none"}");
-                var b1 = stress.RunBurstAsync(2200).GetAwaiter().GetResult();
-                var snap1 = nvml.Poll();
-                var b2 = stress.RunBurstAsync(2200).GetAwaiter().GetResult();
-                var snap2 = nvml.Poll();
-                double ratio = b1.ScorePerSec > 0 ? Math.Round(b2.ScorePerSec / b1.ScorePerSec * 100.0, 1) : 0;
-                Log($"[D3D11 BURST 1] Stable={b1.Stable} Score={b1.ScorePerSec}/s Load={snap1.GpuLoadPercent}% Power={snap1.PowerDrawW}W Temp={snap1.TempC}C HS={snap1.HotspotTempC}C Volt={snap1.VoltageMv}mV");
-                Log($"[D3D11 BURST 2] Stable={b2.Stable} Score={b2.ScorePerSec}/s Load={snap2.GpuLoadPercent}% Power={snap2.PowerDrawW}W Temp={snap2.TempC}C HS={snap2.HotspotTempC}C Volt={snap2.VoltageMv}mV Repeatability={ratio}%");
-            }
-
             var scanner = new GameScannerService();
             var games = scanner.ScanAllGames();
             Log($"[GAMES] Found={games.Count} Upscalers={games.Sum(g => g.Upscalers.Count)} AntiCheatLocked={games.Count(g => !g.ModSafe)}");

@@ -25,7 +25,6 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
     private bool _initializing = true;
     private bool _slidersInitialized;
-    private bool _isCalibrating;
     private string? _recordingHotkeyTarget;
     private string _chartMode = "gpu"; // "gpu" | "temp"
     private string _lastOptimizerSig = "";
@@ -605,7 +604,6 @@ public partial class MainWindow : Window
 
     private void ApplyOverviewProfile(string profileId)
     {
-        if (_isCalibrating) return;
         var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
         string targetId = custom != null ? custom.Id : NvmlService.NormalizeProfileId(profileId);
         _lastOptimizerSig = "";
@@ -628,8 +626,6 @@ public partial class MainWindow : Window
                 SliderMemOffset.Value = 0;
                 if (_app.LatestTelemetry.PowerDefaultW > 0)
                     SliderPower.Value = Math.Clamp(_app.LatestTelemetry.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
-                UvProgressBox.Visibility = Visibility.Collapsed;
-                ProofCard.Visibility = Visibility.Collapsed;
             }
             else
             {
@@ -1169,80 +1165,8 @@ public partial class MainWindow : Window
         if (LblClockSlider != null) LblClockSlider.Text = e.NewValue <= 0 ? "Stock" : $"{e.NewValue:F0} MHz";
     }
 
-    private void SetCalibrationButtonsEnabled(bool enabled)
-    {
-        BtnVerifyActiveProfile.IsEnabled = enabled;
-        BtnResetStockTop.IsEnabled = enabled;
-    }
-
-    private async void BtnVerifyActiveProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isCalibrating) return;
-
-        if (!NvmlService.IsAdministrator())
-        {
-            ShowToast("Click 'Unlock Tuning (Admin)' in the top bar first to verify GPU stability.", isError: true);
-            return;
-        }
-
-        _isCalibrating = true;
-        SetCalibrationButtonsEnabled(false);
-        SelectTuningSubTab("profiles");
-
-        try
-        {
-            string activeLabel = _app.GetProfileDisplayName(_app.OptimizationGoal);
-            int targetVf = (int)SliderVfOffset.Value;
-            int targetCap = (int)SliderClock.Value;
-            int targetPower = (int)SliderPower.Value;
-            int targetMem = (int)SliderMemOffset.Value;
-
-            UvProgressBox.Visibility = Visibility.Visible;
-            UvProgressBar.Value = 5;
-            TxtUvProgressPct.Text = "5%";
-            TxtUvProgressMsg.Text = $"Starting D3D11 stability test for '{activeLabel}'...";
-
-            string guardPath = System.IO.Path.Combine(_app.Store.DataDirectory, "undervolt-guard.flag");
-            var res = await _app.Nvml.RunStabilityTestAsync(
-                activeLabel, targetVf, targetCap, targetPower, targetMem, guardPath, (msg, pct) =>
-                {
-                    Dispatcher.BeginInvoke(() =>
-                    {
-                        TxtUvProgressMsg.Text = msg;
-                        TxtUvProgressPct.Text = $"{pct}%";
-                        UvProgressBar.Value = pct;
-                    });
-                });
-
-            if (res.Ok && res.Benchmark != null)
-            {
-                var b = res.Benchmark;
-                ProofCard.Visibility = Visibility.Visible;
-                string capStr = b.AppliedClockCapMhz > 0 ? $"{b.AppliedClockCapMhz} MHz" : "Uncapped";
-                TxtProofTitle.Text = $"Verified Stable — {b.PresetName} ({b.AppliedVfOffsetMhz:+#;-#;0} MHz @ {capStr})";
-                ProofPowerDelta.Text = $"{(b.PowerSavedW >= 0 ? "-" : "+")}{Math.Abs(b.PowerSavedW):F0} W";
-                ProofPowerSub.Text = $"{b.StockPowerW:F0}W → {b.UvPowerW:F0}W";
-                ProofVoltDelta.Text = b.StockVoltageMv > 0 ? $"-{Math.Max(0, b.VoltageDroppedMv):F0} mV" : "Optimal";
-                ProofVoltSub.Text = b.StockVoltageMv > 0 ? $"{b.StockVoltageMv:F0} → {b.UvVoltageMv:F0} mV" : "NVML V/F Active";
-                ProofTempDelta.Text = $"{(b.TempDroppedC >= 0 ? "-" : "+")}{Math.Abs(b.TempDroppedC)}°C";
-                ProofTempSub.Text = b.UvHotspotC > 0 ? $"{b.StockTempC}°C → {b.UvTempC}°C (HS {b.UvHotspotC:F0}°C)" : $"{b.StockTempC}°C → {b.UvTempC}°C";
-                int clkDelta = b.UvClockMhz - b.StockClockMhz;
-                ProofPerfDelta.Text = $"{b.UvClockMhz} MHz";
-                ProofPerfSub.Text = $"{b.StockClockMhz} → {b.UvClockMhz} MHz ({clkDelta:+#;-#;0}) • 0 errors";
-            }
-
-            ShowToast(res.Message, !res.Ok);
-        }
-        finally
-        {
-            _isCalibrating = false;
-            SetCalibrationButtonsEnabled(true);
-        }
-    }
-
     private void BtnSaveCustomProfile_Click(object sender, RoutedEventArgs e)
     {
-        if (_isCalibrating) return;
         string name = (TxtCustomProfileName.Text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1416,7 +1340,6 @@ public partial class MainWindow : Window
 
     private void BtnApplyCustomTuning_Click(object sender, RoutedEventArgs e)
     {
-        if (_isCalibrating) return;
         var res = _app.Nvml.ApplyUndervolt(
             (int)SliderVfOffset.Value,
             (int)SliderClock.Value,

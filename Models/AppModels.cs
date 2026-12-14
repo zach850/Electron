@@ -319,34 +319,6 @@ public sealed class GameSessionRecord
     public double EnergyWh => Math.Round(AvgPowerW * (DurationSeconds / 3600.0), 2);
 }
 
-public sealed class UndervoltBenchmarkResult
-{
-    public string PresetName { get; init; } = "";
-    public bool WasLoadTested { get; init; }
-    public int AppliedVfOffsetMhz { get; init; }
-    public int AppliedClockCapMhz { get; init; }
-    public int AppliedPowerW { get; init; }
-
-    public double StockPowerW { get; init; }
-    public int StockTempC { get; init; }
-    public double StockHotspotC { get; init; }
-    public double StockVoltageMv { get; init; }
-    public int StockClockMhz { get; init; }
-    public double StockScore { get; init; }
-
-    public double UvPowerW { get; init; }
-    public int UvTempC { get; init; }
-    public double UvHotspotC { get; init; }
-    public double UvVoltageMv { get; init; }
-    public int UvClockMhz { get; init; }
-    public double UvScore { get; init; }
-
-    public double PowerSavedW => Math.Round(StockPowerW - UvPowerW, 1);
-    public int TempDroppedC => StockTempC - UvTempC;
-    public double VoltageDroppedMv => Math.Round(StockVoltageMv - UvVoltageMv, 0);
-    public double PerfRetainedPct => StockScore > 0 ? Math.Round((UvScore / StockScore) * 100.0, 1) : 100.0;
-}
-
 public sealed class ProfileBenchmarkEntry
 {
     public string GameName { get; init; } = "Live Load";
