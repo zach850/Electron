@@ -19,10 +19,10 @@ public sealed class LinuxMangoHudService
     public bool IsGameModeInstalled { get; private set; }
     public string StatusSummary { get; private set; } = "Checking MangoHud...";
 
-    public LinuxMangoHudService()
+    public LinuxMangoHudService(string? configPathOverride = null)
     {
         string home = LinuxEnvironment.GetUserHome();
-        ConfigPath = Path.Combine(home, ".config", "MangoHud", "MangoHud.conf");
+        ConfigPath = configPathOverride ?? Path.Combine(home, ".config", "MangoHud", "MangoHud.conf");
         RefreshStatus();
     }
 
@@ -107,18 +107,14 @@ public sealed class LinuxMangoHudService
 
     public static bool CommandExists(string cmd)
     {
-        try
+        if (LinuxEnvironment.CommandInPath(cmd)) return true;
+        // Also detect Flatpak MangoHud Vulkan layer on SteamOS / Bazzite!
+        if (cmd.Equals("mangohud", StringComparison.OrdinalIgnoreCase))
         {
-            var psi = new ProcessStartInfo("which", cmd)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var p = Process.Start(psi);
-            p?.WaitForExit(1000);
-            return p != null && p.ExitCode == 0;
+            if (Directory.Exists("/var/lib/flatpak/runtime/org.freedesktop.Platform.VulkanLayer.MangoHud")) return true;
+            string userFp = Path.Combine(LinuxEnvironment.GetUserHome(), ".local", "share", "flatpak", "runtime", "org.freedesktop.Platform.VulkanLayer.MangoHud");
+            if (Directory.Exists(userFp)) return true;
         }
-        catch { return false; }
+        return false;
     }
 }

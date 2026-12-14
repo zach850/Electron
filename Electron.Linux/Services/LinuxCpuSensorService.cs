@@ -62,31 +62,66 @@ public static class LinuxEnvironment
 
         try
         {
-            string display = Environment.GetEnvironmentVariable("DISPLAY") ?? ":0";
-            string wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY") ?? "";
-            string xauth = Environment.GetEnvironmentVariable("XAUTHORITY") ?? "";
-            string xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") ?? "";
+            // Allow local root X11/XWayland access best-effort so pkexec GUI opens cleanly on Wayland/X11
+            if (CommandInPath("xhost"))
+            {
+                try
+                {
+                    var xh = Process.Start(new ProcessStartInfo("xhost") { ArgumentList = { "+SI:localuser:root" }, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true });
+                    xh?.WaitForExit(500);
+                }
+                catch { }
+            }
+
+            string? display = Environment.GetEnvironmentVariable("DISPLAY");
+            string? wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+            string? xauth = Environment.GetEnvironmentVariable("XAUTHORITY");
+            string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            string? sessionType = Environment.GetEnvironmentVariable("XDG_SESSION_TYPE");
             string home = GetUserHome();
 
-            var psi = new ProcessStartInfo("pkexec")
-            {
-                UseShellExecute = false,
-            };
+            var psi = new ProcessStartInfo("pkexec") { UseShellExecute = false };
             psi.ArgumentList.Add("env");
-            psi.ArgumentList.Add($"DISPLAY={display}");
+            if (!string.IsNullOrEmpty(display)) psi.ArgumentList.Add($"DISPLAY={display}");
             if (!string.IsNullOrEmpty(wayland)) psi.ArgumentList.Add($"WAYLAND_DISPLAY={wayland}");
             if (!string.IsNullOrEmpty(xauth)) psi.ArgumentList.Add($"XAUTHORITY={xauth}");
             if (!string.IsNullOrEmpty(xdg)) psi.ArgumentList.Add($"XDG_RUNTIME_DIR={xdg}");
+            if (!string.IsNullOrEmpty(sessionType)) psi.ArgumentList.Add($"XDG_SESSION_TYPE={sessionType}");
             psi.ArgumentList.Add($"XDG_CONFIG_HOME={Path.Combine(home, ".config")}");
+            psi.ArgumentList.Add($"HOME={home}");
             psi.ArgumentList.Add(exe);
 
-            Process.Start(psi);
+            var proc = Process.Start(psi);
+            if (proc == null)
+                return (false, "Could not launch pkexec. Run 'sudo -E electron' in terminal.");
+
+            // If pkexec exits immediately with non-zero, user cancelled or polkit failed — keep window open!
+            if (proc.WaitForExit(1200) && proc.ExitCode != 0)
+                return (false, "Root elevation cancelled or declined. You can also run 'sudo -E electron'.");
+
             return (true, "Elevating Electron via PolicyKit (pkexec)...");
         }
         catch (Exception ex)
         {
             return (false, $"pkexec failed ({ex.Message}). Run 'sudo -E electron' in terminal to unlock tuning.");
         }
+    }
+
+    public static bool CommandInPath(string cmd)
+    {
+        if (string.IsNullOrWhiteSpace(cmd)) return false;
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(pathEnv)) return false;
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            try
+            {
+                string full = Path.Combine(dir, cmd);
+                if (File.Exists(full)) return true;
+            }
+            catch { }
+        }
+        return false;
     }
 }
 

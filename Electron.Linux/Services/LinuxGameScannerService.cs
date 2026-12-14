@@ -18,11 +18,11 @@ public sealed class LinuxGameScannerService
         "EasyAntiCheat", "BattlEye", "EAAntiCheat", "vgc.exe", "vgk.sys", "RICOCHET", "anticheat"
     };
 
-    public (List<LinuxGameInfo> Games, List<LinuxUeConfigInfo> UeConfigs) ScanAll()
+    public (List<LinuxGameInfo> Games, List<LinuxUeConfigInfo> UeConfigs) ScanAll(string? homeOverride = null)
     {
         var games = new List<LinuxGameInfo>();
         var ueConfigs = new List<LinuxUeConfigInfo>();
-        string home = LinuxEnvironment.GetUserHome();
+        string home = homeOverride ?? LinuxEnvironment.GetUserHome();
 
         var steamRoots = new[]
         {

@@ -44,8 +44,13 @@ public sealed class LinuxHwmonFanService : IDisposable
     public int LastTargetPct { get; private set; }
     public int LastEffectiveTempC { get; private set; }
 
-    public LinuxHwmonFanService()
+    private readonly string _hwmonRoot;
+    private readonly bool _bypassRootCheck;
+
+    public LinuxHwmonFanService(string? hwmonRootOverride = null)
     {
+        _hwmonRoot = hwmonRootOverride ?? "/sys/class/hwmon";
+        _bypassRootCheck = hwmonRootOverride != null;
         ScanHwmon();
     }
 
@@ -54,7 +59,7 @@ public sealed class LinuxHwmonFanService : IDisposable
         lock (_lock)
         {
             _channels.Clear();
-            if (!OperatingSystem.IsLinux() || !Directory.Exists("/sys/class/hwmon"))
+            if (!Directory.Exists(_hwmonRoot))
             {
                 ControllerLabel = "Linux /sys/class/hwmon (no controllers detected)";
                 return;
@@ -63,7 +68,7 @@ public sealed class LinuxHwmonFanService : IDisposable
             var controllerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int fanCounter = 0;
 
-            foreach (string dir in Directory.GetDirectories("/sys/class/hwmon").OrderBy(x => x))
+            foreach (string dir in Directory.GetDirectories(_hwmonRoot).OrderBy(x => x))
             {
                 string nameFile = Path.Combine(dir, "name");
                 if (!File.Exists(nameFile)) continue;
@@ -89,16 +94,24 @@ public sealed class LinuxHwmonFanService : IDisposable
                     string rpmFile = Path.Combine(dir, $"fan{idxStr}_input");
                     string labelFile = Path.Combine(dir, $"fan{idxStr}_label");
 
+                    // Skip unconnected/empty motherboard fan headers (0 RPM tach + 0 PWM) unless it's a pump
+                    bool hasRpm = File.Exists(rpmFile);
+                    int initRpm = hasRpm && int.TryParse(File.ReadAllText(rpmFile).Trim(), out int r0) ? r0 : -1;
+                    int initPwm = File.Exists(pwmFile) && int.TryParse(File.ReadAllText(pwmFile).Trim(), out int p0) ? p0 : 0;
+
                     string? hwLabel = File.Exists(labelFile) ? File.ReadAllText(labelFile).Trim() : null;
+                    bool pump = (hwLabel ?? "").Contains("pump", StringComparison.OrdinalIgnoreCase) ||
+                                drv.Contains("kraken", StringComparison.OrdinalIgnoreCase);
+
+                    if (hasRpm && initRpm == 0 && initPwm == 0 && !pump)
+                        continue;
+
                     fanCounter++;
                     string defName = !string.IsNullOrWhiteSpace(hwLabel)
                         ? hwLabel
                         : (drv.Contains("kraken", StringComparison.OrdinalIgnoreCase) && idxStr == "1"
                             ? "AIO Pump"
                             : $"PC Fan #{fanCounter}");
-
-                    bool pump = defName.Contains("pump", StringComparison.OrdinalIgnoreCase) ||
-                                drv.Contains("kraken", StringComparison.OrdinalIgnoreCase);
 
                     string origEn = "2";
                     try { if (File.Exists(enableFile)) origEn = File.ReadAllText(enableFile).Trim(); } catch { }
@@ -110,7 +123,7 @@ public sealed class LinuxHwmonFanService : IDisposable
                         ControllerName = drv,
                         PwmFile = pwmFile,
                         PwmEnableFile = enableFile,
-                        RpmFile = File.Exists(rpmFile) ? rpmFile : null,
+                        RpmFile = hasRpm ? rpmFile : null,
                         PossiblePump = pump,
                         OriginalEnableValue = string.IsNullOrEmpty(origEn) ? "2" : origEn,
                     });
@@ -176,7 +189,7 @@ public sealed class LinuxHwmonFanService : IDisposable
     {
         if (enabled && !IsSupported)
             return (false, "No controllable PWM motherboard/AIO fans found in /sys/class/hwmon.");
-        if (enabled && !LinuxEnvironment.IsRoot())
+        if (enabled && !_bypassRootCheck && !LinuxEnvironment.IsRoot())
             return (false, "Click 'Unlock Tuning (Root)' to control motherboard & AIO fans.");
 
         Config.Enabled = enabled;
@@ -232,7 +245,7 @@ public sealed class LinuxHwmonFanService : IDisposable
 
     public void Tick(int gpuTempC, double cpuTempC, bool cpuAvailable, bool forceApply = false)
     {
-        if (!Config.Enabled || !LinuxEnvironment.IsRoot()) return;
+        if (!Config.Enabled || (!_bypassRootCheck && !LinuxEnvironment.IsRoot())) return;
         int cpuInt = cpuAvailable ? (int)Math.Round(cpuTempC) : gpuTempC;
         int sharedTemp = SelectTemp(Config.TempSource, gpuTempC, cpuInt);
         int sharedPct = EvalCurve(sharedTemp, Config.TempLowC, Config.FanLowPct, Config.TempMidC, Config.FanMidPct, Config.TempHighC, Config.FanHighPct);
@@ -271,7 +284,7 @@ public sealed class LinuxHwmonFanService : IDisposable
 
     public async Task<(bool Ok, string Message)> IdentifyChannelAsync(string channelId, int durationMs = 4000)
     {
-        if (!LinuxEnvironment.IsRoot())
+        if (!_bypassRootCheck && !LinuxEnvironment.IsRoot())
             return (false, "Click 'Unlock Tuning (Root)' to run the 4-second Identify spin-up test.");
 
         HwmonChannel? ch;

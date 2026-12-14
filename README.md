@@ -1,72 +1,86 @@
 # ⚡ Electron — Ultra-Lightweight Native PC Gaming & GPU Control Center
 
-**Electron** is an open-source, native **Windows (C# / .NET 9 WPF)** & **Linux (C# / .NET 9 Avalonia)** GPU tuning, fan control, telemetry, and gaming utility built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one fast, clean, anti-cheat-safe app — with **zero Chromium bloat** and **zero DLL injection**.
+**Electron** is an open-source, native **Windows (C# / .NET 9 WPF)** & **Linux (C# / .NET 9 Avalonia)** GPU undervolting, fan control, telemetry, and gaming control center built to replace **MSI Afterburner + RTSS + FanControl + DLSS Swapper + NVIDIA Profile Inspector** in one clean, zero-bloat, anti-cheat-safe app — with **zero Chromium/JS overhead** and **zero game DLL injection**.
 
-> **Measured real-world footprint:** `~2.3 MB` portable download · **`0.00%` CPU** idle · **`0%` GPU / `0 MB` VRAM** (`SoftwareOnly` WPF) · `~25 MB` RAM in system tray.
+> **Measured real-world footprint (Windows):** `~2.3 MB` portable download · **`0.00%` CPU** idle · **`0%` GPU / `0 MB` VRAM** (`SoftwareOnly` WPF) · `~25 MB` RAM in system tray.
 
 ---
 
 ## Quick Download & Install
 
-### Windows — One-Line PowerShell Installer (Recommended)
+### Windows (10 / 11 x64) — One-Line PowerShell Installer *(Recommended)*
 Open **PowerShell** and paste:
 ```powershell
 irm https://raw.githubusercontent.com/zach850/Electron/main/install.ps1 | iex
 ```
 This automatically:
 1. Checks for (and installs via `winget` if needed) the **.NET 9 Windows Desktop Runtime (x64)**.
-2. Downloads the latest signed portable release from GitHub Releases.
+2. Downloads the latest portable release from GitHub Releases.
 3. Installs to `%LocalAppData%\Electron`, adds a **Start Menu shortcut** (pin to Taskbar anytime), and launches **Electron**.
 
-*(To uninstall anytime, download [install.ps1](install.ps1) and run `.\install.ps1 -Uninstall`, or delete `%LocalAppData%\Electron`.)*
+- **Manual ZIP:** Download **`Electron-Portable-win-x64.zip`** (or zero-prerequisite **`Electron-Standalone-win-x64.exe`**) from [**Latest GitHub Release**](https://github.com/zach850/Electron/releases/latest), extract, and run `Electron.exe`.
+- **Uninstall:** Run `.\install.ps1 -Uninstall` or delete `%LocalAppData%\Electron`.
 
 ---
 
-### Linux (x64) — One-Line Installer (Ubuntu, Arch, Fedora, Bazzite, SteamOS, Pop!_OS)
+### Linux (x64) — One-Line Installer *(Ubuntu, Arch, Fedora, CachyOS, Bazzite, SteamOS, Pop!_OS)*
 Self-contained binary — **no `.NET` runtime install required**:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
 ```
-- **GPU Support:** Native `libnvidia-ml.so.1` (NVIDIA undervolt/power/clock/fan) AND native `/sys/class/drm` + `hwmon` (AMD Radeon & Intel Arc).
-- **PC & AIO Fans:** Native Linux `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`, `corsaircpro`, etc.) — **zero extra kernel drivers required**, auto-restores BIOS Auto on exit.
-- **In-Game Overlay:** Built-in **MangoHud** preset manager (`~/.config/MangoHud/MangoHud.conf` with 1-click backup/restore + Steam launch option copy).
-- **Games & Health:** Scans Steam, Flatpak Steam, Heroic, and Proton Unreal Engine `.ini` configs, plus real Linux gaming checks (`vm.max_map_count`, CPU governor, GameMode, MangoHud, AMD overdrive).
-- **Unlock Tuning:** Launch normally for read-only telemetry, then click **Unlock Tuning (Root)** inside the app (PolicyKit `pkexec`), or run `sudo -E electron`.
-- **Uninstall:** `curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --uninstall`
+This automatically:
+1. Downloads the self-contained **`Electron-Linux-x64.tar.gz`** single-file binary from GitHub Releases (or builds locally if `.NET 9 SDK` is installed).
+2. Installs to `~/.local/share/electron`, links `~/.local/bin/electron`, and adds an app-menu launcher (`electron.desktop`) with the Electron icon.
 
-To build the Linux version from source:
-```bash
-git clone https://github.com/zach850/Electron.git
-cd Electron
-dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o dist/linux
-./dist/linux/Electron
-```
+- **Launch:** Open **Electron** from your desktop menu or run `electron` (read-only telemetry, MangoHud, Games, Health).
+- **Unlock GPU & Fan Tuning:** Click **Unlock Tuning (Root)** inside the app (uses PolicyKit `pkexec`), or launch from terminal with `sudo -E electron`.
+- **Uninstall:**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash -s -- --uninstall
+  ```
 
 ---
 
-### Windows — Manual Portable ZIP Download
-1. Go to the [**Latest GitHub Release**](https://github.com/zach850/Electron/releases/latest).
-2. Download **`Electron-v1.0.0-Portable-win-x64.zip`** (~2.3 MB).
-   - *Requires [.NET 9 Windows Desktop Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) — most Windows 11 dev/gaming PCs already have it; or grab the Standalone `.exe` when available.*
-3. Right-click the ZIP → **Extract All...** to a folder like `C:\Tools\Electron\`.
-4. Double-click **`Electron.exe`** and accept the one-time Administrator (UAC) prompt (required by NVIDIA/AMD drivers to adjust GPU clocks, power limits, fans, and ETW FPS capture).
-5. *(Optional)* Right-click **Electron** in the Start Menu or Taskbar → **Pin to taskbar**. Re-opening Electron from a pinned taskbar icon wakes the tray instance with **zero extra UAC prompts**.
+## Build From Source
 
----
-
-### Option 3: Build From Source
-Requires the [.NET 9 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) on Windows 10/11 (x64):
+### Windows
+Requires the [.NET 9 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/9.0):
 ```powershell
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet build ElectronNative.csproj -c Release
 .\bin\Release\net9.0-windows\Electron.exe
 ```
-To build release packages locally:
+Package locally:
 ```powershell
 .\build-release.ps1                    # Portable win-x64 ZIP (~2.3 MB)
 .\build-release.ps1 -IncludeStandalone # Also builds zero-prerequisite single-file EXE
 ```
+
+### Linux
+Requires the [.NET 9 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/9.0):
+```bash
+git clone https://github.com/zach850/Electron.git
+cd Electron
+dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
+./dist/linux/Electron --selftest       # Verify all 23 Linux subsystem checks
+./dist/linux/Electron
+```
+
+---
+
+## Platform Comparison (Windows vs. Linux)
+
+| Feature | Windows (`ElectronNative`) | Linux (`Electron.Linux`) |
+|---|---|---|
+| **UI Framework** | Native .NET 9 WPF (`SoftwareOnly`, 0% GPU) | Native .NET 9 Avalonia (Wayland & X11) |
+| **NVIDIA GPU Tuning** | Direct NVML + NVAPI (`mV`, Hotspot, V/F, Cap, Power, Fan) | Direct `libnvidia-ml.so.1` (V/F, Cap, Power, Fan) |
+| **AMD / Intel GPUs** | ADL2 / IGCL (`-mV`, Cap, Power, Fan) | Native kernel `/sys/class/drm` + `hwmon` (`power1_cap`, `pp_od_clk_voltage`, `pwm1`) |
+| **CPU Package Temp** | Driverless default + 1-click WHQL **PawnIO** opt-in | Native kernel `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) — **zero extra drivers** |
+| **PC & AIO Fan Curves** | Motherboard Super I/O & AIO (`Nuvoton`, `IT87`, `NZXT Kraken`, etc.) | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`, `corsaircpro`) |
+| **In-Game Overlay & FPS** | Hardware-MPO Corner HUD (`F9`) + Full Panel (`Alt+E`) + Intel PresentMon 2.6.1 ETW | Native **MangoHud** preset manager (`~/.config/MangoHud/MangoHud.conf` + 1-click Steam launch option) |
+| **Games & Configs** | Steam, Epic, Xbox, Riot + Verified Upscaler Vault + UE4/UE5 `.ini` | Steam, Flatpak Steam, Heroic + Upscaler detection + Proton UE4/UE5 `.ini` |
+| **System Health** | HAGS, Refresh Rate, Mouse Precision, Game DVR, Shader Cache (all reversible) | `vm.max_map_count`, CPU Governor, Feral GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
 ---
 
@@ -83,71 +97,54 @@ To build release packages locally:
 
 ## Key Features (100% Real Hardware & Telemetry)
 
-### 1. Unified 4-Profile GPU Undervolting & Power Control
-Every screen in Electron (**Overview**, **Undervolt & Fan**, **`Alt+E` Overlay**, **Game Profiles**, and **System Tray**) shares one clean, honest set of 4 hardware profiles:
-- **Stock** — Factory default power, boost curve, and auto fans.
-- **Quiet** — Undervolts the V/F curve and caps peak boost for lowest heat & fan noise without power-limit stutter.
-- **Balanced** — Daily-driver undervolt with **full BIOS power headroom** unlocked so heavy DX12 games never power-throttle clocks.
-- **Max Power** — Full BIOS wattage limit + uncapped natural boost + High Performance Windows power plan.
+### 1. Unified GPU Undervolting & Named Custom Profiles
+Switch profiles cleanly from **Overview**, the **`Alt+E` Overlay**, **Game Profiles**, or the **System Tray**:
+- **Stock** — Factory default power, boost curve, and BIOS auto fans.
+- **Quiet** — Undervolts the V/F curve and caps peak boost for lowest heat & fan noise.
+- **Balanced** — Daily-driver undervolt with **full BIOS power headroom** unlocked so heavy DX12 games never power-throttle.
+- **Max Power** — Full BIOS wattage limit + uncapped natural boost.
+- **Custom Profiles** — Create, name, and pin your own V/F + clock cap + wattage profiles right onto the **Overview → Undervolting** card.
 
 **Built-in Safety Engineering:**
-- **Crash-Safe Mid-Game Switching:** Strictly orders Power Limit, Boost Clock Cap, and stepped V/F transitions (`≤30 MHz` ramps under 3D load) and blocks GDDR6 VRAM retraining while a game is active — preventing `DXGI_ERROR_DEVICE_HUNG` crashes when changing profiles mid-match.
-- **D3D11 Compute Stability Verification:** Built-in zero-dependency Direct3D 11 HLSL (`cs_5_0`) compute shader stress verifier with deterministic checksum validation + Before/After proof card (Watts, mV, °C, Hotspot, Sustained MHz).
-- **Self-Healing Crash Guard:** Real-time Windows Event Log watcher for Display TDR (`Event 4101`) & NVIDIA driver faults (`nvlddmkm 14 / 153`) that automatically backs off by `-15 MHz` and saves your GPU's verified safe ceiling.
-- **30-Second Boot Watchdog & Sleep/Wake Recovery:** Automatically reverts to Stock if Windows fails to stay up 30s after startup apply, restores active profiles cleanly after Sleep/Hibernate, and resets Stock cleanly on exit when Startup Auto-Apply is off.
+- **Crash-Safe Mid-Game Switching:** Strictly orders Power Limit, Boost Clock Cap, and stepped V/F ramps (`≤30 MHz` under 3D load) and blocks VRAM retraining under load to prevent `DXGI_ERROR_DEVICE_HUNG`.
+- **Self-Healing Crash Guard (Windows):** Watches Windows Event Log for TDR (`Event 4101`) & NVIDIA driver resets (`nvlddmkm 14 / 153`) and automatically backs off `-15 MHz`, saving your GPU's verified safe ceiling.
+- **30-Second Boot Watchdog & Sleep/Wake Recovery:** Automatically reverts to Stock if a boot fails to stay up 30s, restores profiles after Sleep/Hibernate, and always hands GPU & PC fans cleanly back to BIOS Auto on exit.
 
-### 2. Hardware-MPO Corner HUD (`F9`) & Full In-Game Overlay (`Alt+E`)
-- **Zero-DirectFlip-Penalty Corner HUD (`F9`):** Uses a native Win11 DWM-rounded non-layered window (`WM_NCHITTEST` click-through, no WPF `AllowsTransparency` software alpha blitting) so Windows 11 Hardware **Multi-Plane Overlay (MPO)** composites it without breaking DX12 Independent Flip.
-- **Clean Desktop Behavior:** Excludes desktop browsers/chat/IDEs (`Code.exe`, `Discord.exe`, Chrome/Brave/Edge, Steam) so FPS only appears when a real 3D game is rendering.
-- **Live FPS, 1% Low & Bottleneck Math:** Powered by official MIT **Intel PresentMon 2.6.1** (1-click in-app install, zero DLL injection). Compares live `GPUBusy` vs `FrameTime` (`ms`) to diagnose **GPU-Bound**, **CPU-Bound**, or **VRAM-Capped** states and project realistic per-profile FPS.
+### 2. Visual GPU + PC / Case & AIO Fan Control
+- Side-by-side **GPU Fan** and **PC & Case Fans** visual curve editors with 1-click **`Auto · Silent · Balanced · Cool`** pills (no extra ON/OFF toggles — clicking `Auto` restores factory BIOS, and picking a preset or dragging a slider activates immediately).
+- Click any detected motherboard or AIO header (`Nuvoton`, `IT87`, `NZXT Kraken`, etc.) to **Rename**, switch between **Shared Curve / Own Curve / Fixed %** (ideal for AIO pumps, automatically protected with a `PUMP?` badge), or click **Identify** to spin only that fan to 100% for 4 seconds.
+- Live fan speeds appear right on **Overview → Live Fans**.
 
-### 3. Automatic In-Game Profile Comparison & Post-Match Stutter Report
-- Automatically accumulates live Avg FPS, 1% Low, Watts, Temp, Clock MHz, and Voltage (mV) per profile while you play (`≥45%` GPU load to ignore menus/loading screens) and compares them side-by-side (`vs Stock`) — plus a manual **15s Snapshot** button for controlled Firing Range tests.
-- Automatically classifies every frametime hitch (`≥25 ms` & `≥2.2×` rolling average) as **CPU/Shader**, **GPU Load**, or **VRAM Pressure** in your post-match session history (with CSV export).
+### 3. Zero-Injection Overlays & Live FPS
+- **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by official MIT **Intel PresentMon 2.6.1** (ETW — zero hooks, 100% anti-cheat safe), automatic in-game **Profile Benchmark Comparison**, and post-match **Stutter Diagnosis**.
+- **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope with 1-line subtle bar or expanded card presets, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`.
 
-### 4. Driver Overrides, Authenticode Upscaler Vault & UE4/UE5 `.ini` Manager
-- **Built-In NVIDIA Profile Inspector (`nvapi64.dll` DRS):** 1-click **DLSS 4 Transformer (Preset K)** override, **Auto VRR Cap (`Monitor Hz - 3`)**, Ultra Low Latency, and Prefer Maximum Performance.
-- **Authenticode-Verified Upscaler Vault:** Automatically harvests cryptographically signed NVIDIA/AMD/Intel DLSS, FSR, and XeSS DLLs from your library (rejecting unsigned binaries) for 1-click upgrades on single-player titles with automatic `.electron-backup`. Anti-cheat multiplayer games are automatically locked **Read-Only**.
-- **UE4 / UE5 Config Manager:** Discovers `GameUserSettings.ini` files and applies tuned presets with 1-click backup/restore.
-
-### 5. Optional CPU Package Temperature (Strictly Driverless by Default)
-- **Default:** 0 kernel drivers (reads live CPU load & Win32 `CallNtPowerInformation` GHz natively).
-- **Opt-In:** 1-click install of official Microsoft WHQL-signed [**PawnIO**](https://pawnio.eu/) (`winget install namazso.PawnIO`) for real Intel & AMD CPU Package Temperature (throttled to 10s while gaming and 0 reads in tray so game threads aren't interrupted).
-
----
-
-## Hardware Support
-
-| Vendor | Telemetry | Undervolt / Power / Fan | Driver Overrides | Status |
-|---|---|---|---|---|
-| **NVIDIA RTX 20 / 30 / 40 / 50** | NVML + NVAPI (`mV`, Hotspot) | Direct R555+ NVML V/F, Cap, Power, Fan | DRS (DLSS 4, VRR Cap) | **Battle-Tested** |
-| **AMD Radeon RX 6000 / 7000+** | ADL2 + PMLog | OverDrive 8 (`-mV`, Cap, Power, Fan) | — | Implemented (testers welcome!) |
-| **Intel Arc** | IGCL (`ControlLib.dll`) | Detection & Telemetry | — | Early support |
-
----
-
-## Default Hotkeys
-- **`F9`** — Toggle click-through Hardware-MPO Corner HUD
-- **`Alt + E`** — Toggle Full In-Game Overlay (live charts, quick profile switcher, 15s snapshot)
-- *(Customizable on the **Overlay & FPS** tab, with presets for `F9/F10` and `Alt+R/Alt+Z`.)*
+### 4. Driver Overrides, Verified Upscaler Vault & UE4/UE5 `.ini` Manager
+- **Windows NVIDIA DRS Engine (`nvapi64.dll`):** 1-click **DLSS 4 Transformer (Preset K)**, **Auto VRR Cap (`Monitor Hz - 3`)**, and Ultra Low Latency + Max Performance.
+- **Authenticode-Verified Upscaler Vault (Windows):** Harvests cryptographically signed DLSS/FSR/XeSS DLLs for 1-click single-player upgrades with automatic `.electron-backup`. Anti-cheat multiplayer games are automatically locked **Read-Only** on both Windows and Linux.
+- **UE4 / UE5 Config Manager (Windows & Linux Proton):** Discovers `GameUserSettings.ini` (including inside Linux Proton `compatdata`) and applies `Max FPS / Balanced / Best Graphics` with 1-click backup restore.
 
 ---
 
 ## FAQ & Troubleshooting
 
-### Why isn't FPS showing in Battlefield / EA Anti-Cheat games?
-Kernel anti-cheats like **EA Javelin (EA Anti-Cheat)** lock down Windows ETW `StartTraceW()` *after* the game starts.
-- **Fix:** Keep **Electron running before launching the game** (enable **Launch with Windows** on the **Undervolt & Fan** tab for zero-UAC silent Admin startup via Windows Task Scheduler). PresentMon establishes its `0.02% CPU` ETW session at boot before any anti-cheat loads.
+### Linux: Why do I need Root / `pkexec` to tune GPUs or PC fans?
+Linux kernel `sysfs` (`/sys/class/hwmon`, `/sys/class/drm`) and `libnvidia-ml.so.1` allow any user to **read** live temperatures, clocks, watts, and RPMs without privileges, while **writing** power limits, clocks, or PWM fan speeds requires root. Click **Unlock Tuning (Root)** inside Electron (PolicyKit) or launch with `sudo -E electron`.
 
-### Why does Windows UAC say "Unknown publisher" when I build from source?
-Open-source binaries aren't EV-signed by default. If you want Windows UAC to show a verified blue banner (`Verified publisher: Electron`) on your own PC, run the included helper once:
-```powershell
-.\sign-local.ps1
-```
-This creates a local self-signed `CN=Electron` certificate on your machine and signs your local `Electron.exe`.
+### Linux (AMD GPUs): How do I unlock AMD voltage & clock curve tuning?
+By default, the Linux `amdgpu` kernel driver locks `pp_od_clk_voltage`. Add `amdgpu.ppfeaturemask=0xffffffff` to your bootloader kernel parameters (GRUB / systemd-boot) and reboot — Electron's **System Health** tab automatically detects when OverDrive is unlocked.
+
+### Linux: No motherboard fans showing up?
+Run `sudo sensors-detect` once and load your motherboard Super I/O module (commonly `nct6775` or `it87` via `/etc/modules-load.d/`). AIO coolers like the NZXT Kraken X3 work automatically via the built-in `nzxt-kraken3` kernel driver.
+
+### Windows: Why isn't FPS showing in Battlefield / EA Anti-Cheat games?
+Kernel anti-cheats like **EA Javelin (EA Anti-Cheat)** lock down Windows ETW `StartTraceW()` *after* the game starts. Keep **Electron running before launching the game** (enable **Start with Windows** under **Tuning & Fan → Profiles & Watchdog** for zero-UAC silent Admin startup via Task Scheduler).
+
+### Windows: Why does UAC say "Unknown publisher" when building from source?
+Open-source binaries aren't EV-signed by default. Run `.\sign-local.ps1` once to create a local trusted `CN=Electron` certificate on your PC so UAC shows a verified blue banner (`Verified publisher: Electron`).
 
 ### Is Electron safe with Vanguard, Easy Anti-Cheat, Ricochet, and EA Anti-Cheat?
-**Yes.** Electron injects **zero DLLs** into any game process, uses official vendor user-mode APIs (`nvml.dll`, `nvapi64.dll`, `atiadlxx.dll`), uses MIT Intel PresentMon ETW (read-only Windows trace), and automatically locks anti-cheat game folders as Read-Only in the Upscaler Manager.
+**Yes.** Electron injects **zero DLLs** into any game process, uses official vendor user-mode APIs (`nvml`, `nvapi64`, `atiadlxx`, Linux kernel `sysfs`), uses read-only PresentMon ETW / standard MangoHud, and locks anti-cheat game directories Read-Only.
 
 ---
 

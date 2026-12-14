@@ -233,9 +233,11 @@ public partial class MainWindow : Window
         SelectTab("tuning");
     }
 
-    private void BtnUnlockRoot_Click(object? s, RoutedEventArgs e)
+    private async void BtnUnlockRoot_Click(object? s, RoutedEventArgs e)
     {
-        var res = LinuxEnvironment.RelaunchAsRoot();
+        BtnUnlockRoot.IsEnabled = false;
+        var res = await Task.Run(LinuxEnvironment.RelaunchAsRoot);
+        BtnUnlockRoot.IsEnabled = true;
         ShowToast(res.Message, !res.Ok);
         if (res.Ok) Close();
     }
@@ -819,7 +821,13 @@ public partial class MainWindow : Window
         int effTemp = Math.Max(t.TempC, t.CpuTempAvailable ? (int)Math.Round(t.CpuTempC) : t.TempC);
         if (effTemp > 0)
         {
-            double dotPct = isFixed ? fixedPct : (effTemp <= pc.TempLowC ? lo : effTemp >= pc.TempHighC ? hi : md);
+            double dotPct = isFixed
+                ? fixedPct
+                : (effTemp <= pc.TempLowC ? lo
+                    : effTemp >= pc.TempHighC ? hi
+                    : effTemp <= pc.TempMidC
+                        ? lo + (effTemp - pc.TempLowC) / (double)Math.Max(1, pc.TempMidC - pc.TempLowC) * (md - lo)
+                        : md + (effTemp - pc.TempMidC) / (double)Math.Max(1, pc.TempHighC - pc.TempMidC) * (hi - md));
             PcFanLiveDot.IsVisible = true;
             Canvas.SetLeft(PcFanLiveDot, ToX(effTemp) - 4.5);
             Canvas.SetTop(PcFanLiveDot, ToY(dotPct) - 4.5);
@@ -1218,7 +1226,16 @@ public partial class MainWindow : Window
             var openBtn = new Button { Content = "Open Folder", Padding = new Thickness(10, 5), FontSize = 11.5 };
             openBtn.Classes.Add("ghost");
             string dir = g.InstallDir;
-            openBtn.Click += (_, _) => { try { Process.Start("xdg-open", dir); } catch { } };
+            openBtn.Click += (_, _) =>
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                    psi.ArgumentList.Add(dir);
+                    Process.Start(psi);
+                }
+                catch { }
+            };
             DockPanel.SetDock(openBtn, Dock.Right);
             dp.Children.Add(openBtn);
 

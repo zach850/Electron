@@ -157,9 +157,20 @@ public sealed class LinuxHealthAuditService
     {
         try
         {
-            ProcessStartInfo psi = LinuxEnvironment.IsRoot()
-                ? new ProcessStartInfo("/bin/sh", $"-c \"{shCmd}\"") { UseShellExecute = false }
-                : new ProcessStartInfo("pkexec", $"/bin/sh -c \"{shCmd}\"") { UseShellExecute = false };
+            ProcessStartInfo psi;
+            if (LinuxEnvironment.IsRoot())
+            {
+                psi = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add(shCmd);
+            }
+            else
+            {
+                psi = new ProcessStartInfo("pkexec") { UseShellExecute = false };
+                psi.ArgumentList.Add("/bin/sh");
+                psi.ArgumentList.Add("-c");
+                psi.ArgumentList.Add(shCmd);
+            }
             using var p = Process.Start(psi);
             p?.WaitForExit(15000);
             return p != null && p.ExitCode == 0

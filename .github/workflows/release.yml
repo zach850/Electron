@@ -56,14 +56,16 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
-      - name: Build & Publish Self-Contained Single-File (linux-x64)
+      - name: Build, Stress-Test & Publish Self-Contained Single-File (linux-x64)
         run: |
+          bash -n install.sh
           dotnet publish Electron.Linux/Electron.Linux.csproj \
             -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -o dist/linux
-          cp Assets/electron.png dist/linux/electron.png
           chmod +x dist/linux/Electron
+          ./dist/linux/Electron --selftest
+          cp Assets/electron.png dist/linux/electron.png
           tar -czf dist/Electron-Linux-x64.tar.gz -C dist/linux Electron electron.png
 
       - name: Upload Linux Artifact

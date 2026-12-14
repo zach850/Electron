@@ -101,12 +101,13 @@ public sealed class LinuxGpuService : IDisposable
     public int ActiveClockCapMhz => _activeClockCapMhz;
     public int ActiveMemOffsetMhz => _activeMemOffsetMhz;
 
-    public LinuxGpuService(LinuxCpuSensorService cpu)
+    public LinuxGpuService(LinuxCpuSensorService cpu, string? drmRootOverride = null)
     {
         _cpu = cpu;
-        TryInitNvidia();
+        if (drmRootOverride == null)
+            TryInitNvidia();
         if (!_nvmlReady)
-            TryInitDrmSysfs();
+            TryInitDrmSysfs(drmRootOverride ?? "/sys/class/drm");
     }
 
     private void TryInitNvidia()
@@ -147,12 +148,17 @@ public sealed class LinuxGpuService : IDisposable
         }
     }
 
-    private void TryInitDrmSysfs()
+    private void TryInitDrmSysfs(string drmRoot)
     {
-        if (!OperatingSystem.IsLinux() || !Directory.Exists("/sys/class/drm")) return;
+        if (!Directory.Exists(drmRoot)) return;
         try
         {
-            foreach (string card in Directory.GetDirectories("/sys/class/drm", "card*").OrderBy(x => x))
+            // Score every DRM card so multi-GPU PCs (e.g. Ryzen iGPU card0 + Radeon RX discrete card1)
+            // ALWAYS select the discrete gaming GPU instead of the integrated GPU!
+            string? bestDev = null, bestHwmon = null, bestVendor = null;
+            long bestScore = -1;
+
+            foreach (string card in Directory.GetDirectories(drmRoot, "card*").OrderBy(x => x))
             {
                 if (Path.GetFileName(card).Contains('-')) continue;
                 string dev = Path.Combine(card, "device");
@@ -161,34 +167,50 @@ public sealed class LinuxGpuService : IDisposable
                 string venHex = File.ReadAllText(vendorFile).Trim().ToLowerInvariant();
                 if (venHex != "0x1002" && venHex != "0x8086") continue;
 
-                _drmDeviceDir = dev;
-                _drmVendor = venHex == "0x1002" ? "AMD" : "Intel";
-                Vendor = _drmVendor;
-
+                string vendor = venHex == "0x1002" ? "AMD" : "Intel";
                 string hwRoot = Path.Combine(dev, "hwmon");
-                if (Directory.Exists(hwRoot))
-                    _drmHwmonDir = Directory.GetDirectories(hwRoot).FirstOrDefault();
+                string? hwDir = Directory.Exists(hwRoot) ? Directory.GetDirectories(hwRoot).FirstOrDefault() : null;
 
-                _drmGpuName = DetectDrmGpuName(dev, _drmVendor);
-                GpuName = _drmGpuName;
-                DriverVersion = ReadLinuxKernelRelease();
+                long vramMb = ReadLongFile(Path.Combine(dev, "mem_info_vram_total")) / (1024 * 1024);
+                double maxW = 0;
+                if (!string.IsNullOrEmpty(hwDir))
+                    ReadMicroFile(Path.Combine(hwDir, "power1_cap_max"), out maxW);
 
-                if (!string.IsNullOrEmpty(_drmHwmonDir))
+                long score = (vramMb >= 2048 ? 100_000 : 0) + vramMb + (long)(maxW * 100) + (vendor == "AMD" ? 500 : 0);
+                if (score > bestScore)
                 {
-                    if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_default"), out double defW) && defW > 0)
-                        PowerDefaultW = (int)Math.Round(defW);
-                    if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_min"), out double minW) && minW > 0)
-                        PowerMinW = (int)Math.Round(minW);
-                    if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_max"), out double maxW) && maxW > 0)
-                        PowerMaxW = (int)Math.Round(maxW);
-                    if (PowerDefaultW <= 0 && PowerMaxW > 0) PowerDefaultW = PowerMaxW;
+                    bestScore = score;
+                    bestDev = dev;
+                    bestHwmon = hwDir;
+                    bestVendor = vendor;
                 }
-
-                string odPath = Path.Combine(dev, "pp_od_clk_voltage");
-                IsAmdOverdriveEnabled = _drmVendor == "AMD" && File.Exists(odPath);
-                MaxClockMhz = _drmMaxClockMhz;
-                return;
             }
+
+            if (bestDev == null || bestVendor == null) return;
+
+            _drmDeviceDir = bestDev;
+            _drmHwmonDir = bestHwmon;
+            _drmVendor = bestVendor;
+            Vendor = _drmVendor;
+
+            _drmGpuName = DetectDrmGpuName(bestDev, _drmVendor);
+            GpuName = _drmGpuName;
+            DriverVersion = ReadLinuxKernelRelease();
+
+            if (!string.IsNullOrEmpty(_drmHwmonDir))
+            {
+                if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_default"), out double defW) && defW > 0)
+                    PowerDefaultW = (int)Math.Round(defW);
+                if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_min"), out double minW) && minW > 0)
+                    PowerMinW = (int)Math.Round(minW);
+                if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_max"), out double maxW) && maxW > 0)
+                    PowerMaxW = (int)Math.Round(maxW);
+                if (PowerDefaultW <= 0 && PowerMaxW > 0) PowerDefaultW = PowerMaxW;
+            }
+
+            string odPath = Path.Combine(bestDev, "pp_od_clk_voltage");
+            IsAmdOverdriveEnabled = _drmVendor == "AMD" && File.Exists(odPath);
+            MaxClockMhz = _drmMaxClockMhz;
         }
         catch { }
     }
@@ -391,18 +413,22 @@ public sealed class LinuxGpuService : IDisposable
         {
             try
             {
+                var notes = new List<string>();
                 // Safe crash-proof order: raise power first, cap clock before raising V/F, drop V/F before uncapping
-                nvmlDeviceSetPowerManagementLimit(_nvDevice, (uint)(clampedW * 1000));
+                int rcPow = nvmlDeviceSetPowerManagementLimit(_nvDevice, (uint)(clampedW * 1000));
+                if (rcPow != 0) notes.Add($"power limit code {rcPow}");
 
                 if (maxClockMhz <= 0)
                 {
-                    if (_nvSupportsVf) TrySetNvVfOffset(vfOffset);
-                    nvmlDeviceResetGpuLockedClocks(_nvDevice);
+                    if (_nvSupportsVf && !TrySetNvVfOffset(vfOffset)) notes.Add("V/F unsupported");
+                    int rcClk = nvmlDeviceResetGpuLockedClocks(_nvDevice);
+                    if (rcClk != 0) notes.Add($"clock reset code {rcClk}");
                 }
                 else
                 {
-                    nvmlDeviceSetGpuLockedClocks(_nvDevice, 210, (uint)maxClockMhz);
-                    if (_nvSupportsVf) TrySetNvVfOffset(vfOffset);
+                    int rcClk = nvmlDeviceSetGpuLockedClocks(_nvDevice, 210, (uint)maxClockMhz);
+                    if (rcClk != 0) notes.Add($"clock cap code {rcClk}");
+                    if (_nvSupportsVf && !TrySetNvVfOffset(vfOffset)) notes.Add("V/F unsupported");
                 }
 
                 if (memOffsetMhz != _activeMemOffsetMhz)
@@ -414,7 +440,8 @@ public sealed class LinuxGpuService : IDisposable
                 _activeVfOffsetMhz = vfOffset;
                 _activeClockCapMhz = maxClockMhz;
                 string capStr = maxClockMhz > 0 ? $"{maxClockMhz} MHz cap" : "Uncapped";
-                return (true, $"V/F {vfOffset:+#;-#;0} MHz • {capStr} • {clampedW}W");
+                string warn = notes.Count > 0 ? $" (partial: {string.Join(", ", notes)})" : "";
+                return (true, $"V/F {vfOffset:+#;-#;0} MHz • {capStr} • {clampedW}W{warn}");
             }
             catch (Exception ex)
             {
@@ -577,15 +604,15 @@ public sealed class LinuxGpuService : IDisposable
         }
     }
 
-    private void TrySetNvVfOffset(int mhz)
+    private bool TrySetNvVfOffset(int mhz)
     {
         try
         {
             var info = new NvmlClockOffset { Version = (1u << 24) | (uint)Marshal.SizeOf<NvmlClockOffset>(), Type = NVML_CLOCK_GRAPHICS, PState = 0, ClockOffsetMhz = mhz };
-            if (nvmlDeviceSetClockOffsets(_nvDevice, ref info) == 0) return;
+            if (nvmlDeviceSetClockOffsets(_nvDevice, ref info) == 0) return true;
         }
         catch { }
-        try { nvmlDeviceSetGpcClkVfOffset(_nvDevice, mhz); } catch { }
+        try { return nvmlDeviceSetGpcClkVfOffset(_nvDevice, mhz) == 0; } catch { return false; }
     }
 
     private static string ReadNvString(Func<IntPtr, byte[], uint, int> fn, IntPtr dev, string fallback)
