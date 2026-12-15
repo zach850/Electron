@@ -72,6 +72,7 @@ public partial class MainWindow : Window
     private int _chartTickCounter;
     private readonly List<TextBlock> _overviewFanValueBoxes = new();
     private readonly Dictionary<string, (TextBlock Primary, TextBlock Sub)> _optimizerTileRefs = new(StringComparer.OrdinalIgnoreCase);
+    private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
 
     public MainWindow(App app)
     {
@@ -130,6 +131,22 @@ public partial class MainWindow : Window
         _initializing = false;
         // Run disk health audit in background priority so the window appears instantaneously after UAC!
         Dispatcher.BeginInvoke(DispatcherPriority.Background, RefreshHealthAudit);
+
+        // One-shot startup update check (4s delay, zero polling, invisible if already latest!)
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(4000);
+            var upd = await UpdateCheckService.CheckOnceAsync();
+            if (upd.HasUpdate)
+            {
+                _latestReleaseUrl = upd.Url;
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
+                    BtnUpdateAvailable.Visibility = Visibility.Visible;
+                });
+            }
+        });
 
         if (_app.Watchdog.CrashWatchdogTriggered)
         {
@@ -472,7 +489,7 @@ public partial class MainWindow : Window
         SetText(TopGpuPill, t.FpsCurrent > 0
             ? $"{t.FpsCurrent:F0} FPS • {shortGpu} • {t.TempC}°C"
             : $"{shortGpu} • {t.TempC}°C");
-        SetText(SideFooterMeta, $"Driver {t.DriverVersion} • {t.SelfRamMb:F0} MB RAM");
+        SetText(SideFooterMeta, $"v{UpdateCheckService.CurrentVersion} • Driver {t.DriverVersion} • {t.SelfRamMb:F0} MB");
 
         if (!_slidersInitialized && t.PowerMaxW > 0)
         {
@@ -1164,6 +1181,15 @@ public partial class MainWindow : Window
 
     // ==================== WINDOW CONTROLS ====================
     private void BtnAdminElevate_Click(object sender, RoutedEventArgs e) => _app.RestartAsAdministrator();
+    private void BtnUpdateAvailable_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = _latestReleaseUrl, UseShellExecute = true });
+        }
+        catch { }
+    }
+
     private void BtnTopHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void BtnMaximize_Click(object sender, RoutedEventArgs e) =>

@@ -35,6 +35,10 @@
                     <!-- Clean Right Controls -->
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center"
                                 shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Button x:Name="BtnUpdateAvailable" Visibility="Collapsed" Content="Update Available" Style="{StaticResource PrimaryButton}"
+                                Padding="10,5" FontSize="11.5" Margin="0,0,8,0" Click="BtnUpdateAvailable_Click"
+                                ToolTip="Open GitHub Releases to download the latest Electron version"/>
+
                         <Border Background="#0F1625" BorderBrush="#1E2B42" BorderThickness="1" CornerRadius="8" Padding="10,5" Margin="0,0,8,0">
                             <TextBlock x:Name="TopGpuPill" Text="Detecting GPU..." FontSize="11.5" Foreground="#CBD5E1"/>
                         </Border>

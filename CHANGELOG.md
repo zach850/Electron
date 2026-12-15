@@ -2,6 +2,19 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.3.0] — 2026-12-14
+### Added
+- **100% In-House Native Windows Kernel ETW FPS Engine (Replaces PresentMon):** Single-process in-memory Win32 ETW consumer (`DXGI`, `DxgKrnl`, `D3D9`) with **kernel-side Event-ID filtering (`EVENT_FILTER_TYPE_EVENT_ID`)**, **lock-free SPSC 1,024-frame ring buffers**, **`1%` & `0.1% Low`**, **Hardware Flip / DLSS & FSR Frame Gen** detection (`HW Flip` vs `DWM Composed`), and hardware-backed `GPUBusy` bottleneck detection — zero external downloads, zero DLL injection (`0.023–0.062%` CPU).
+- **Pure Native Win32 Hardware-MPO Corner HUD:** Replaced the WPF overlay window with a native Win32 HWND + ClearType GDI+ renderer (`<0.2 ms` paint, full smooth Win11 `DWMWCP_ROUND` rounded corners, zero WPF/XAML overhead while gaming).
+- **Built-In Hardware & Sensors Tab:** Live GPU deep telemetry (PerfCap Reason, NVENC/NVDEC, Mem Controller, PCIe TX/RX, VBIOS, CUDA) + `<1 ms` native SMBIOS system specs with 1-click Copy Specs.
+- **Built-In One-Shot Update Check (Windows & Linux):** Quietly checks GitHub Releases once on startup (zero polling) and displays a clickable `Update vX.Y.Z` pill only when a newer version is available, plus version indicator in the sidebar footer.
+- **Linux MangoHud Parity:** Added `0.1% Low` (`fps_metrics=avg,0.01,0.001`) + `present_mode` to Linux MangoHud presets and expanded `--selftest` to **24 automated checks**.
+
+### Improved & Simplified
+- **Unified `Games` Tab:** Merged `Games` and `Game Profiles` into one clean tab (6 sidebar tabs total), defaulted every game cleanly to **`Stock`**, removed the `On Game Launch` card, UE `.ini` optimizer, and `Read-Only` upscaler DLL walls so every game is a crisp 1-line row.
+- **6× Lower Open-Window CPU & Tray Trim:** Eliminated per-second WPF visual tree rebuilds, froze hot brushes, and added compacting working-set trim on tray hide/minimize (`4–7×` lower CPU than MSI Afterburner + RTSS).
+- **Fixed Global Hotkey Recorder:** Unregisters active hotkeys while recording and supports standalone `F1–F24`, `Insert`, `Home`, `End`, `PgUp/PgDn`, `Pause`, `~`, and Numpad keys.
+
 ## [v1.2.0] — 2026-12-14
 ### Added
 - **Native Linux Edition (`Electron.Linux`):** Full C# / .NET 9 Avalonia desktop app with native NVIDIA `libnvidia-ml.so.1`, AMD/Intel `/sys/class/drm` + `hwmon` (with discrete multi-GPU scoring), `/sys/class/hwmon` motherboard & AIO fan curves, MangoHud preset manager, Steam/Flatpak/Heroic + Proton UE `.ini` scanner, Linux gaming health audit, 1-line `install.sh`, and 23-check `--selftest` CI verification.

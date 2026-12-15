@@ -34,6 +34,7 @@ public partial class MainWindow : Window
 
     private List<LinuxGameInfo> _games = new();
     private List<LinuxUeConfigInfo> _ueConfigs = new();
+    private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
 
     public MainWindow() : this((App)Application.Current!) { }
 
@@ -84,6 +85,30 @@ public partial class MainWindow : Window
                 RenderHealthReport(health);
             });
         });
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(4000);
+            var upd = await LinuxUpdateCheckService.CheckOnceAsync();
+            if (upd.HasUpdate)
+            {
+                _latestReleaseUrl = upd.Url;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
+                    BtnUpdateAvailable.IsVisible = true;
+                });
+            }
+        });
+    }
+
+    private void BtnUpdateAvailable_Click(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = "xdg-open", Arguments = _latestReleaseUrl, UseShellExecute = false });
+        }
+        catch { }
     }
 
     // ==================== HELPERS ====================
@@ -143,8 +168,8 @@ public partial class MainWindow : Window
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
         TopGpuPill.Text = $"{shortGpu} • {t.TempC}°C";
         SideFooterMeta.Text = string.IsNullOrEmpty(t.DriverVersion)
-            ? $"{t.SelfRamMb:F0} MB RAM"
-            : $"{t.DriverVersion} • {t.SelfRamMb:F0} MB RAM";
+            ? $"v{LinuxUpdateCheckService.CurrentVersion} • {t.SelfRamMb:F0} MB"
+            : $"v{LinuxUpdateCheckService.CurrentVersion} • {t.DriverVersion} • {t.SelfRamMb:F0} MB";
 
         if (!_slidersInitialized && t.PowerMaxW > 0)
         {
