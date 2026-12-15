@@ -679,10 +679,7 @@
                                         <StackPanel VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Text="Your Games" FontSize="15" FontWeight="SemiBold" Margin="0,0,12,0"/>
-                                                <TextBlock x:Name="TxtGamesCount" Text="0 Games" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                <TextBlock x:Name="TxtUpscalersCount" Text="0 Upscalers" FontSize="12" FontWeight="SemiBold" Foreground="#A78BFA" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                <TextBlock x:Name="TxtVaultCount" Text="0 Vault" FontSize="12" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                <TextBlock x:Name="TxtLockedCount" Text="0 Protected" FontSize="12" FontWeight="SemiBold" Foreground="#FB7185" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="TxtGamesCount" Text="0 Games" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
                                             </StackPanel>
                                             <TextBlock Text="Click any profile pill to auto-apply on game launch and revert on exit (defaults to Stock)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
                                         </StackPanel>

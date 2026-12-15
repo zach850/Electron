@@ -2274,10 +2274,10 @@ public partial class MainWindow : Window
         if (GamesListPanel == null) return;
         var all = _app.DiscoveredGames;
         var customExes = _app.Store.Settings.Focus.CustomExes;
-        TxtGamesCount.Text = $"{all.Count + customExes.Count} Games";
-        TxtUpscalersCount.Text = $"{all.Sum(g => g.Upscalers.Count)} Upscalers";
-        TxtVaultCount.Text = $"{_app.UpscalerVault.Entries.Count} Vault";
-        TxtLockedCount.Text = $"{all.Count(g => !g.ModSafe)} Protected";
+        int customCount = _app.Store.Settings.PerGameProfiles.Values.Count(v => !string.IsNullOrWhiteSpace(v));
+        TxtGamesCount.Text = customCount > 0
+            ? $"{all.Count + customExes.Count} Games • {customCount} Customized"
+            : $"{all.Count + customExes.Count} Games";
 
         string q = (TxtGameSearch?.Text ?? "").Trim();
         var filteredGames = string.IsNullOrEmpty(q)
@@ -2397,35 +2397,40 @@ public partial class MainWindow : Window
             topRow.Children.Add(titleStack);
             root.Children.Add(topRow);
 
-            foreach (var up in game.Upscalers)
+            // Only show an upscaler row when the game is Mod-Safe AND actually has an upgrade or backup available!
+            // Never clutter Anti-Cheat games with unclickable Read-Only DLL walls.
+            if (game.ModSafe)
             {
-                var upRow = new Border
+                foreach (var up in game.Upscalers)
                 {
-                    Background = new SolidColorBrush(Color.FromRgb(10, 15, 26)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57)),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(12, 8, 12, 8),
-                    Margin = new Thickness(0, 10, 0, 0),
-                };
-                var dp = new DockPanel();
-                var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = up.Label, FontSize = 12.5, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 10, 0) });
-                info.Children.Add(MakePill($"v{up.Version}", up.IsOutdated ? Color.FromRgb(245, 158, 11) : Color.FromRgb(34, 211, 238), Color.FromRgb(15, 23, 42)));
-                DockPanel.SetDock(info, Dock.Left);
-                dp.Children.Add(info);
+                    bool hasNewer = _app.UpscalerVault.HasNewerVersion(up, out var newerVault) && newerVault != null;
+                    if (!hasNewer && !up.HasBackup) continue;
 
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-                if (game.ModSafe)
-                {
-                    if (_app.UpscalerVault.HasNewerVersion(up, out var newerVault) && newerVault != null)
+                    var upRow = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromRgb(13, 21, 36)),
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(28, 38, 57)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(11, 6, 10, 6),
+                        Margin = new Thickness(0, 8, 0, 0),
+                    };
+                    var dp = new DockPanel();
+                    var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    info.Children.Add(new TextBlock { Text = up.Label, FontSize = 11.5, FontWeight = FontWeights.Medium, Foreground = new SolidColorBrush(Color.FromRgb(203, 213, 225)), Margin = new Thickness(0, 0, 8, 0) });
+                    info.Children.Add(MakePill($"v{up.Version}", Color.FromRgb(245, 158, 11), Color.FromRgb(15, 23, 42)));
+                    DockPanel.SetDock(info, Dock.Left);
+                    dp.Children.Add(info);
+
+                    var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+                    if (hasNewer && newerVault != null)
                     {
                         var upgradeBtn = new Button
                         {
-                            Content = $"⚡ Upgrade → v{newerVault.Version}",
+                            Content = $"Upgrade → v{newerVault.Version}",
                             Style = (Style)FindResource("PrimaryButton"),
-                            Padding = new Thickness(11, 5, 11, 5),
-                            FontSize = 11.5,
+                            Padding = new Thickness(10, 4, 10, 4),
+                            FontSize = 11,
                             Margin = new Thickness(0, 0, 6, 0),
                             ToolTip = $"Verified signed by {newerVault.SignerName} — auto-backs up original DLL first",
                         };
@@ -2438,42 +2443,14 @@ public partial class MainWindow : Window
                         };
                         actions.Children.Add(upgradeBtn);
                     }
-
-                    var swapBtn = new Button
-                    {
-                        Content = "Browse DLL",
-                        Style = (Style)FindResource("GhostButton"),
-                        Padding = new Thickness(11, 5, 11, 5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 6, 0),
-                    };
-                    swapBtn.Click += (_, _) =>
-                    {
-                        var dlg = new OpenFileDialog { Title = $"Select replacement {up.FileName}", Filter = "DLL files (*.dll)|*.dll" };
-                        if (dlg.ShowDialog() == true)
-                        {
-                            var (sigOk, signer) = UpscalerVaultService.VerifyVendorSignature(dlg.FileName);
-                            if (!sigOk)
-                            {
-                                ShowToast($"Blocked unsigned/unverified DLL (Signer: {signer}).", isError: true);
-                                return;
-                            }
-                            _app.UpscalerVault.ImportVerifiedDll(up.Kind, dlg.FileName);
-                            var res = _app.GameScanner.SwapUpscalerDll(game, up, dlg.FileName);
-                            ShowToast(res.Message, !res.Ok);
-                            if (res.Ok) BtnRescanGames_Click(this, new RoutedEventArgs());
-                        }
-                    };
-                    actions.Children.Add(swapBtn);
-
                     if (up.HasBackup)
                     {
                         var restoreBtn = new Button
                         {
                             Content = "Restore",
                             Style = (Style)FindResource("GhostButton"),
-                            Padding = new Thickness(11, 5, 11, 5),
-                            FontSize = 11.5,
+                            Padding = new Thickness(10, 4, 10, 4),
+                            FontSize = 11,
                         };
                         restoreBtn.Click += (_, _) =>
                         {
@@ -2483,22 +2460,12 @@ public partial class MainWindow : Window
                         };
                         actions.Children.Add(restoreBtn);
                     }
-                }
-                else
-                {
-                    actions.Children.Add(new TextBlock
-                    {
-                        Text = "Read-Only",
-                        FontSize = 11.5,
-                        Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-                        VerticalAlignment = VerticalAlignment.Center,
-                    });
-                }
 
-                DockPanel.SetDock(actions, Dock.Right);
-                dp.Children.Add(actions);
-                upRow.Child = dp;
-                root.Children.Add(upRow);
+                    DockPanel.SetDock(actions, Dock.Right);
+                    dp.Children.Add(actions);
+                    upRow.Child = dp;
+                    root.Children.Add(upRow);
+                }
             }
 
             card.Child = root;
