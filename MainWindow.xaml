@@ -623,14 +623,13 @@
 
                                 <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                     <StackPanel>
-                                        <TextBlock Text="Live FPS Counter (PresentMon)" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                        <TextBlock Text="Adds real FPS, 1% Low &amp; Frametime via Intel's open-source ETW engine — zero game hooks." FontSize="12.5" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
+                                        <TextBlock Text="Live FPS Engine (Built-In Kernel ETW)" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                        <TextBlock Text="100% in-house Windows Kernel ETW (DXGI + DxgKrnl + D3D9) — zero external downloads, zero DLL injection." FontSize="12.5" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
                                         <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,16">
-                                            <TextBlock x:Name="TxtPresentMonStatus" Text="Not installed" FontSize="12.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="TxtPresentMonStatus" Text="Built-in Native Kernel ETW Engine" FontSize="12.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
                                         </Border>
                                         <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="BtnInstallPresentMon" Content="Install PresentMon" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnInstallPresentMon_Click"/>
-                                            <Button x:Name="BtnTogglePresentMon" Content="Start FPS" Style="{StaticResource GhostButton}" Click="BtnTogglePresentMon_Click"/>
+                                            <Button x:Name="BtnTogglePresentMon" Content="Stop FPS" Style="{StaticResource GhostButton}" Click="BtnTogglePresentMon_Click"/>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>

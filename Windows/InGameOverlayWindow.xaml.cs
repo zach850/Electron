@@ -102,7 +102,7 @@ public partial class InGameOverlayWindow : Window
             ValFps.Text = "—";
             SubFps.Text = _app.FpsMonitor.IsBlockedByAntiCheat
                 ? "Anti-cheat locked ETW — restart game w/ Electron open"
-                : (_app.FpsMonitor.IsRunning ? "Waiting for 3D game..." : "PresentMon off (Overlay tab)");
+                : (_app.FpsMonitor.IsRunning ? "Waiting for 3D game..." : "Native ETW FPS paused (Overlay tab)");
         }
 
         // Live Game Optimizer / Bottleneck Doctor banner

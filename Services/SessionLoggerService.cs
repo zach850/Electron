@@ -98,7 +98,7 @@ public sealed class SessionLoggerService
         {
             diag = fpsSamples.Count > 0
                 ? "Buttery smooth — 0 frametime hitches (>25ms)"
-                : "Telemetry logged (enable PresentMon for frametime stutter breakdown)";
+                : "Telemetry logged (enable Built-In ETW FPS for frametime stutter breakdown)";
         }
         else
         {

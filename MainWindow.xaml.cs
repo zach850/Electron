@@ -455,8 +455,6 @@ public partial class MainWindow : Window
 
             TxtHotkeyStatus.Text = _app.HotkeyStatusMessage;
             TxtPresentMonStatus.Text = _app.FpsMonitor.StatusMessage;
-            BtnInstallPresentMon.Visibility = _app.FpsMonitor.IsInstalled ? Visibility.Collapsed : Visibility.Visible;
-            BtnInstallPresentMon.Content = "Install PresentMon";
             BtnTogglePresentMon.Content = _app.FpsMonitor.IsRunning ? "Stop FPS" : "Start FPS";
 
             var ov = _app.Store.Settings.Overlay;
@@ -2232,16 +2230,6 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _app.Store.Settings.Overlay.Opacity = e.NewValue / 100.0;
         _app.ApplyOverlayConfig();
-    }
-
-    private async void BtnInstallPresentMon_Click(object sender, RoutedEventArgs e)
-    {
-        BtnInstallPresentMon.IsEnabled = false;
-        BtnInstallPresentMon.Content = "Downloading...";
-        var res = await _app.FpsMonitor.DownloadOfficialPresentMonAsync();
-        BtnInstallPresentMon.IsEnabled = true;
-        RefreshOverlayUi();
-        ShowToast(res.Message, !res.Ok);
     }
 
     private void BtnTogglePresentMon_Click(object sender, RoutedEventArgs e)

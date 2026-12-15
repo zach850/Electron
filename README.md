@@ -98,16 +98,16 @@ Re-running the 1-line installer automatically updates Electron to the latest Git
 
 Simultaneous 10-second live head-to-head benchmark measured on **Windows 11 (i9-10900K · RTX 3070)** using exact `TotalProcessorTime` deltas & Windows GPU performance counters:
 
-| Metric | **Electron + PresentMon** | **MSI Afterburner + RTSS** |
+| Metric | **Electron (Built-In ETW)** | **MSI Afterburner + RTSS** |
 |---|---:|---:|
 | **CPU Usage (Window Open)** | **`0.062%`** (`125 ms / 10s`) | `0.218%` (`438 ms / 10s`) |
-| **CPU Usage (Minimized / Tray)** | **`0.031%`** (`62.5 ms / 10s`) | `0.140%` (`281 ms / 10s`) |
+| **CPU Usage (Minimized / Tray)** | **`0.023%`** (`46.9 ms / 10s`) | `0.163%` (`328 ms / 10s`) |
 | **GPU Usage / Dedicated VRAM** | **`0%` / `0.0 MB`** | `0%` / `0.0 MB` *(desktop)* |
-| **Working Set RAM (Minimized)** | **`198.8 MB`** *(~25 MB in tray via `✕`)* | `235.0 MB` |
-| **Private RAM (Minimized)** | `97.3 MB` | **`39.3 MB`** |
-| **Background Processes / OS Handles** | **`2`** / **`810`** | `4` / `1,190` |
-| **Install Footprint on Disk** | **`5.57 MB`** *(2.36 MB ZIP)* | `204.72 MB` |
-| **Game DLL Injection** | **None (ETW + Hardware MPO)** | Yes (`RTSSHooksLoader64`) |
+| **Working Set RAM (Tray)** | **`69.5 MB`** | `239.3 MB` |
+| **Private RAM (Tray)** | `94.5 MB` | **`42.6 MB`** |
+| **Background Processes / OS Handles** | **`1`** / **`642`** | `4` / `1,178` |
+| **Install Footprint on Disk** | **`5.56 MB`** *(2.36 MB ZIP)* | `204.72 MB` |
+| **Game DLL Injection** | **None (In-House Kernel ETW + MPO)** | Yes (`RTSSHooksLoader64`) |
 | **Kernel Drivers** | **0 by default** *(opt-in WHQL PawnIO)* | `RTCore64.sys` |
 
 *(For comparison, heavyweight vendor suites like NVIDIA App / GeForce Experience or iCUE / Armoury Crate typically consume `0.5–4.0%` idle CPU and `350–1,200 MB` RAM.)*
@@ -135,7 +135,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 - Live fan speeds appear right on **Overview → Live Fans**.
 
 ### 3. Zero-Injection In-Game Overlay & Live FPS
-- **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by official MIT **Intel PresentMon 2.6.1** (read-only ETW — zero DLL hooks, safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat), live `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
+- **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by Electron's **100% in-house Native Windows Kernel ETW FPS Engine** (`DXGI + DxgKrnl + D3D9` — single process, zero external downloads, zero DLL hooks, safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat), live hardware-backed `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
 - **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope (1-line subtle bar or expanded card, corner & opacity controls, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`).
 
 ### 4. Built-In Hardware & Sensors Inspector
@@ -158,7 +158,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 | **AMD / Intel GPUs** | ADL2 / IGCL (`-mV`, Cap, Power, Fan) | Kernel `/sys/class/drm` + `hwmon` (`power1_cap`, `pp_od_clk_voltage`, `pwm1`) |
 | **CPU Package Temp** | Driverless default + 1-click WHQL **PawnIO** opt-in | Native kernel `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) |
 | **PC & AIO Fans** | Motherboard Super I/O & AIO HID | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`) |
-| **FPS & Overlay** | Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + PresentMon ETW | Native **MangoHud** preset manager |
+| **FPS & Overlay** | Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Built-In Kernel ETW | Native **MangoHud** preset manager |
 | **Games & Configs** | Steam, Epic, Xbox, Riot + Verified Upscaler Vault + UE `.ini` | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
 | **System Health** | HAGS, Refresh Rate, Mouse Precision, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
@@ -169,7 +169,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 ```text
 Electron/
 ├── ElectronNative.csproj    # Windows (.NET 9 WPF) app
-├── Services/                # NVML/NVAPI, ADL2, PC Fans, PresentMon ETW, DRS, Vault
+├── Services/                # NVML/NVAPI, ADL2, PC Fans, Native Kernel ETW, DRS, Vault
 ├── Windows/                 # Corner HUD (MPO) & Full In-Game Panel
 ├── Electron.Linux/          # Linux (.NET 9 Avalonia) app + NVML/DRM/hwmon/MangoHud
 ├── install.ps1              # Windows 1-line installer
@@ -201,7 +201,7 @@ dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --se
 <details>
 <summary><strong>Is Electron safe with Vanguard, Easy Anti-Cheat, Ricochet, and EA Anti-Cheat?</strong></summary>
 
-**Yes.** Electron injects **zero DLLs** into any game process, uses official vendor user-mode APIs (`nvml`, `nvapi64`, `atiadlxx`, Linux kernel `sysfs`), uses read-only PresentMon ETW / standard MangoHud, and locks anti-cheat game directories Read-Only.
+**Yes.** Electron injects **zero DLLs** into any game process, uses official vendor user-mode APIs (`nvml`, `nvapi64`, `atiadlxx`, Linux kernel `sysfs`), uses read-only in-house Windows Kernel ETW / standard MangoHud, and locks anti-cheat game directories Read-Only.
 </details>
 
 <details>
