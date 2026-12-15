@@ -204,7 +204,7 @@ public sealed class FocusModeConfig
     public bool AutoSwitchPowerPlan { get; set; } = true;
     public bool BoostGamePriority { get; set; } = false; // Optional: blocked by EAC/Vanguard on multiplayer titles
     public bool AutoShowCornerHud { get; set; }
-    public string AutoGpuProfileId { get; set; } = "";
+    public string AutoGpuProfileId { get; set; } = "stock";
     public List<string> CustomExes { get; set; } = new();
 }
 

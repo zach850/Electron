@@ -227,10 +227,6 @@ public partial class MainWindow : Window
 
         var fm = _app.Store.Settings.Focus;
         ChkFocusEnabled.IsChecked = fm.Enabled;
-        ChkFocusPower.IsChecked = fm.AutoSwitchPowerPlan;
-        ChkFocusPriority.IsChecked = fm.BoostGamePriority;
-        ChkFocusHud.IsChecked = fm.AutoShowCornerHud;
-        HighlightFocusProfileButton(fm.AutoGpuProfileId);
 
         var sp = _app.Store.Settings.StartupProfile;
         ChkLaunchWithWindows.IsChecked = _app.Watchdog.IsWindowsStartupEnabled();
@@ -2677,34 +2673,10 @@ public partial class MainWindow : Window
         if (_initializing) return;
         var fm = _app.Store.Settings.Focus;
         fm.Enabled = ChkFocusEnabled.IsChecked == true;
-        fm.AutoSwitchPowerPlan = ChkFocusPower.IsChecked == true;
-        fm.BoostGamePriority = ChkFocusPriority.IsChecked == true;
-        fm.AutoShowCornerHud = ChkFocusHud.IsChecked == true;
+        fm.AutoGpuProfileId = "stock";
         _app.Store.Save();
         _app.FocusMode.UpdateConfig(fm, _app.DiscoveredGames);
         RefreshFocusLiveStatus();
-    }
-
-    private void BtnFocusProfile_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button b && b.Tag is string id)
-        {
-            _app.Store.Settings.Focus.AutoGpuProfileId = id;
-            HighlightFocusProfileButton(id);
-            _app.Store.Save();
-            _app.FocusMode.UpdateConfig(_app.Store.Settings.Focus, _app.DiscoveredGames);
-        }
-    }
-
-    private void HighlightFocusProfileButton(string id)
-    {
-        string norm = string.IsNullOrWhiteSpace(id) ? "" : NvmlService.NormalizeProfileId(id);
-        foreach (var b in new[] { BtnFocusProfNone, BtnFocusProfQuiet, BtnFocusProfSilent, BtnFocusProfMax })
-        {
-            bool match = (b.Tag as string) == norm;
-            b.BorderBrush = new SolidColorBrush(match ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71));
-            b.Background = new SolidColorBrush(match ? Color.FromRgb(16, 39, 58) : Color.FromRgb(18, 26, 43));
-        }
     }
 
     private void BtnAddCustomExe_Click(object sender, RoutedEventArgs e)
@@ -2763,6 +2735,7 @@ public partial class MainWindow : Window
             pill.Child = sp;
             CustomExesPanel.Children.Add(pill);
         }
+        CustomExesPanel.Visibility = CustomExesPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void TxtFocusGameSearch_TextChanged(object sender, TextChangedEventArgs e) => RenderPerGameProfilesList();
@@ -2811,10 +2784,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Build option list: Default (Fallback) + Stock + Quiet + Balanced + Max Power + any user Custom Profiles
+        // Every game defaults cleanly to Stock unless customized below
+        const string fallbackId = "stock";
+
         var choices = new List<(string Id, string Label, Color Accent)>
         {
-            ("", "Default", Color.FromRgb(148, 163, 184)),
             ("stock", "Stock", Color.FromRgb(226, 232, 240)),
             ("quiet-uv", "Quiet", Color.FromRgb(56, 189, 248)),
             ("balanced-uv", "Balanced", Color.FromRgb(52, 211, 153)),
@@ -2828,13 +2802,14 @@ public partial class MainWindow : Window
             var existingKv = _app.Store.Settings.PerGameProfiles.FirstOrDefault(kv =>
                 kv.Key.Equals(item.ExeKey, StringComparison.OrdinalIgnoreCase));
             string rawCur = existingKv.Value ?? "";
+            bool hasOverride = !string.IsNullOrWhiteSpace(rawCur);
             bool isCustomCur = _app.Store.Settings.CustomProfiles.Any(c => c.Id.Equals(rawCur, StringComparison.OrdinalIgnoreCase));
-            string curId = string.IsNullOrWhiteSpace(rawCur) ? "" : (isCustomCur ? rawCur : NvmlService.NormalizeProfileId(rawCur));
+            string curId = !hasOverride ? fallbackId : (isCustomCur ? rawCur : NvmlService.NormalizeProfileId(rawCur));
 
             var row = new Border
             {
-                Background = new SolidColorBrush(!string.IsNullOrEmpty(curId) ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(!string.IsNullOrEmpty(curId) ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57)),
+                Background = new SolidColorBrush(hasOverride ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26)),
+                BorderBrush = new SolidColorBrush(hasOverride ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(13, 8, 11, 8),
@@ -2869,7 +2844,7 @@ public partial class MainWindow : Window
                         .Where(k => k.Equals(exeKey, StringComparison.OrdinalIgnoreCase)).ToList();
                     foreach (var k in oldKeys) _app.Store.Settings.PerGameProfiles.Remove(k);
 
-                    if (!string.IsNullOrEmpty(pickId))
+                    if (!pickId.Equals(fallbackId, StringComparison.OrdinalIgnoreCase))
                         _app.Store.Settings.PerGameProfiles[exeKey] = pickId;
 
                     _app.Store.Save();

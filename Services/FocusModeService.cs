@@ -160,15 +160,11 @@ public sealed class FocusModeService : IDisposable
             catch { }
         }
 
-        // Per-Game assigned GPU profile overrides the global Focus Mode default!
-        string profileId = _config.AutoGpuProfileId;
+        // Every game defaults to Stock unless a specific Per-Game GPU Profile is assigned!
         var perGameEntry = _store.Settings.PerGameProfiles.FirstOrDefault(kv =>
             kv.Key.Equals(_activeExeName, StringComparison.OrdinalIgnoreCase) ||
             StripExe(kv.Key).Equals(StripExe(_activeExeName), StringComparison.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(perGameEntry.Value))
-        {
-            profileId = perGameEntry.Value;
-        }
+        string profileId = !string.IsNullOrWhiteSpace(perGameEntry.Value) ? perGameEntry.Value : "stock";
 
         string profLabel = "Stock";
         if (!string.IsNullOrWhiteSpace(profileId))

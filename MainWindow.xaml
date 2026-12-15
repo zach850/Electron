@@ -829,50 +829,13 @@
 
                             <Border x:Name="FocusStatusCard" Style="{StaticResource CardBorder}" Padding="16,11" Margin="0,0,0,16">
                                 <DockPanel>
-                                    <TextBlock x:Name="TxtFocusLiveSub" DockPanel.Dock="Right" Text="Watching installed games." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center" Margin="14,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="TxtFocusLiveSub" DockPanel.Dock="Right" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center" Margin="14,0,0,0" TextTrimming="CharacterEllipsis"/>
                                     <TextBlock x:Name="TxtFocusLiveTitle" Text="Standby" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </DockPanel>
                             </Border>
 
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-
-                                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <TextBlock Text="On Game Launch" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,14"/>
-                                        <CheckBox x:Name="ChkFocusPower" Content="High Performance power plan" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
-                                        <CheckBox x:Name="ChkFocusPriority" Content="High CPU priority (non-anti-cheat games only)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
-                                        <CheckBox x:Name="ChkFocusHud" Content="Auto-show Corner HUD" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,18" Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
-
-                                        <TextBlock Text="Default GPU Profile (Fallback)" FontSize="12.5" Foreground="#94A3B8" Margin="0,0,0,8"/>
-                                        <WrapPanel>
-                                            <Button x:Name="BtnFocusProfNone" Content="Keep Active" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag=""/>
-                                            <Button x:Name="BtnFocusProfQuiet" Content="Quiet" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag="quiet-uv"/>
-                                            <Button x:Name="BtnFocusProfSilent" Content="Balanced" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag="balanced-uv"/>
-                                            <Button x:Name="BtnFocusProfMax" Content="Max Power" Style="{StaticResource GhostButton}" Margin="0,0,0,6" Padding="10,5" Click="BtnFocusProfile_Click" Tag="max-power"/>
-                                        </WrapPanel>
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <TextBlock Text="Custom Game EXEs" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                                        <TextBlock Text="Add standalone games not in Steam or Epic." FontSize="12" Foreground="#94A3B8" Margin="0,0,0,14"/>
-                                        <DockPanel Margin="0,0,0,14">
-                                            <Button DockPanel.Dock="Right" Content="Add" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0" Click="BtnAddCustomExe_Click"/>
-                                            <TextBox x:Name="TxtCustomExe" Style="{StaticResource DarkTextBox}"/>
-                                        </DockPanel>
-                                        <WrapPanel x:Name="CustomExesPanel"/>
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
-
-                            <!-- Per-Game GPU Tuning Overrides (1-click per installed game!) -->
-                            <Border Style="{StaticResource CardBorder}" Margin="0,18,0,0">
+                            <!-- Per-Game GPU Tuning (1-click per game — all games default to Stock!) -->
+                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,12">
                                         <TextBox x:Name="TxtFocusGameSearch" DockPanel.Dock="Right" Width="190" Style="{StaticResource DarkTextBox}" Padding="9,5" FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center" ToolTip="Filter installed games" TextChanged="TxtFocusGameSearch_TextChanged"/>
@@ -881,15 +844,24 @@
                                                 <TextBlock Text="Per-Game GPU Tuning" FontSize="15" FontWeight="SemiBold"/>
                                                 <TextBlock x:Name="TxtPerGameOverrideCount" Text="" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center" Margin="10,0,0,0"/>
                                             </StackPanel>
-                                            <TextBlock Text="Pick a specific profile for any game — overrides the Default fallback above automatically on launch." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                            <TextBlock Text="Every game defaults to Stock — click any profile to auto-apply on launch and revert on exit." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <StackPanel x:Name="PerGameProfilesPanel"/>
+                                    <Border BorderBrush="#1C2639" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Right" Content="Add EXE" Style="{StaticResource GhostButton}" Padding="12,5" FontSize="11.5" Margin="8,0,0,0" Click="BtnAddCustomExe_Click"/>
+                                                <TextBox x:Name="TxtCustomExe" Style="{StaticResource DarkTextBox}" Padding="9,5" FontSize="12" ToolTip="Add standalone game EXE (e.g. Overwatch.exe)"/>
+                                            </DockPanel>
+                                            <WrapPanel x:Name="CustomExesPanel" Margin="0,8,0,0"/>
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
                             </Border>
 
                             <!-- Game Session Benchmark Logger + CSV Export -->
-                            <Border Style="{StaticResource CardBorder}" Margin="0,18,0,0">
+                            <Border Style="{StaticResource CardBorder}">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,12">
                                         <StackPanel DockPanel.Dock="Left">
