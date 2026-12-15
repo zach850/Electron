@@ -11,11 +11,8 @@ namespace ElectronNative.Windows;
 
 /// <summary>
 /// Pure Native Win32 + GDI+ Hardware-MPO (Multi-Plane Overlay) Corner HUD.
-/// - ZERO WPF Window / XAML / visual tree overhead while gaming (&lt;1 MB footprint, &lt;0.2 ms paint).
-/// - Uses Win11 native DWM rounded corners + WM_NCHITTEST click-through so Windows 11 composites it
-///   as a hardware MPO plane while keeping DX12 Independent Flip / DirectFlip active (0 FPS loss).
-/// - At 100% opacity, omits WS_EX_LAYERED completely for pure opaque MPO scanout; below 100%, uses
-///   hardware constant-alpha SetLayeredWindowAttributes (LWA_ALPHA).
+/// Matches Electron's ultra-subtle whisper-strip &amp; compact card design pixel-for-pixel
+/// with ZERO WPF Window / XAML / layout overhead while gaming (&lt;0.2 ms paint, 0% GPU).
 /// </summary>
 public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 {
@@ -88,41 +85,48 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    // Pre-allocated GDI+ resources -> zero per-tick allocations!
-    private static readonly Color BgColor = Color.FromArgb(255, 10, 15, 26);
-    private static readonly Color BorderColor = Color.FromArgb(255, 30, 42, 59);
-    private static readonly Color DividerColor = Color.FromArgb(255, 28, 38, 57);
-    private static readonly Color MutedColor = Color.FromArgb(255, 100, 116, 139);
-    private static readonly Color SubColor = Color.FromArgb(255, 148, 163, 184);
-    private static readonly Color TextColor = Color.FromArgb(255, 226, 232, 240);
-    private static readonly Color CyanColor = Color.FromArgb(255, 34, 211, 238);
-    private static readonly Color GreenColor = Color.FromArgb(255, 110, 231, 183);
-    private static readonly Color AmberColor = Color.FromArgb(255, 251, 191, 36);
-    private static readonly Color HotColor = Color.FromArgb(255, 251, 113, 133);
-    private static readonly Color CpuColor = Color.FromArgb(255, 252, 211, 77);
-    private static readonly Color SparkBgColor = Color.FromArgb(255, 14, 21, 36);
+    // Exact whisper-strip palette matching Electron's original HUD design
+    private static readonly Color BgColor = Color.FromArgb(255, 11, 16, 27);           // #0B101B
+    private static readonly Color SepColor = Color.FromArgb(255, 71, 85, 105);         // #475569
+    private static readonly Color MutedColor = Color.FromArgb(255, 100, 116, 139);     // #64748B
+    private static readonly Color SubColor = Color.FromArgb(255, 148, 163, 184);       // #94A3B8
+    private static readonly Color SoftTextColor = Color.FromArgb(255, 203, 213, 225);  // #CBD5E1
+    private static readonly Color BrightTextColor = Color.FromArgb(255, 226, 232, 240);// #E2E8F0
+    private static readonly Color GreenColor = Color.FromArgb(255, 110, 231, 183);     // #6EE7B7
+    private static readonly Color AmberColor = Color.FromArgb(255, 251, 191, 36);      // #FBBF24
+    private static readonly Color HotColor = Color.FromArgb(255, 251, 113, 133);       // #FB7185
+    private static readonly Color CpuColor = Color.FromArgb(255, 252, 211, 77);        // #FCD34D
+    private static readonly Color SparkColor = Color.FromArgb(136, 34, 211, 238);      // #8822D3EE
 
-    private readonly SolidBrush _brBg = new(BgColor);
-    private readonly SolidBrush _brSparkBg = new(SparkBgColor);
+    private readonly SolidBrush _brSep = new(SepColor);
     private readonly SolidBrush _brMuted = new(MutedColor);
     private readonly SolidBrush _brSub = new(SubColor);
-    private readonly SolidBrush _brText = new(TextColor);
-    private readonly SolidBrush _brCyan = new(CyanColor);
+    private readonly SolidBrush _brSoftText = new(SoftTextColor);
+    private readonly SolidBrush _brBrightText = new(BrightTextColor);
     private readonly SolidBrush _brGreen = new(GreenColor);
     private readonly SolidBrush _brAmber = new(AmberColor);
     private readonly SolidBrush _brHot = new(HotColor);
     private readonly SolidBrush _brCpu = new(CpuColor);
-    private readonly Pen _penBorder = new(BorderColor, 1f);
-    private readonly Pen _penDivider = new(DividerColor, 1f);
-    private readonly Pen _penSpark = new(CyanColor, 1.5f);
+    private readonly Pen _penSpark = new(SparkColor, 1.3f);
 
-    private Font _fontCompact = null!;
-    private Font _fontCompactBold = null!;
-    private Font _fontFpsBig = null!;
-    private Font _fontCard = null!;
-    private Font _fontCardSub = null!;
-    private Font _fontSmall = null!;
+    private static readonly StringFormat TypoFormat = CreateTypoFormat();
+    private static StringFormat CreateTypoFormat()
+    {
+        var sf = new StringFormat(StringFormat.GenericTypographic);
+        sf.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
+        return sf;
+    }
 
+    private Font _fontStrip = null!;      // 11px Segoe UI
+    private Font _fontStripMed = null!;   // 11px Segoe UI Semibold (clean medium look)
+    private Font _fontStripFps = null!;   // 11.5px Segoe UI Semibold
+    private Font _fontCardFps = null!;    // 14px Segoe UI Semibold
+    private Font _fontCardRow1 = null!;   // 11.5px Segoe UI Semibold
+    private Font _fontCardRow1Norm = null!;// 11.5px Segoe UI
+    private Font _fontCardSub = null!;    // 10px Segoe UI
+
+    private Bitmap? _measureBmp;
+    private Graphics? _measureG;
     private Bitmap? _backBuffer;
     private TelemetrySnapshot _snapshot = new();
     private readonly List<int> _gpuHistory = new(65);
@@ -131,8 +135,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private bool _detailedLayout;
     private bool _showSparkline = true;
     private bool _visible;
-    private int _width = 240;
-    private int _height = 28;
+    private int _width = 216;
+    private int _height = 24;
     private float _dpiScale = 1.0f;
     private bool _disposed;
 
@@ -154,8 +158,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             ExStyle = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             X = 0,
             Y = 0,
-            Width = 220,
-            Height = 28,
+            Width = 216,
+            Height = 24,
         };
         CreateHandle(cp);
 
@@ -164,6 +168,10 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         if (dpi < 96) dpi = 96;
         _dpiScale = dpi / 96f;
 
+        _measureBmp = new Bitmap(1, 1, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        _measureG = Graphics.FromImage(_measureBmp);
+        _measureG.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
         RebuildFonts();
         ApplyWin11MpoDwmAttributes();
         ApplyNativeOpacityAndStyles(_targetOpacity);
@@ -171,22 +179,26 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
     private void RebuildFonts()
     {
-        _fontCompact?.Dispose();
-        _fontCompactBold?.Dispose();
-        _fontFpsBig?.Dispose();
-        _fontCard?.Dispose();
+        _fontStrip?.Dispose();
+        _fontStripMed?.Dispose();
+        _fontStripFps?.Dispose();
+        _fontCardFps?.Dispose();
+        _fontCardRow1?.Dispose();
+        _fontCardRow1Norm?.Dispose();
         _fontCardSub?.Dispose();
-        _fontSmall?.Dispose();
 
-        _fontCompact = new Font("Segoe UI", 9.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontCompactBold = new Font("Segoe UI", 9.5f * _dpiScale, FontStyle.Bold, GraphicsUnit.Pixel);
-        _fontFpsBig = new Font("Segoe UI", 16.0f * _dpiScale, FontStyle.Bold, GraphicsUnit.Pixel);
-        _fontCard = new Font("Segoe UI", 11.0f * _dpiScale, FontStyle.Bold, GraphicsUnit.Pixel);
+        // Exact WPF DIP-equivalent sizes scaled by DPI
+        _fontStrip = new Font("Segoe UI", 11.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontStripMed = new Font("Segoe UI Semibold", 11.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontStripFps = new Font("Segoe UI Semibold", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardFps = new Font("Segoe UI Semibold", 14.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardRow1 = new Font("Segoe UI Semibold", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardRow1Norm = new Font("Segoe UI", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
         _fontCardSub = new Font("Segoe UI", 10.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontSmall = new Font("Segoe UI", 9.0f * _dpiScale, FontStyle.Bold, GraphicsUnit.Pixel);
     }
 
     private int S(double px) => Math.Max(1, (int)Math.Round(px * _dpiScale));
+    private float Sf(double px) => (float)(px * _dpiScale);
 
     private void ApplyWin11MpoDwmAttributes()
     {
@@ -197,7 +209,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
             int roundSmall = 3;
             DwmSetWindowAttribute(Handle, 33, ref roundSmall, sizeof(int)); // DWMWCP_ROUNDSMALL
-            int borderBgr = 0x003B2A1E; // #1E2A3B
+            int borderBgr = 0x003B2A1E; // subtle #1E2A3B Win11 hairline border
             DwmSetWindowAttribute(Handle, 34, ref borderBgr, sizeof(int)); // DWMWA_BORDER_COLOR
             int noTransitions = 1;
             DwmSetWindowAttribute(Handle, 3, ref noTransitions, sizeof(int)); // DWMWA_TRANSITIONS_FORCEDISABLED
@@ -282,25 +294,51 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         RequestRepaint();
     }
 
+    private float MeasureW(Graphics g, string text, Font font)
+        => g.MeasureString(text, font, 2000, TypoFormat).Width;
+
     private (int W, int H) MeasureDesiredSize()
     {
         if (!_detailedLayout)
         {
-            // Dynamic compact 1-line strip width based on active segments
-            int estChars = 28; // "GPU 99% · 65°C · 220W · 6.2G"
-            if (_snapshot.FpsCurrent > 0) estChars += 14;
-            if (_snapshot.CpuTempAvailable) estChars += 11;
-            int w = S(Math.Clamp(estChars * 6.8 + 20, 210, 440));
-            int h = S(26);
-            return (w, h);
+            var g = _measureG!;
+            var t = _snapshot;
+            float w = Sf(10); // Left padding = 10px
+
+            if (t.FpsCurrent > 0)
+            {
+                w += MeasureW(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps) + Sf(8);
+            }
+            w += MeasureW(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed);
+            w += MeasureW(g, " · ", _fontStrip);
+            w += MeasureW(g, $"{t.TempC}°C", _fontStripMed);
+
+            if (t.CpuTempAvailable)
+            {
+                w += MeasureW(g, " · ", _fontStrip);
+                w += MeasureW(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed);
+            }
+
+            w += MeasureW(g, " · ", _fontStrip);
+            w += MeasureW(g, $"{t.PowerDrawW:F0}W", _fontStrip);
+            w += MeasureW(g, " · ", _fontStrip);
+            w += MeasureW(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip);
+            w += Sf(11); // Right padding = 10px + 1px safety
+
+            int h = (int)Math.Ceiling(_fontStripFps.Height + Sf(8)); // Padding 4 top + 4 bottom
+            return ((int)Math.Ceiling(w), Math.Max(S(24), h));
         }
         else
         {
-            int w = S(276);
-            int h = S(78);
-            if (_snapshot.FpsCurrent > 0) h += S(28);
-            if (_showSparkline) h += S(34);
-            return (w, h);
+            int w = S(224);
+            float h = Sf(7); // Top padding
+            if (_snapshot.FpsCurrent > 0) h += _fontCardFps.Height + Sf(4);
+            h += _fontCardRow1.Height + Sf(3);
+            h += _fontCardSub.Height + Sf(2);
+            h += _fontCardSub.Height;
+            if (_showSparkline) h += Sf(5 + 18);
+            h += Sf(7); // Bottom padding
+            return (w, (int)Math.Ceiling(h));
         }
     }
 
@@ -371,14 +409,12 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                g.Clear(BgColor);
+                g.Clear(BgColor); // Win11 DWM provides the smooth rounded hairline border natively!
 
                 if (!_detailedLayout)
-                    DrawCompactBar(g);
+                    DrawWhisperStrip(g);
                 else
-                    DrawDetailedCard(g);
-
-                g.DrawRectangle(_penBorder, 0, 0, _width - 1, _height - 1);
+                    DrawCompactCard(g);
             }
 
             using var screenG = Graphics.FromHdc(hdc);
@@ -391,128 +427,112 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         }
     }
 
-    private SolidBrush TempBrush(int tempC) => tempC >= 82 ? _brHot : tempC >= 75 ? _brAmber : _brText;
+    private SolidBrush TempBrush(int tempC) => tempC >= 82 ? _brHot : tempC >= 75 ? _brAmber : _brSoftText;
 
-    private float DrawSegment(Graphics g, string text, Font font, Brush brush, float x, float y)
+    private float DrawSeg(Graphics g, string text, Font font, Brush brush, float x, float y)
     {
-        g.DrawString(text, font, brush, x, y, StringFormat.GenericTypographic);
-        var sz = g.MeasureString(text, font, 1000, StringFormat.GenericTypographic);
-        return x + sz.Width;
+        g.DrawString(text, font, brush, x, y, TypoFormat);
+        return x + MeasureW(g, text, font);
     }
 
-    private void DrawCompactBar(Graphics g)
+    private void DrawWhisperStrip(Graphics g)
     {
         var t = _snapshot;
-        float x = S(10);
-        float y = (_height - _fontCompactBold.Height) * 0.5f;
-        float yNorm = (_height - _fontCompact.Height) * 0.5f;
-        float gap = S(7);
+        float x = Sf(10);
+        float yFps = (_height - _fontStripFps.Height) * 0.5f;
+        float yMed = (_height - _fontStripMed.Height) * 0.5f;
+        float yReg = (_height - _fontStrip.Height) * 0.5f;
 
         if (t.FpsCurrent > 0)
         {
-            x = DrawSegment(g, $"{t.FpsCurrent:F0} FPS", _fontCompactBold, _brGreen, x, y);
-            if (!string.IsNullOrEmpty(t.PresentMode))
-            {
-                x += S(5);
-                bool isHw = t.PresentMode.StartsWith("HW", StringComparison.OrdinalIgnoreCase);
-                string tag = t.PresentMode.Contains("FG", StringComparison.OrdinalIgnoreCase) ? "FG" : (isHw ? "HW" : "DWM");
-                x = DrawSegment(g, tag, _fontSmall, isHw ? _brCyan : _brAmber, x, yNorm + S(0.5));
-            }
-            x += gap;
-            x = DrawSegment(g, "·", _fontCompact, _brMuted, x, yNorm);
-            x += gap;
+            x = DrawSeg(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps, _brGreen, x, yFps);
+            x += Sf(8);
         }
 
-        x = DrawSegment(g, $"GPU {t.GpuLoadPercent}%", _fontCompactBold, _brCyan, x, y);
-        x += gap;
-        x = DrawSegment(g, $"{t.TempC}°C", _fontCompactBold, TempBrush(t.TempC), x, y);
+        x = DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed, _brBrightText, x, yMed);
+        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
+        x = DrawSeg(g, $"{t.TempC}°C", _fontStripMed, TempBrush(t.TempC), x, yMed);
 
         if (t.CpuTempAvailable)
         {
-            x += gap;
-            x = DrawSegment(g, "·", _fontCompact, _brMuted, x, yNorm);
-            x += gap;
-            x = DrawSegment(g, $"CPU {t.CpuTempC:F0}°C", _fontCompactBold, t.CpuTempC >= 85 ? _brHot : _brCpu, x, y);
+            x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
+            x = DrawSeg(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed, t.CpuTempC >= 85 ? _brHot : _brCpu, x, yMed);
         }
 
-        x += gap;
-        x = DrawSegment(g, $"{t.PowerDrawW:F0}W", _fontCompact, _brSub, x, yNorm);
-        x += gap;
-        DrawSegment(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontCompact, _brSub, x, yNorm);
+        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
+        x = DrawSeg(g, $"{t.PowerDrawW:F0}W", _fontStrip, _brSub, x, yReg);
+        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
+        DrawSeg(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip, _brSub, x, yReg);
     }
 
-    private void DrawDetailedCard(Graphics g)
+    private void DrawCompactCard(Graphics g)
     {
         var t = _snapshot;
-        float padX = S(12);
-        float y = S(9);
+        float padX = Sf(11);
+        float y = Sf(7);
 
-        // Optional Live FPS Row (hidden on desktop when no 3D game is rendering)
+        // Optional Live FPS Strip (exact layout + 0.1% Low & Frametime)
         if (t.FpsCurrent > 0)
         {
-            float x = DrawSegment(g, $"{t.FpsCurrent:F0}", _fontFpsBig, _brGreen, padX, y - S(2));
-            x += S(4);
-            x = DrawSegment(g, "FPS", _fontSmall, _brSub, x, y + S(4));
-            x += S(8);
+            float x = DrawSeg(g, $"{t.FpsCurrent:F0}", _fontCardFps, _brGreen, padX, y);
+            float ySub = y + (_fontCardFps.Height - _fontCardSub.Height) - Sf(1.5);
+            x = DrawSeg(g, " FPS  ", _fontCardSub, _brSub, x, ySub);
             string lows = t.FpsZeroPointOnePercentLow > 0
                 ? $"1% {t.FpsOnePercentLow:F0} · 0.1% {t.FpsZeroPointOnePercentLow:F0}"
-                : $"1% {t.FpsOnePercentLow:F0} · {t.FrametimeMs:F1}ms";
-            DrawSegment(g, lows, _fontCardSub, _brText, x, y + S(3));
+                : $"1% {t.FpsOnePercentLow:F0}";
+            DrawSeg(g, lows, _fontCardSub, _brSub, x, ySub);
 
-            if (!string.IsNullOrEmpty(t.PresentMode))
-            {
-                bool isHw = t.PresentMode.StartsWith("HW", StringComparison.OrdinalIgnoreCase);
-                string badge = t.PresentMode;
-                var bSz = g.MeasureString(badge, _fontSmall, 200, StringFormat.GenericTypographic);
-                DrawSegment(g, badge, _fontSmall, isHw ? _brCyan : _brAmber, _width - padX - bSz.Width, y + S(4));
-            }
+            string ft = $"{t.FrametimeMs:F1} ms";
+            float ftW = MeasureW(g, ft, _fontCardSub);
+            DrawSeg(g, ft, _fontCardSub, _brSub, _width - padX - ftW, ySub);
 
-            y += S(24);
-            g.DrawLine(_penDivider, padX, y, _width - padX, y);
-            y += S(6);
+            y += _fontCardFps.Height + Sf(4);
         }
 
-        // Row 1: GPU Load, Temp, Power
-        float rx = DrawSegment(g, $"GPU {t.GpuLoadPercent}%", _fontCard, _brCyan, padX, y);
-        rx += S(10);
-        DrawSegment(g, $"{t.TempC}°C", _fontCard, TempBrush(t.TempC), rx, y);
-        string pwr = $"{t.PowerDrawW:F0}W";
-        var pSz = g.MeasureString(pwr, _fontCard, 120, StringFormat.GenericTypographic);
-        DrawSegment(g, pwr, _fontCard, _brSub, _width - padX - pSz.Width, y);
-        y += S(20);
+        // Row 1: GPU (left) | Temp (center) | Power (right)
+        DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontCardRow1, _brBrightText, padX, y);
 
-        // Row 2: Clock/Voltage + VRAM
+        string tempStr = $"{t.TempC}°C";
+        float tempW = MeasureW(g, tempStr, _fontCardRow1);
+        DrawSeg(g, tempStr, _fontCardRow1, TempBrush(t.TempC), (_width - tempW) * 0.5f, y);
+
+        string pwrStr = $"{t.PowerDrawW:F0}W";
+        float pwrW = MeasureW(g, pwrStr, _fontCardRow1Norm);
+        DrawSeg(g, pwrStr, _fontCardRow1Norm, _brSoftText, _width - padX - pwrW, y);
+        y += _fontCardRow1.Height + Sf(3);
+
+        // Row 2: Clocks/Voltage | VRAM
         string clkStr = t.VoltageMv > 0 ? $"{t.CoreClockMhz} MHz · {t.VoltageMv:F0}mV" : $"{t.CoreClockMhz} MHz";
-        DrawSegment(g, clkStr, _fontCardSub, _brText, padX, y);
-        string vramStr = $"VRAM {t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G";
-        var vSz = g.MeasureString(vramStr, _fontCardSub, 150, StringFormat.GenericTypographic);
-        DrawSegment(g, vramStr, _fontCardSub, _brSub, _width - padX - vSz.Width, y);
-        y += S(18);
+        DrawSeg(g, clkStr, _fontCardSub, _brSub, padX, y);
 
-        // Row 3: Hotspot / CPU + RAM
+        string vramStr = $"VRAM {t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G";
+        float vramW = MeasureW(g, vramStr, _fontCardSub);
+        DrawSeg(g, vramStr, _fontCardSub, _brSub, _width - padX - vramW, y);
+        y += _fontCardSub.Height + Sf(2);
+
+        // Row 3: Hotspot / CPU | RAM
         string cpuPart = t.CpuTempAvailable ? $"CPU {t.CpuLoadPercent}% {t.CpuTempC:F0}°C" : $"CPU {t.CpuLoadPercent}%";
         string left3 = t.HotspotTempC > 0 ? $"HS {t.HotspotTempC:F0}°C · {cpuPart}" : $"{cpuPart} · FAN {t.FanPercent}%";
-        DrawSegment(g, left3, _fontCardSub, _brSub, padX, y);
-        string ramStr = $"RAM {t.RamUsedGb:F1}G";
-        var rSz = g.MeasureString(ramStr, _fontCardSub, 120, StringFormat.GenericTypographic);
-        DrawSegment(g, ramStr, _fontCardSub, _brSub, _width - padX - rSz.Width, y);
-        y += S(20);
+        DrawSeg(g, left3, _fontCardSub, _brMuted, padX, y);
 
-        // Optional Mini GPU Load Sparkline
+        string ramStr = $"RAM {t.RamUsedGb:F1}G";
+        float ramW = MeasureW(g, ramStr, _fontCardSub);
+        DrawSeg(g, ramStr, _fontCardSub, _brMuted, _width - padX - ramW, y);
+        y += _fontCardSub.Height;
+
+        // Optional Subtle Sparkline (no clunky box — clean floating translucent polyline)
         if (_showSparkline)
         {
+            y += Sf(5);
             float sw = _width - (padX * 2);
-            float sh = S(24);
-            g.FillRectangle(_brSparkBg, padX, y, sw, sh);
-            g.DrawRectangle(_penDivider, padX, y, sw, sh);
-
+            float sh = Sf(18);
             if (_gpuHistory.Count >= 2)
             {
                 var pts = new PointF[_gpuHistory.Count];
                 for (int i = 0; i < _gpuHistory.Count; i++)
                 {
                     float px = padX + ((float)i / (_gpuHistory.Count - 1)) * sw;
-                    float py = y + sh - (Math.Clamp(_gpuHistory[i], 0, 100) / 100f * (sh - 3)) - 1.5f;
+                    float py = y + sh - (Math.Clamp(_gpuHistory[i], 0, 100) / 100f * (sh - 2)) - 1f;
                     pts[i] = new PointF(px, py);
                 }
                 g.DrawLines(_penSpark, pts);
@@ -527,24 +547,24 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         _visible = false;
         if (Handle != IntPtr.Zero) DestroyHandle();
         _backBuffer?.Dispose();
-        _fontCompact?.Dispose();
-        _fontCompactBold?.Dispose();
-        _fontFpsBig?.Dispose();
-        _fontCard?.Dispose();
+        _measureG?.Dispose();
+        _measureBmp?.Dispose();
+        _fontStrip?.Dispose();
+        _fontStripMed?.Dispose();
+        _fontStripFps?.Dispose();
+        _fontCardFps?.Dispose();
+        _fontCardRow1?.Dispose();
+        _fontCardRow1Norm?.Dispose();
         _fontCardSub?.Dispose();
-        _fontSmall?.Dispose();
-        _brBg.Dispose();
-        _brSparkBg.Dispose();
+        _brSep.Dispose();
         _brMuted.Dispose();
         _brSub.Dispose();
-        _brText.Dispose();
-        _brCyan.Dispose();
+        _brSoftText.Dispose();
+        _brBrightText.Dispose();
         _brGreen.Dispose();
         _brAmber.Dispose();
         _brHot.Dispose();
         _brCpu.Dispose();
-        _penBorder.Dispose();
-        _penDivider.Dispose();
         _penSpark.Dispose();
     }
 }
