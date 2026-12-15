@@ -186,8 +186,12 @@ internal sealed class Program
             var mh = new LinuxMangoHudService(mhPath);
             var mhApply = mh.ApplyConfig(new MangoHudSettings { Position = "top-left", ExpandedCard = false, OpacityPct = 80, ToggleKey = "F9" });
             string mhText = File.ReadAllText(mhPath);
-            Assert(mhApply.Ok && mh.HasBackup && mhText.Contains("position=top-left") && mhText.Contains("horizontal") && mhText.Contains("toggle_hud=F9"),
-                "MangoHud 1-line bar config written with automatic backup");
+            Assert(mhApply.Ok && mh.HasBackup && mhText.Contains("position=top-left") && mhText.Contains("horizontal") && mhText.Contains("fps_metrics=avg,0.01,0.001") && mhText.Contains("toggle_hud=F9"),
+                "MangoHud 1-line bar config (with 1% & 0.1% Lows) written with automatic backup");
+            var mhExp = mh.ApplyConfig(new MangoHudSettings { Position = "top-right", ExpandedCard = true, ShowFrameGraph = true, OpacityPct = 90, ToggleKey = "F9" });
+            string mhExpText = File.ReadAllText(mhPath);
+            Assert(mhExp.Ok && mhExpText.Contains("present_mode") && mhExpText.Contains("frame_timing=1"),
+                "MangoHud expanded card includes present_mode & frame_timing graph");
             var mhRest = mh.RestoreBackup();
             Assert(mhRest.Ok && File.ReadAllText(mhPath).Contains("# user original config"),
                 "MangoHud 1-click backup restore verified");

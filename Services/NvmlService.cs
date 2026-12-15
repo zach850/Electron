@@ -437,7 +437,7 @@ public sealed class NvmlService : IDisposable
             if (_fallbackBackend != null && _fallbackBackend.IsReady)
             {
                 var r = _fallbackBackend.Sample();
-                var fpsFallback = fpsMonitor?.GetLatest(preferredExe, r.GpuLoadPercent) ?? (0.0, 0.0, 0.0, 0.0, 0.0, (string?)null);
+                var fpsFallback = fpsMonitor?.GetLatest(preferredExe, r.GpuLoadPercent) ?? default;
                 if (FanCurve.Enabled && _fallbackBackend.SupportsFanCurve && r.TempC > 0)
                 {
                     int targetFan = EvaluateFanCurve(r.TempC);
@@ -472,18 +472,20 @@ public sealed class NvmlService : IDisposable
                     CpuTempAvailable = cpuTempAvail,
                     RamUsedGb = ramUsed,
                     RamTotalGb = ramTotal,
-                    FpsCurrent = fpsFallback.Item1,
-                    FpsOnePercentLow = fpsFallback.Item2,
-                    FrametimeMs = fpsFallback.Item3,
-                    GpuBusyMs = fpsFallback.Item4,
-                    CpuBusyMs = fpsFallback.Item5,
-                    ActivePresentProcess = fpsFallback.Item6,
+                    FpsCurrent = fpsFallback.Fps,
+                    FpsOnePercentLow = fpsFallback.OnePercentLow,
+                    FpsZeroPointOnePercentLow = fpsFallback.ZeroPointOnePercentLow,
+                    FrametimeMs = fpsFallback.FrametimeMs,
+                    GpuBusyMs = fpsFallback.GpuBusyMs,
+                    CpuBusyMs = fpsFallback.CpuBusyMs,
+                    ActivePresentProcess = fpsFallback.ProcessName,
+                    PresentMode = fpsFallback.PresentMode,
                     SelfRamMb = selfRamMb,
                     DirectNvml = false,
                 };
             }
 
-            var fpsNoGpu = fpsMonitor?.GetLatest(preferredExe) ?? (0.0, 0.0, 0.0, 0.0, 0.0, (string?)null);
+            var fpsNoGpu = fpsMonitor?.GetLatest(preferredExe) ?? default;
             return new TelemetrySnapshot
             {
                 Vendor = "other",
@@ -496,12 +498,14 @@ public sealed class NvmlService : IDisposable
                 CpuTempAvailable = cpuTempAvail,
                 RamUsedGb = ramUsed,
                 RamTotalGb = ramTotal,
-                FpsCurrent = fpsNoGpu.Item1,
-                FpsOnePercentLow = fpsNoGpu.Item2,
-                FrametimeMs = fpsNoGpu.Item3,
-                GpuBusyMs = fpsNoGpu.Item4,
-                CpuBusyMs = fpsNoGpu.Item5,
-                ActivePresentProcess = fpsNoGpu.Item6,
+                FpsCurrent = fpsNoGpu.Fps,
+                FpsOnePercentLow = fpsNoGpu.OnePercentLow,
+                FpsZeroPointOnePercentLow = fpsNoGpu.ZeroPointOnePercentLow,
+                FrametimeMs = fpsNoGpu.FrametimeMs,
+                GpuBusyMs = fpsNoGpu.GpuBusyMs,
+                CpuBusyMs = fpsNoGpu.CpuBusyMs,
+                ActivePresentProcess = fpsNoGpu.ProcessName,
+                PresentMode = fpsNoGpu.PresentMode,
                 SelfRamMb = selfRamMb,
                 DirectNvml = false,
             };
@@ -577,7 +581,7 @@ public sealed class NvmlService : IDisposable
         }
 
         var (voltageMv, hotspotC) = lightMode ? (0.0, 0.0) : _nvapi.ReadSensors();
-        var fps = fpsMonitor?.GetLatest(preferredExe, (int)util.Gpu) ?? (0.0, 0.0, 0.0, 0.0, 0.0, (string?)null);
+        var fps = fpsMonitor?.GetLatest(preferredExe, (int)util.Gpu) ?? default;
 
         return new TelemetrySnapshot
         {
@@ -616,12 +620,14 @@ public sealed class NvmlService : IDisposable
             CpuTempAvailable = cpuTempAvail,
             RamUsedGb = ramUsed,
             RamTotalGb = ramTotal,
-            FpsCurrent = fps.Item1,
-            FpsOnePercentLow = fps.Item2,
-            FrametimeMs = fps.Item3,
-            GpuBusyMs = fps.Item4,
-            CpuBusyMs = fps.Item5,
-            ActivePresentProcess = fps.Item6,
+            FpsCurrent = fps.Fps,
+            FpsOnePercentLow = fps.OnePercentLow,
+            FpsZeroPointOnePercentLow = fps.ZeroPointOnePercentLow,
+            FrametimeMs = fps.FrametimeMs,
+            GpuBusyMs = fps.GpuBusyMs,
+            CpuBusyMs = fps.CpuBusyMs,
+            ActivePresentProcess = fps.ProcessName,
+            PresentMode = fps.PresentMode,
             SelfRamMb = selfRamMb,
         };
     }

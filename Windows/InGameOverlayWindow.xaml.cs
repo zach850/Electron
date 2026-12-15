@@ -93,9 +93,11 @@ public partial class InGameOverlayWindow : Window
         if (t.FpsCurrent > 0)
         {
             ValFps.Text = $"{t.FpsCurrent:F0} FPS";
+            string modeSuffix = !string.IsNullOrEmpty(t.PresentMode) ? $" • {t.PresentMode}" : "";
+            string low01 = t.FpsZeroPointOnePercentLow > 0 ? $" • 0.1%: {t.FpsZeroPointOnePercentLow:F0}" : "";
             SubFps.Text = t.GpuBusyMs > 0.1
-                ? $"1%: {t.FpsOnePercentLow:F0} • Frame {t.FrametimeMs:F1}ms • GPU {t.GpuBusyMs:F1}ms"
-                : $"1% Low: {t.FpsOnePercentLow:F0} • {t.FrametimeMs:F1} ms";
+                ? $"1%: {t.FpsOnePercentLow:F0}{low01} • GPU {t.GpuBusyMs:F1}ms{modeSuffix}"
+                : $"1%: {t.FpsOnePercentLow:F0}{low01} • {t.FrametimeMs:F1} ms{modeSuffix}";
         }
         else
         {

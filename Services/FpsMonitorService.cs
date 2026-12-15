@@ -1,8 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -10,23 +9,25 @@ using System.Threading;
 namespace ElectronNative.Services;
 
 /// <summary>
-/// 100% In-House Native Windows Kernel ETW FPS, 1% Low, Frametime &amp; Stutter Engine.
-/// Subscribes directly in-process to Microsoft-Windows-DXGI, Microsoft-Windows-DxgKrnl, and
-/// Microsoft-Windows-D3D9 via Win32 StartTraceW/EnableTraceEx2/OpenTraceW/ProcessTrace.
-/// - Zero external binaries (no PresentMon.exe download or child process!)
-/// - Zero DLL injection (100% read-only kernel trace — safe for Valorant, BF6, COD, EAC, Vanguard)
-/// - Exact QPC (100ns hardware timer) frame timestamps + zero-allocation hot path (&lt;0.01% CPU!)
+/// 100% In-House Next-Gen Native Windows Kernel ETW FPS, 1% / 0.1% Low, Frametime, HW Flip &amp; Stutter Engine.
+/// - Kernel-Side Event-ID Filtering (ENABLE_TRACE_PARAMETERS_VERSION_2 + EVENT_FILTER_TYPE_EVENT_ID)
+///   so Windows drops non-present events INSIDE the kernel before touching our ring buffers.
+/// - Lock-Free Single-Producer / Single-Consumer 1024-frame circular ring buffers (0 locks on hot path).
+/// - Hardware Flip &amp; MPO tracking (DXGI 55 + DxgKrnl 168/252/259) for DLSS/FSR Frame Gen FPS +
+///   live HW Independent Flip vs. DWM Composed latency detection.
+/// - Exact QPC (100 ns) hardware timestamps, zero external binaries, zero DLL injection.
 /// </summary>
 public sealed class FpsMonitorService : IDisposable
 {
     private const string SessionName = "ElectronFPS";
 
-    // Official Windows Kernel ETW Provider GUIDs (same providers Intel PresentMon listens to)
+    // Official Windows Kernel ETW Provider GUIDs
     private static readonly Guid ProviderDxgi = new("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
     private static readonly Guid ProviderDxgKrnl = new("802EC45A-1E99-4B83-9920-87C98277BA9D");
     private static readonly Guid ProviderD3D9 = new("783ACA0A-790E-4D7F-8451-AA850511C6B9");
 
-    // Minimal kernel-filtered DxgKrnl mask: Present keyword (0x08000000) ONLY — excludes high-frequency Base/DMA floods!
+    // Exact verified kernel masks (from Windows wevtutil provider manifests)
+    private const ulong DxgiD3d9AnalyticMask = 0x8000000000000002UL;
     private const ulong DxgKrnlPresentKeyword = 0x0000000008000000UL;
 
     private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
@@ -35,6 +36,8 @@ public sealed class FpsMonitorService : IDisposable
     private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
     private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
     private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
+    private const uint ENABLE_TRACE_PARAMETERS_VERSION_2 = 2;
+    private const uint EVENT_FILTER_TYPE_EVENT_ID = 0x80000200;
     private const uint ERROR_SUCCESS = 0;
     private const uint ERROR_ACCESS_DENIED = 5;
     private const uint ERROR_ALREADY_EXISTS = 183;
@@ -42,7 +45,17 @@ public sealed class FpsMonitorService : IDisposable
 
     private static readonly ulong INVALID_PROCESSTRACE_HANDLE = ulong.MaxValue;
 
-    #region Win32 ETW & Process Native Interop (Exact x64 Layouts)
+    public readonly record struct FpsSample(
+        double Fps,
+        double OnePercentLow,
+        double ZeroPointOnePercentLow,
+        double FrametimeMs,
+        double GpuBusyMs,
+        double CpuBusyMs,
+        string? ProcessName,
+        string PresentMode);
+
+    #region Win32 ETW & Process Native Interop (Exact x64 Blittable Layouts)
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WNODE_HEADER
@@ -77,6 +90,25 @@ public sealed class FpsMonitorService : IDisposable
         public IntPtr LoggerThreadId;
         public uint LogFileNameOffset;
         public uint LoggerNameOffset;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_FILTER_DESCRIPTOR
+    {
+        public ulong Ptr;
+        public uint Size;
+        public uint Type;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ENABLE_TRACE_PARAMETERS
+    {
+        public uint Version;
+        public uint EnableProperty;
+        public uint ControlFlags;
+        public Guid SourceId;
+        public IntPtr EnableFilterDesc;
+        public uint FilterDescCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -262,38 +294,62 @@ public sealed class FpsMonitorService : IDisposable
         "MSIAfterburner.exe", "RTSS.exe", "EncoderServer.exe", "System", "Idle",
     };
 
+    /// <summary>
+    /// Lock-free Single-Producer (ETW callback thread) / Single-Consumer (Telemetry timer thread)
+    /// 1024-slot power-of-2 ring buffer per active PID. Zero locks on the hot ETW callback path!
+    /// </summary>
     private sealed class PidTracker
     {
-        public const int RingCapacity = 512;
+        public const int RingCapacity = 1024;
+        public const int RingMask = RingCapacity - 1;
 
-        public string ExeName = "";
-        public bool IsExcluded;
+        public readonly string ExeName;
+        public readonly bool IsExcluded;
+
+        // Producer-only fields (written solely by ProcessTrace thread)
         public long LastDxgiPresentQpc;
         public long LastFrameQpc;
         public long ActivePresentStartQpc;
         public double LastPresentWaitMs;
         public double RollingAvgMs = 16.6;
+        public long LastHwFlipQpc;
+        public long LastHwFlipFrameQpc;
 
-        // Zero-allocation circular frame ring buffer
+        // Lock-free published ring state (Volatile.Write by producer, Volatile.Read by consumer)
+        public long WriteSeq;
+        public long FlipWriteSeq;
+        public long LastPublishedFrameQpc;
+        public long LastPublishedHwFlipQpc;
+
+        // App-Present ring buffers (DXGI / DxgKrnl Present / D3D9)
         public readonly long[] FrameQpcs = new long[RingCapacity];
         public readonly double[] FrameMs = new double[RingCapacity];
         public readonly double[] CpuBusyMs = new double[RingCapacity];
         public readonly double[] PresentWaitMs = new double[RingCapacity];
-        public int WriteIdx;
-        public int Count;
+
+        // Hardware Scanout Flip ring buffer (DxgKrnl Flip 168 / MPO Flip 252 / DXGI MPO 55 — catches DLSS/FSR Frame Gen!)
+        public readonly long[] FlipQpcs = new long[RingCapacity];
+        public readonly double[] FlipMs = new double[RingCapacity];
+
+        public PidTracker(string exeName, bool isExcluded)
+        {
+            ExeName = exeName;
+            IsExcluded = isExcluded;
+        }
     }
 
     private readonly string _logPath;
-    private readonly object _lock = new();
-    private readonly Dictionary<uint, PidTracker> _pids = new();
+    private readonly ConcurrentDictionary<uint, PidTracker> _pids = new();
     private readonly List<double> _scratchFrames = new(256);
+    private readonly List<double> _scratchLongWindow = new(1024);
+    private readonly List<double> _scratchFlips = new(256);
     private readonly double _qpcToMs;
     private readonly long _qpcFreq;
 
     private ulong _sessionHandle;
     private ulong _traceHandle = INVALID_PROCESSTRACE_HANDLE;
     private Thread? _consumerThread;
-    private EventRecordCallback? _pinnedCallback; // prevents GC collection while ProcessTrace runs!
+    private EventRecordCallback? _pinnedCallback;
     private IntPtr _loggerNamePtr = IntPtr.Zero;
 
     private volatile bool _running;
@@ -302,10 +358,9 @@ public sealed class FpsMonitorService : IDisposable
     private long _framesCaptured;
     private int _pendingCpuStutters;
     private int _pendingGpuStutters;
-    private double _pendingWorstSpikeMs;
+    private long _pendingWorstSpikeTenths; // lock-free fixed-point tenths of ms
     private string _statusMessage = "Built-in Native Kernel ETW Engine (ready)";
 
-    // Always installed — 100% built into Electron.exe with zero external downloads!
     public bool IsInstalled => true;
     public bool IsRunning => _running;
     public bool IsBlockedByAntiCheat { get; private set; }
@@ -343,7 +398,6 @@ public sealed class FpsMonitorService : IDisposable
         int nameBytes = (SessionName.Length + 1) * 2 + 64;
         totalBytes = structSize + nameBytes;
         IntPtr mem = Marshal.AllocHGlobal(totalBytes);
-        // Zero buffer cleanly
         for (int i = 0; i < totalBytes; i++) Marshal.WriteByte(mem, i, 0);
 
         var props = new EVENT_TRACE_PROPERTIES
@@ -351,7 +405,7 @@ public sealed class FpsMonitorService : IDisposable
             Wnode = new WNODE_HEADER
             {
                 BufferSize = (uint)totalBytes,
-                ClientContext = 1, // QPC exact hardware timer
+                ClientContext = 1, // QPC exact 100ns hardware timer
                 Flags = WNODE_FLAG_TRACED_GUID,
             },
             BufferSize = 64,
@@ -364,6 +418,70 @@ public sealed class FpsMonitorService : IDisposable
         };
         Marshal.StructureToPtr(props, mem, false);
         return mem;
+    }
+
+    /// <summary>
+    /// Enables an ETW provider with kernel-side EVENT_FILTER_TYPE_EVENT_ID allowlist filtering
+    /// so Windows drops all unrelated events inside the kernel before writing buffer bytes.
+    /// Automatically falls back to keyword-only filtering if a provider rejects ID filters.
+    /// </summary>
+    private static (uint Rc, bool KernelIdFiltered) EnableProviderWithEventIdFilter(
+        ulong sessionHandle,
+        Guid providerId,
+        byte level,
+        ulong matchAnyKeyword,
+        ulong matchAllKeyword,
+        ushort[] eventIds)
+    {
+        // Build EVENT_FILTER_EVENT_ID: [BYTE FilterIn=1][BYTE Reserved=0][USHORT Count][USHORT Events[Count]]
+        int idBufSize = 4 + (eventIds.Length * 2);
+        IntPtr idBuf = Marshal.AllocHGlobal(idBufSize);
+        IntPtr descPtr = Marshal.AllocHGlobal(Marshal.SizeOf<EVENT_FILTER_DESCRIPTOR>());
+        IntPtr paramsPtr = Marshal.AllocHGlobal(Marshal.SizeOf<ENABLE_TRACE_PARAMETERS>());
+        try
+        {
+            Marshal.WriteByte(idBuf, 0, 1); // FilterIn = TRUE (allowlist)
+            Marshal.WriteByte(idBuf, 1, 0);
+            Marshal.WriteInt16(idBuf, 2, (short)eventIds.Length);
+            for (int i = 0; i < eventIds.Length; i++)
+                Marshal.WriteInt16(idBuf, 4 + (i * 2), (short)eventIds[i]);
+
+            var desc = new EVENT_FILTER_DESCRIPTOR
+            {
+                Ptr = (ulong)idBuf.ToInt64(),
+                Size = (uint)idBufSize,
+                Type = EVENT_FILTER_TYPE_EVENT_ID,
+            };
+            Marshal.StructureToPtr(desc, descPtr, false);
+
+            var enableParams = new ENABLE_TRACE_PARAMETERS
+            {
+                Version = ENABLE_TRACE_PARAMETERS_VERSION_2,
+                EnableProperty = 0,
+                ControlFlags = 0,
+                SourceId = Guid.Empty,
+                EnableFilterDesc = descPtr,
+                FilterDescCount = 1,
+            };
+            Marshal.StructureToPtr(enableParams, paramsPtr, false);
+
+            Guid g = providerId;
+            uint rc = EnableTraceEx2(sessionHandle, ref g, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                level, matchAnyKeyword, matchAllKeyword, 0, paramsPtr);
+            if (rc == ERROR_SUCCESS)
+                return (ERROR_SUCCESS, true);
+
+            // Clean fallback to keyword-only filtering if provider doesn't accept EventId filters
+            uint fallbackRc = EnableTraceEx2(sessionHandle, ref g, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                level, matchAnyKeyword, matchAllKeyword, 0, IntPtr.Zero);
+            return (fallbackRc, false);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(paramsPtr);
+            Marshal.FreeHGlobal(descPtr);
+            Marshal.FreeHGlobal(idBuf);
+        }
     }
 
     private void StopExistingKernelSession()
@@ -431,18 +549,24 @@ public sealed class FpsMonitorService : IDisposable
                 return (false, _statusMessage);
             }
 
-            // Enable DXGI (DX10/11/12/MPO), DxgKrnl (Vulkan/OpenGL/DX flips), and D3D9
-            // Exact minimal analytic keywords (0x8000000000000002) at Level 255 for DXGI/D3D9 skip non-present noise!
-            Guid gDxgi = ProviderDxgi;
-            Guid gDxgKrnl = ProviderDxgKrnl;
-            Guid gD3D9 = ProviderD3D9;
-            const ulong dxgiD3d9AnalyticMask = 0x8000000000000002UL;
-            uint rc1 = EnableTraceEx2(_sessionHandle, ref gDxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, 255, dxgiD3d9AnalyticMask, dxgiD3d9AnalyticMask, 0, IntPtr.Zero);
-            uint rc2 = EnableTraceEx2(_sessionHandle, ref gDxgKrnl, EVENT_CONTROL_CODE_ENABLE_PROVIDER, 4, DxgKrnlPresentKeyword, DxgKrnlPresentKeyword, 0, IntPtr.Zero);
-            uint rc3 = EnableTraceEx2(_sessionHandle, ref gD3D9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, 255, dxgiD3d9AnalyticMask, dxgiD3d9AnalyticMask, 0, IntPtr.Zero);
+            // Enable DXGI (Present + MPO), DxgKrnl (Present + Flip + MPO Flip), and D3D9 with Kernel Event-ID allowlists!
+            var dxgiRes = EnableProviderWithEventIdFilter(
+                _sessionHandle, ProviderDxgi, 255, DxgiD3d9AnalyticMask, DxgiD3d9AnalyticMask,
+                new ushort[] { 42, 43, 55, 56 });
+            var dxgkRes = EnableProviderWithEventIdFilter(
+                _sessionHandle, ProviderDxgKrnl, 4, DxgKrnlPresentKeyword, DxgKrnlPresentKeyword,
+                new ushort[] { 168, 184, 252, 259 });
+            var d3d9Res = EnableProviderWithEventIdFilter(
+                _sessionHandle, ProviderD3D9, 255, DxgiD3d9AnalyticMask, DxgiD3d9AnalyticMask,
+                new ushort[] { 1, 2 });
+
             int lfSize = Marshal.SizeOf<EVENT_TRACE_LOGFILEW>();
             int cbOff = (int)Marshal.OffsetOf<EVENT_TRACE_LOGFILEW>(nameof(EVENT_TRACE_LOGFILEW.EventRecordCallback));
-            AppendLog($"Session started (handle={_sessionHandle}, logfileSize={lfSize}, cbOffset={cbOff}) Providers: DXGI={rc1}, DxgKrnl={rc2}, D3D9={rc3}");
+            AppendLog(
+                $"Session started (handle={_sessionHandle}, logfileSize={lfSize}, cbOffset={cbOff}) " +
+                $"DXGI={dxgiRes.Rc}(idFilter={dxgiRes.KernelIdFiltered}), " +
+                $"DxgKrnl={dxgkRes.Rc}(idFilter={dxgkRes.KernelIdFiltered}), " +
+                $"D3D9={d3d9Res.Rc}(idFilter={d3d9Res.KernelIdFiltered})");
 
             _pinnedCallback = OnEventRecord;
             _loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
@@ -464,11 +588,14 @@ public sealed class FpsMonitorService : IDisposable
                 return (false, _statusMessage);
             }
 
-            _eventsProcessed = 0;
-            _framesCaptured = 0;
+            Interlocked.Exchange(ref _eventsProcessed, 0);
+            Interlocked.Exchange(ref _framesCaptured, 0);
             _running = true;
             IsBlockedByAntiCheat = false;
-            _statusMessage = "Live (Built-In Native Kernel ETW — Zero Injection)";
+            bool anyIdFilter = dxgiRes.KernelIdFiltered || dxgkRes.KernelIdFiltered;
+            _statusMessage = anyIdFilter
+                ? "Live (Built-In Kernel ETW • ID-Filtered • Lock-Free)"
+                : "Live (Built-In Kernel ETW • Lock-Free)";
 
             ulong traceCopy = _traceHandle;
             _consumerThread = new Thread(() =>
@@ -530,7 +657,7 @@ public sealed class FpsMonitorService : IDisposable
                 _loggerNamePtr = IntPtr.Zero;
             }
             _pinnedCallback = null;
-            lock (_lock) _pids.Clear();
+            _pids.Clear();
             _statusMessage = "Built-In Native ETW (paused)";
         }
     }
@@ -550,97 +677,134 @@ public sealed class FpsMonitorService : IDisposable
         long qpc = rec.EventHeader.TimeStamp;
 
         bool isDxgiStart = prov == ProviderDxgi && (evId == 42 || evId == 55);
-        bool isDxgiStop = (prov == ProviderDxgi && (evId == 43 || evId == 56)) || (prov == ProviderD3D9 && evId == 2);
+        bool isDxgiMpo = prov == ProviderDxgi && evId == 55;
+        bool isPresentStop = (prov == ProviderDxgi && (evId == 43 || evId == 56)) || (prov == ProviderD3D9 && evId == 2);
         bool isDxgKrnlPresent = prov == ProviderDxgKrnl && evId == 184;
+        bool isDxgKrnlHwFlip = prov == ProviderDxgKrnl && (evId == 168 || evId == 252 || evId == 259);
         bool isD3D9Present = prov == ProviderD3D9 && evId == 1;
 
-        if (!isDxgiStart && !isDxgiStop && !isDxgKrnlPresent && !isD3D9Present)
+        if (!isDxgiStart && !isPresentStop && !isDxgKrnlPresent && !isDxgKrnlHwFlip && !isD3D9Present)
             return;
 
-        lock (_lock)
+        if (!_pids.TryGetValue(pid, out var tracker))
         {
-            if (!_pids.TryGetValue(pid, out var tracker))
+            string exe = ResolveProcessExeName(pid);
+            bool excluded = string.IsNullOrEmpty(exe) || IgnoredDesktopApps.Contains(exe);
+            tracker = new PidTracker(exe, excluded);
+            _pids[pid] = tracker;
+        }
+
+        if (tracker.IsExcluded) return;
+
+        if (isPresentStop)
+        {
+            if (tracker.ActivePresentStartQpc > 0 && qpc >= tracker.ActivePresentStartQpc)
             {
-                string exe = ResolveProcessExeName(pid);
-                bool excluded = string.IsNullOrEmpty(exe) || IgnoredDesktopApps.Contains(exe);
-                tracker = new PidTracker { ExeName = exe, IsExcluded = excluded };
-                _pids[pid] = tracker;
+                double waitMs = (qpc - tracker.ActivePresentStartQpc) * _qpcToMs;
+                if (waitMs >= 0 && waitMs < 250.0)
+                    tracker.LastPresentWaitMs = waitMs;
+                tracker.ActivePresentStartQpc = 0;
             }
+            return;
+        }
 
-            if (tracker.IsExcluded) return;
+        // Track hardware scanout flips (HW Independent Flip / MPO Flip / DLSS-FSR Frame Gen!)
+        if (isDxgKrnlHwFlip || isDxgiMpo)
+        {
+            tracker.LastHwFlipQpc = qpc;
+            Volatile.Write(ref tracker.LastPublishedHwFlipQpc, qpc);
 
-            if (isDxgiStop)
+            if (isDxgKrnlHwFlip)
             {
-                if (tracker.ActivePresentStartQpc > 0 && qpc >= tracker.ActivePresentStartQpc)
+                if (tracker.LastHwFlipFrameQpc > 0 && qpc > tracker.LastHwFlipFrameQpc)
                 {
-                    double waitMs = (qpc - tracker.ActivePresentStartQpc) * _qpcToMs;
-                    if (waitMs >= 0 && waitMs < 250.0)
-                        tracker.LastPresentWaitMs = waitMs;
-                    tracker.ActivePresentStartQpc = 0;
+                    double fdt = (qpc - tracker.LastHwFlipFrameQpc) * _qpcToMs;
+                    if (fdt >= 0.35)
+                    {
+                        tracker.LastHwFlipFrameQpc = qpc;
+                        if (fdt <= 1000.0)
+                        {
+                            long fseq = tracker.FlipWriteSeq;
+                            int fslot = (int)(fseq & PidTracker.RingMask);
+                            tracker.FlipQpcs[fslot] = qpc;
+                            tracker.FlipMs[fslot] = fdt;
+                            Volatile.Write(ref tracker.FlipWriteSeq, fseq + 1);
+                        }
+                    }
+                }
+                else
+                {
+                    tracker.LastHwFlipFrameQpc = qpc;
                 }
                 return;
             }
+        }
 
-            if (isDxgiStart)
+        if (isDxgiStart)
+        {
+            tracker.LastDxgiPresentQpc = qpc;
+            tracker.ActivePresentStartQpc = qpc;
+        }
+        else if (isD3D9Present)
+        {
+            tracker.ActivePresentStartQpc = qpc;
+        }
+        else if (isDxgKrnlPresent)
+        {
+            // Deduplication: if this PID is already reporting DXGI presents (within 2s), skip DxgKrnl double-count
+            if (tracker.LastDxgiPresentQpc > 0 && (qpc - tracker.LastDxgiPresentQpc) < _qpcFreq * 2)
+                return;
+        }
+
+        // Lock-free SPSC ring-buffer publish!
+        if (tracker.LastFrameQpc > 0 && qpc > tracker.LastFrameQpc)
+        {
+            double dtMs = (qpc - tracker.LastFrameQpc) * _qpcToMs;
+            // Sub-0.35ms guard skips multi-swapchain duplicate presents; >1000ms resets cleanly after alt-tab/loading
+            if (dtMs < 0.35) return;
+
+            tracker.LastFrameQpc = qpc;
+            if (dtMs > 1000.0) return;
+
+            double waitMs = Math.Clamp(tracker.LastPresentWaitMs, 0.0, dtMs * 0.98);
+            double cpuMs = Math.Max(0.2, dtMs - waitMs);
+
+            long seq = tracker.WriteSeq;
+            int slot = (int)(seq & PidTracker.RingMask);
+            tracker.FrameQpcs[slot] = qpc;
+            tracker.FrameMs[slot] = dtMs;
+            tracker.CpuBusyMs[slot] = cpuMs;
+            tracker.PresentWaitMs[slot] = waitMs;
+            Volatile.Write(ref tracker.LastPublishedFrameQpc, qpc);
+            Volatile.Write(ref tracker.WriteSeq, seq + 1);
+
+            long totalFrames = Interlocked.Increment(ref _framesCaptured);
+            if (totalFrames == 1)
+                AppendLog($"First native ETW frame captured: {tracker.ExeName} (PID {pid}, {dtMs:F2} ms)");
+
+            // Real-time Frametime Hitch / Stutter Classifier (lock-free atomics)
+            if (dtMs >= 25.0 && tracker.RollingAvgMs > 2.0 && dtMs >= tracker.RollingAvgMs * 2.2)
             {
-                tracker.LastDxgiPresentQpc = qpc;
-                tracker.ActivePresentStartQpc = qpc;
-            }
-            else if (isD3D9Present)
-            {
-                tracker.ActivePresentStartQpc = qpc;
-            }
-            else if (isDxgKrnlPresent)
-            {
-                // Deduplication: if this PID is already reporting DXGI presents (within 2s), skip DxgKrnl double-count!
-                if (tracker.LastDxgiPresentQpc > 0 && (qpc - tracker.LastDxgiPresentQpc) < _qpcFreq * 2)
-                    return;
-            }
-
-            // Record exact QPC frame delta!
-            if (tracker.LastFrameQpc > 0 && qpc > tracker.LastFrameQpc)
-            {
-                double dtMs = (qpc - tracker.LastFrameQpc) * _qpcToMs;
-                // Sub-0.35ms guard skips multi-swapchain duplicate presents; >1000ms resets cleanly after alt-tab/loading
-                if (dtMs < 0.35) return;
-
-                tracker.LastFrameQpc = qpc;
-                if (dtMs > 1000.0) return;
-
-                double waitMs = Math.Clamp(tracker.LastPresentWaitMs, 0.0, dtMs * 0.98);
-                double cpuMs = Math.Max(0.2, dtMs - waitMs);
-
-                int idx = tracker.WriteIdx;
-                tracker.FrameQpcs[idx] = qpc;
-                tracker.FrameMs[idx] = dtMs;
-                tracker.CpuBusyMs[idx] = cpuMs;
-                tracker.PresentWaitMs[idx] = waitMs;
-                tracker.WriteIdx = (idx + 1) % PidTracker.RingCapacity;
-                if (tracker.Count < PidTracker.RingCapacity) tracker.Count++;
-
-                _framesCaptured++;
-                if (_framesCaptured == 1)
-                    AppendLog($"First native ETW frame captured: {tracker.ExeName} (PID {pid}, {dtMs:F2} ms)");
-
-                // Real-time Frametime Hitch / Stutter Classifier
-                if (dtMs >= 25.0 && tracker.RollingAvgMs > 2.0 && dtMs >= tracker.RollingAvgMs * 2.2)
+                long tenths = (long)Math.Round(dtMs * 10.0);
+                long cur;
+                while (tenths > (cur = Volatile.Read(ref _pendingWorstSpikeTenths)))
                 {
-                    if (dtMs > _pendingWorstSpikeMs) _pendingWorstSpikeMs = dtMs;
-                    // If CPU spent most of the spike blocked inside Present(), it's GPU pressure; otherwise CPU/shader hitch!
-                    if (waitMs >= dtMs * 0.55)
-                        _pendingGpuStutters++;
-                    else
-                        _pendingCpuStutters++;
+                    if (Interlocked.CompareExchange(ref _pendingWorstSpikeTenths, tenths, cur) == cur)
+                        break;
                 }
-                else if (dtMs < 80.0)
-                {
-                    tracker.RollingAvgMs = (tracker.RollingAvgMs * 0.94) + (dtMs * 0.06);
-                }
+                if (waitMs >= dtMs * 0.55)
+                    Interlocked.Increment(ref _pendingGpuStutters);
+                else
+                    Interlocked.Increment(ref _pendingCpuStutters);
             }
-            else
+            else if (dtMs < 80.0)
             {
-                tracker.LastFrameQpc = qpc;
+                tracker.RollingAvgMs = (tracker.RollingAvgMs * 0.94) + (dtMs * 0.06);
             }
+        }
+        else
+        {
+            tracker.LastFrameQpc = qpc;
         }
     }
 
@@ -662,112 +826,164 @@ public sealed class FpsMonitorService : IDisposable
 
     public (int CpuStutters, int GpuStutters, double WorstSpikeMs) DrainStutterDelta()
     {
-        lock (_lock)
-        {
-            var result = (_pendingCpuStutters, _pendingGpuStutters, Math.Round(_pendingWorstSpikeMs, 1));
-            _pendingCpuStutters = 0;
-            _pendingGpuStutters = 0;
-            _pendingWorstSpikeMs = 0;
-            return result;
-        }
+        int cpu = Interlocked.Exchange(ref _pendingCpuStutters, 0);
+        int gpu = Interlocked.Exchange(ref _pendingGpuStutters, 0);
+        long tenths = Interlocked.Exchange(ref _pendingWorstSpikeTenths, 0);
+        return (cpu, gpu, Math.Round(tenths / 10.0, 1));
     }
 
-    public (double Fps, double OnePercentLow, double FrametimeMs, double GpuBusyMs, double CpuBusyMs, string? ProcessName) GetLatest(string? preferredExe = null, int gpuLoadPercent = -1)
+    public FpsSample GetLatest(string? preferredExe = null, int gpuLoadPercent = -1)
     {
-        if (!_running) return (0, 0, 0, 0, 0, null);
+        if (!_running) return default;
 
         QueryPerformanceCounter(out long nowQpc);
-        long cutoffQpc = nowQpc - (_qpcFreq * 2); // 2-second rolling window
-
-        string? bestExe = null;
-        _scratchFrames.Clear();
-        double sumCpu = 0;
-        double sumWait = 0;
+        long cutoff2s = nowQpc - (_qpcFreq * 2);   // 2-second responsive window for FPS / 1% Low
+        long cutoff10s = nowQpc - (_qpcFreq * 10); // 10-second deep window for statistically solid 0.1% Low
 
         string? prefBare = null;
         if (!string.IsNullOrWhiteSpace(preferredExe))
             prefBare = preferredExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? preferredExe[..^4] : preferredExe;
 
-        lock (_lock)
+        // Periodically prune long-dead PIDs
+        if (_pids.Count > 128)
         {
-            // Periodically prune dead PIDs if dictionary grows
-            if (_pids.Count > 128)
+            foreach (var kv in _pids)
             {
-                var stale = _pids.Where(kv => kv.Value.LastFrameQpc > 0 && (nowQpc - kv.Value.LastFrameQpc) > _qpcFreq * 30)
-                                 .Select(kv => kv.Key).ToList();
-                foreach (var k in stale) _pids.Remove(k);
+                long lastQpc = Volatile.Read(ref kv.Value.LastPublishedFrameQpc);
+                if (lastQpc > 0 && (nowQpc - lastQpc) > _qpcFreq * 30)
+                    _pids.TryRemove(kv.Key, out _);
             }
+        }
 
-            PidTracker? chosen = null;
-            int chosenRecentCount = 0;
-            bool chosenIsPreferred = false;
+        PidTracker? chosen = null;
+        int chosenRecentCount = 0;
+        bool chosenIsPreferred = false;
 
-            foreach (var tr in _pids.Values)
+        foreach (var tr in _pids.Values)
+        {
+            if (tr.IsExcluded) continue;
+            long seq = Volatile.Read(ref tr.WriteSeq);
+            if (seq < 3) continue;
+            if (Volatile.Read(ref tr.LastPublishedFrameQpc) < cutoff2s) continue;
+
+            int recentCount = 0;
+            long minIdx = Math.Max(0, seq - PidTracker.RingCapacity);
+            for (long i = seq - 1; i >= minIdx; i--)
             {
-                if (tr.IsExcluded || tr.Count < 3 || tr.LastFrameQpc < cutoffQpc) continue;
-
-                int recentCount = 0;
-                for (int i = 0; i < tr.Count; i++)
-                {
-                    if (tr.FrameQpcs[i] >= cutoffQpc) recentCount++;
-                }
-                if (recentCount < 3) continue;
-
-                bool isPref = prefBare != null &&
-                    (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||
-                     tr.ExeName.Equals(prefBare + ".exe", StringComparison.OrdinalIgnoreCase));
-
-                if (isPref && !chosenIsPreferred)
-                {
-                    chosen = tr;
-                    chosenRecentCount = recentCount;
-                    chosenIsPreferred = true;
-                }
-                else if (isPref == chosenIsPreferred && recentCount > chosenRecentCount)
-                {
-                    chosen = tr;
-                    chosenRecentCount = recentCount;
-                }
+                if (tr.FrameQpcs[i & PidTracker.RingMask] >= cutoff2s) recentCount++;
+                else break;
             }
+            if (recentCount < 3) continue;
 
-            if (chosen == null) return (0, 0, 0, 0, 0, null);
+            bool isPref = prefBare != null &&
+                (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||
+                 tr.ExeName.Equals(prefBare + ".exe", StringComparison.OrdinalIgnoreCase));
 
-            bestExe = chosen.ExeName;
-            for (int i = 0; i < chosen.Count; i++)
+            if (isPref && !chosenIsPreferred)
             {
-                if (chosen.FrameQpcs[i] >= cutoffQpc)
-                {
-                    _scratchFrames.Add(chosen.FrameMs[i]);
-                    sumCpu += chosen.CpuBusyMs[i];
-                    sumWait += chosen.PresentWaitMs[i];
-                }
+                chosen = tr;
+                chosenRecentCount = recentCount;
+                chosenIsPreferred = true;
+            }
+            else if (isPref == chosenIsPreferred && recentCount > chosenRecentCount)
+            {
+                chosen = tr;
+                chosenRecentCount = recentCount;
+            }
+        }
+
+        if (chosen == null) return default;
+
+        _scratchFrames.Clear();
+        _scratchLongWindow.Clear();
+        double sumCpu = 0;
+        double sumWait = 0;
+
+        long chosenSeq = Volatile.Read(ref chosen.WriteSeq);
+        long startIdx = Math.Max(0, chosenSeq - PidTracker.RingCapacity);
+        for (long i = chosenSeq - 1; i >= startIdx; i--)
+        {
+            int slot = (int)(i & PidTracker.RingMask);
+            long fQpc = chosen.FrameQpcs[slot];
+            if (fQpc < cutoff10s) break;
+
+            double fMs = chosen.FrameMs[slot];
+            if (fMs <= 0.1 || fMs > 1000.0) continue;
+            _scratchLongWindow.Add(fMs);
+
+            if (fQpc >= cutoff2s)
+            {
+                _scratchFrames.Add(fMs);
+                sumCpu += chosen.CpuBusyMs[slot];
+                sumWait += chosen.PresentWaitMs[slot];
             }
         }
 
         int n = _scratchFrames.Count;
-        if (n < 3) return (0, 0, 0, 0, 0, null);
+        if (n < 3) return default;
 
-        _scratchFrames.Sort();
+        // Check Hardware Scanout Flip ring (HW Flip mode + DLSS/FSR Frame Gen detection!)
+        long lastHwFlip = Volatile.Read(ref chosen.LastPublishedHwFlipQpc);
+        bool isHwFlip = lastHwFlip >= cutoff2s;
+        string presentMode = isHwFlip ? "HW Flip" : "DWM Composed";
+
+        _scratchFlips.Clear();
+        if (isHwFlip)
+        {
+            long fSeq = Volatile.Read(ref chosen.FlipWriteSeq);
+            long fStart = Math.Max(0, fSeq - PidTracker.RingCapacity);
+            for (long i = fSeq - 1; i >= fStart; i--)
+            {
+                int fslot = (int)(i & PidTracker.RingMask);
+                if (chosen.FlipQpcs[fslot] < cutoff2s) break;
+                double fm = chosen.FlipMs[fslot];
+                if (fm >= 0.35 && fm <= 1000.0) _scratchFlips.Add(fm);
+            }
+        }
+
+        // If hardware scanout flips are running >= 1.6x faster than app DXGI presents,
+        // Frame Generation (DLSS 3/4 FG or FSR 3 FG) is actively inserting interpolated frames!
+        bool frameGenActive = _scratchFlips.Count >= Math.Max(12, (int)(n * 1.6));
+        List<double> activeFrames = frameGenActive ? _scratchFlips : _scratchFrames;
+        if (frameGenActive)
+            presentMode = "HW Flip · FG";
+
+        activeFrames.Sort();
+        int m = activeFrames.Count;
         double sumFrame = 0;
-        for (int i = 0; i < n; i++) sumFrame += _scratchFrames[i];
-        double avgMs = sumFrame / n;
-        int idx99 = Math.Clamp((int)Math.Floor(n * 0.99), 0, n - 1);
-        double p99Ms = _scratchFrames[idx99];
+        for (int i = 0; i < m; i++) sumFrame += activeFrames[i];
+        double avgMs = sumFrame / m;
+        int idx99 = Math.Clamp((int)Math.Floor(m * 0.99), 0, m - 1);
+        double p99Ms = activeFrames[idx99];
+
+        // 0.1% Low computed across up to 10s / 1024 frames for smooth, statistically real micro-stutter reporting
+        double p999Ms = p99Ms;
+        if (!frameGenActive && _scratchLongWindow.Count >= 10)
+        {
+            _scratchLongWindow.Sort();
+            int idx999 = Math.Clamp((int)Math.Floor(_scratchLongWindow.Count * 0.999), 0, _scratchLongWindow.Count - 1);
+            p999Ms = _scratchLongWindow[idx999];
+        }
+        else if (m >= 10)
+        {
+            int idx999 = Math.Clamp((int)Math.Floor(m * 0.999), 0, m - 1);
+            p999Ms = activeFrames[idx999];
+        }
 
         double avgCpuBusy = Math.Round(sumCpu / n, 2);
         double avgWait = sumWait / n;
-        // Prefer real hardware GPU utilization (NVML/ADL) to separate GPU-bound vs CPU-bound accurately;
-        // fall back to DXGI Present() wait ratio if GPU load sensor is unavailable.
         double avgGpuBusy = gpuLoadPercent >= 5
             ? Math.Round(avgMs * (Math.Clamp(gpuLoadPercent, 5, 100) / 100.0), 2)
             : (avgWait >= 0.35 ? Math.Round(avgMs, 2) : Math.Round(Math.Max(0.2, avgMs - avgCpuBusy * 0.15), 2));
 
         double fps = Math.Round(1000.0 / Math.Max(0.1, avgMs), 0);
         double low1 = Math.Round(1000.0 / Math.Max(0.1, p99Ms), 0);
-        return (fps, low1, Math.Round(avgMs, 1), avgGpuBusy, avgCpuBusy, bestExe);
+        double low01 = Math.Round(1000.0 / Math.Max(0.1, p999Ms), 0);
+
+        return new FpsSample(fps, low1, low01, Math.Round(avgMs, 1), avgGpuBusy, avgCpuBusy, chosen.ExeName, presentMode);
     }
 
-    public (long Events, long Frames) GetDiagnostics() => (_eventsProcessed, _framesCaptured);
+    public (long Events, long Frames) GetDiagnostics() => (Volatile.Read(ref _eventsProcessed), Volatile.Read(ref _framesCaptured));
 
     public void Dispose() => Stop();
 }

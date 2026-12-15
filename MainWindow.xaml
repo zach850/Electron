@@ -624,7 +624,7 @@
                                 <Border Grid.Column="2" Style="{StaticResource CardBorder}">
                                     <StackPanel>
                                         <TextBlock Text="Live FPS Engine (Built-In Kernel ETW)" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                        <TextBlock Text="100% in-house Windows Kernel ETW (DXGI + DxgKrnl + D3D9) — zero external downloads, zero DLL injection." FontSize="12.5" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
+                                        <TextBlock Text="100% in-house Kernel ETW (DXGI + DxgKrnl + D3D9) — kernel Event-ID filtered, lock-free, 1% &amp; 0.1% Lows, HW Flip &amp; Frame Gen." FontSize="12.5" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
                                         <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,16">
                                             <TextBlock x:Name="TxtPresentMonStatus" Text="Built-in Native Kernel ETW Engine" FontSize="12.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
                                         </Border>

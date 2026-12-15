@@ -134,9 +134,11 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 - Click any detected motherboard Super I/O or AIO header (`Nuvoton NCT6798D`, `IT87`, `NZXT Kraken X3`, `Corsair`, etc.) to **Rename**, switch between **Shared Curve / Own Curve / Fixed %** (with automatic `PUMP?` protection), or run a **4-second Identify spin-up** to find which physical fan is which.
 - Live fan speeds appear right on **Overview → Live Fans**.
 
-### 3. Zero-Injection In-Game Overlay & Live FPS
-- **Windows:** Click-through Hardware-MPO Corner HUD (`F9`) + Full Data Panel (`Alt+E`) powered by Electron's **100% in-house Native Windows Kernel ETW FPS Engine** (`DXGI + DxgKrnl + D3D9` — single process, zero external downloads, zero DLL hooks, safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat), live hardware-backed `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
-- **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope (1-line subtle bar or expanded card, corner & opacity controls, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`).
+### 3. Zero-Injection In-Game Overlay & Native Kernel ETW FPS
+- **Windows:** Pure native Win32 Hardware-MPO Corner HUD (`F9` — zero WPF/XAML overhead in game, `<0.2 ms` paint) + Full Data Panel (`Alt+E`) powered by Electron's **100% in-house Native Windows Kernel ETW FPS Engine**:
+  - **Kernel-Side Event-ID Filtering (`EVENT_FILTER_TYPE_EVENT_ID`)** across `DXGI`, `DxgKrnl`, and `D3D9` + **lock-free SPSC 1,024-frame ring buffers** (single process, zero external binaries, zero DLL hooks — safe with Vanguard, EAC, Ricochet, and EA Anti-Cheat).
+  - Real-time **FPS, `1% Low` & `0.1% Low`**, **Hardware Flip / DLSS & FSR Frame Gen** detection (`HW Flip` vs `DWM Composed` latency badge), live hardware-backed `GPUBusy` vs `FrameTime` bottleneck detection, and post-match **Stutter Diagnosis** with CSV export.
+- **Linux:** Native **MangoHud** manager supporting Wayland, X11, and SteamOS/Gamescope (1-line subtle bar or expanded card with **`1%` & `0.1% Low`**, `present_mode`, corner & opacity controls, automatic `.electron-backup` restore, and 1-click Copy for `gamemoderun mangohud %command%`).
 
 ### 4. Built-In Hardware & Sensors Inspector
 - **Live GPU Deep Telemetry (polled only while the tab is open):** Real-time **PerfCap Reason** (`Power Limit`, `Thermal`, `Clock Cap`, `Voltage/Optimal`), Core & Memory clocks, GPU & Memory Controller load, **NVENC / NVDEC** video engine utilization, Core & Hotspot temps, Board Power (`% TDP`), Voltage (`mV`), VRAM, PCIe `TX/RX MB/s`, VBIOS, CUDA version, and Thermal thresholds.
@@ -158,7 +160,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 | **AMD / Intel GPUs** | ADL2 / IGCL (`-mV`, Cap, Power, Fan) | Kernel `/sys/class/drm` + `hwmon` (`power1_cap`, `pp_od_clk_voltage`, `pwm1`) |
 | **CPU Package Temp** | Driverless default + 1-click WHQL **PawnIO** opt-in | Native kernel `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) |
 | **PC & AIO Fans** | Motherboard Super I/O & AIO HID | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`) |
-| **FPS & Overlay** | Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Built-In Kernel ETW | Native **MangoHud** preset manager |
+| **FPS & Overlay** | Native Win32 Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Kernel ID-Filtered ETW (`1%`/`0.1%`, `HW Flip`, Frame Gen) | Native **MangoHud** manager (`1%`/`0.1%`, `present_mode`) |
 | **Games & Configs** | Steam, Epic, Xbox, Riot + Verified Upscaler Vault + UE `.ini` | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
 | **System Health** | HAGS, Refresh Rate, Mouse Precision, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
@@ -190,7 +192,7 @@ dotnet build ElectronNative.csproj -c Release
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
-./dist/linux/Electron --selftest   # Runs 23 automated Linux hardware/config checks
+./dist/linux/Electron --selftest   # Runs 24 automated Linux hardware/config checks
 ./dist/linux/Electron
 ```
 

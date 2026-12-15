@@ -102,6 +102,11 @@ public partial class MainWindow : Window
         });
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         Deactivated += (_, _) => CancelHotkeyRecordingIfActive();
+        StateChanged += (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized)
+                _app.TrimWorkingSetForTray();
+        };
 
         SourceInitialized += (_, _) =>
         {

@@ -44,13 +44,15 @@ public sealed class TelemetrySnapshot
     public double RamUsedGb { get; init; }
     public double RamTotalGb { get; init; }
 
-    // Optional PresentMon real-time FPS / Frametime / GPU Busy metrics (Gamers Nexus method!)
+    // Built-in Native Kernel ETW real-time FPS / Frametime / GPU Busy / Presentation Mode metrics
     public double FpsCurrent { get; init; }
     public double FpsOnePercentLow { get; init; }
+    public double FpsZeroPointOnePercentLow { get; init; }
     public double FrametimeMs { get; init; }
     public double GpuBusyMs { get; init; }
     public double CpuBusyMs { get; init; }
     public string? ActivePresentProcess { get; init; }
+    public string PresentMode { get; init; } = "";
 
     // Self-overhead transparency metric (real process Working Set in MB!)
     public double SelfRamMb { get; init; }

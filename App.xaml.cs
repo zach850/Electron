@@ -54,7 +54,7 @@ public partial class App : System.Windows.Application
     private const string WakeEventName = @"Global\ElectronGamingControlCenter_ShowWindow";
 
     public MainWindow MainWin { get; private set; } = null!;
-    public CornerHudWindow CornerHud { get; private set; } = null!;
+    public NativeCornerHud CornerHud { get; private set; } = null!;
     public InGameOverlayWindow FullOverlay { get; private set; } = null!;
 
     public TelemetrySnapshot LatestTelemetry { get; private set; } = new();
@@ -212,7 +212,7 @@ public partial class App : System.Windows.Application
         // Start watching built-in games (bf6, Discovery-d, custom EXEs) immediately before disk scan completes!
         FocusMode.UpdateConfig(Store.Settings.Focus, DiscoveredGames);
 
-        CornerHud = new CornerHudWindow(this);
+        CornerHud = new NativeCornerHud();
         FullOverlay = new InGameOverlayWindow(this);
         MainWin = new MainWindow(this);
 
@@ -642,7 +642,9 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            GC.Collect(2, GCCollectionMode.Optimized, false);
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+            GC.WaitForPendingFinalizers();
             SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
         }
         catch { }
@@ -765,6 +767,7 @@ public partial class App : System.Windows.Application
         try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
         _telemetryTimer?.Stop();
         _wakeListenerCts?.Cancel();
+        CornerHud?.Dispose();
         Hotkeys?.Dispose();
         CrashGuard?.Dispose();
         Watchdog?.Dispose();

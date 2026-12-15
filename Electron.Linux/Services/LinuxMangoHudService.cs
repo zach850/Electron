@@ -59,7 +59,7 @@ public sealed class LinuxMangoHudService
             sb.AppendLine("font_size=20");
             sb.AppendLine($"toggle_hud={cfg.ToggleKey}");
             sb.AppendLine("fps");
-            sb.AppendLine("fps_metrics=avg,0.01");
+            sb.AppendLine("fps_metrics=avg,0.01,0.001");
             sb.AppendLine("frametime=1");
             sb.AppendLine("gpu_stats");
             sb.AppendLine("gpu_temp");
@@ -75,9 +75,11 @@ public sealed class LinuxMangoHudService
                 sb.AppendLine("hud_compact");
                 sb.AppendLine("no_display=0");
             }
-            else if (cfg.ShowFrameGraph)
+            else
             {
-                sb.AppendLine("frame_timing=1");
+                sb.AppendLine("present_mode");
+                if (cfg.ShowFrameGraph)
+                    sb.AppendLine("frame_timing=1");
             }
 
             File.WriteAllText(ConfigPath, sb.ToString());
