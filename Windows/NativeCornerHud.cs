@@ -207,8 +207,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         {
             int dark = 1;
             DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            int roundSmall = 3;
-            DwmSetWindowAttribute(Handle, 33, ref roundSmall, sizeof(int)); // DWMWCP_ROUNDSMALL
+            int roundFull = 2;
+            DwmSetWindowAttribute(Handle, 33, ref roundFull, sizeof(int)); // DWMWCP_ROUND (smooth 8px Win11 corners)
             int borderBgr = 0x003B2A1E; // subtle #1E2A3B Win11 hairline border
             DwmSetWindowAttribute(Handle, 34, ref borderBgr, sizeof(int)); // DWMWA_BORDER_COLOR
             int noTransitions = 1;
@@ -303,7 +303,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         {
             var g = _measureG!;
             var t = _snapshot;
-            float w = Sf(10); // Left padding = 10px
+            float w = Sf(13); // Left padding = 13px for smooth rounded corners
 
             if (t.FpsCurrent > 0)
             {
@@ -323,10 +323,10 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             w += MeasureW(g, $"{t.PowerDrawW:F0}W", _fontStrip);
             w += MeasureW(g, " · ", _fontStrip);
             w += MeasureW(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip);
-            w += Sf(11); // Right padding = 10px + 1px safety
+            w += Sf(14); // Right padding = 13px + 1px safety
 
-            int h = (int)Math.Ceiling(_fontStripFps.Height + Sf(8)); // Padding 4 top + 4 bottom
-            return ((int)Math.Ceiling(w), Math.Max(S(24), h));
+            int h = (int)Math.Ceiling(_fontStripFps.Height + Sf(10)); // Clean breathing room for 8px corners
+            return ((int)Math.Ceiling(w), Math.Max(S(26), h));
         }
         else
         {
@@ -438,7 +438,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private void DrawWhisperStrip(Graphics g)
     {
         var t = _snapshot;
-        float x = Sf(10);
+        float x = Sf(13);
         float yFps = (_height - _fontStripFps.Height) * 0.5f;
         float yMed = (_height - _fontStripMed.Height) * 0.5f;
         float yReg = (_height - _fontStrip.Height) * 0.5f;
