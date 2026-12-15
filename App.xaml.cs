@@ -35,12 +35,9 @@ public partial class App : System.Windows.Application
     public SessionLoggerService SessionLogger { get; private set; } = null!;
     public GameOptimizerService GameOptimizer { get; private set; } = null!;
     public NvidiaDrsService NvidiaDrs { get; private set; } = null!;
-    public UeConfigOptimizerService UeConfigOptimizer { get; private set; } = null!;
     public AdaptiveCrashGuardService CrashGuard { get; private set; } = null!;
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
     public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
-
-    public List<UeGameConfigInfo> UeConfigs { get; private set; } = new();
 
     public ActiveGameInfo? ActiveGame { get; private set; }
     public string OptimizationGoal { get; set; } = "stock"; // stock | quiet-uv | balanced-uv | max-power
@@ -176,7 +173,6 @@ public partial class App : System.Windows.Application
         SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(SyncPresentMonDemand);
         GameOptimizer = new GameOptimizerService();
         NvidiaDrs = new NvidiaDrsService();
-        UeConfigOptimizer = new UeConfigOptimizerService();
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         CrashGuard = new AdaptiveCrashGuardService(
@@ -249,18 +245,16 @@ public partial class App : System.Windows.Application
         _telemetryTimer.Tick += (_, _) => PollTelemetryTick();
         _telemetryTimer.Start();
 
-        // Background scan for installed games & UE4/UE5 configs so everything is ready immediately
+        // Background scan for installed games so everything is ready immediately
         Task.Run(() =>
         {
             try
             {
                 var games = GameScanner.ScanAllGames();
-                var ueCfgs = UeConfigOptimizer.ScanUeConfigs();
                 try { UpscalerVault.HarvestLatestFromGames(games); } catch { }
                 Dispatcher.BeginInvoke(() =>
                 {
                     DiscoveredGames = games;
-                    UeConfigs = ueCfgs;
                     FocusMode.UpdateConfig(Store.Settings.Focus, games);
                     MainWin.OnGamesLoaded();
                 });

@@ -144,10 +144,10 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 - **Live GPU Deep Telemetry (polled only while the tab is open):** Real-time **PerfCap Reason** (`Power Limit`, `Thermal`, `Clock Cap`, `Voltage/Optimal`), Core & Memory clocks, GPU & Memory Controller load, **NVENC / NVDEC** video engine utilization, Core & Hotspot temps, Board Power (`% TDP`), Voltage (`mV`), VRAM, PCIe `TX/RX MB/s`, VBIOS, CUDA version, and Thermal thresholds.
 - **Native SMBIOS System Specs (`<1 ms`, zero external apps):** Processor socket, cores/threads, live & base GHz, L2/L3 cache, motherboard model & BIOS version/date, detected Super I/O & AIO controllers, and physical RAM DIMM details (`GB`, `DDR4/DDR5`, `MT/s`, manufacturer & part numbers) with 1-click **Copy Specs**.
 
-### 5. Driver Overrides, Verified Upscaler Vault & UE4/UE5 `.ini` Manager
+### 5. Unified Games & Profiles, Driver Overrides & Verified Upscaler Vault
+- **Per-Game GPU Tuning & Match Benchmarks:** Every detected game (plus custom standalone EXEs) defaults cleanly to **Stock** — click any profile pill (`Stock · Quiet · Balanced · Max Power` + Custom Profiles) to auto-apply on launch, revert on exit, and log session FPS, `1% Low`, temps, wattage, and stutter reports with CSV export.
 - **Built-In NVIDIA DRS Profile Engine (Windows):** 1-click **DLSS 4 Transformer (Preset K)**, **Auto VRR Cap (`Monitor Hz - 3`)**, and Ultra Low Latency + Max Performance via official `nvapi64.dll`.
 - **Authenticode-Verified Upscaler Vault (Windows):** Harvests cryptographically signed DLSS/FSR/XeSS DLLs for 1-click upgrades on single-player titles with automatic `.electron-backup`. Anti-cheat multiplayer games are automatically locked **Read-Only**.
-- **UE4 / UE5 Config Optimizer (Windows & Linux Proton):** Discovers `GameUserSettings.ini` (including inside Proton `compatdata`) with 1-click `Max FPS / Balanced / Best Graphics` presets and instant backup restore.
 
 ---
 
@@ -161,7 +161,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 | **CPU Package Temp** | Driverless default + 1-click WHQL **PawnIO** opt-in | Native kernel `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) |
 | **PC & AIO Fans** | Motherboard Super I/O & AIO HID | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`) |
 | **FPS & Overlay** | Native Win32 Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Kernel ID-Filtered ETW (`1%`/`0.1%`, `HW Flip`, Frame Gen) | Native **MangoHud** manager (`1%`/`0.1%`, `present_mode`) |
-| **Games & Configs** | Steam, Epic, Xbox, Riot + Verified Upscaler Vault + UE `.ini` | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
+| **Games & Profiles** | Per-Game GPU Profiles (Stock default) + Steam/Epic/Xbox/Riot + Verified Upscaler Vault | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
 | **System Health** | HAGS, Refresh Rate, Mouse Precision, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
 ---
