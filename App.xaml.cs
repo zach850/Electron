@@ -38,6 +38,7 @@ public partial class App : System.Windows.Application
     public AdaptiveCrashGuardService CrashGuard { get; private set; } = null!;
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
     public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
+    public ProfileDiffService ProfileDiff { get; private set; } = null!;
 
     public ActiveGameInfo? ActiveGame { get; private set; }
     public string OptimizationGoal { get; set; } = "stock"; // stock | quiet-uv | balanced-uv | max-power
@@ -175,6 +176,7 @@ public partial class App : System.Windows.Application
         NvidiaDrs = new NvidiaDrsService();
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
+        ProfileDiff = new ProfileDiffService(Store.DataDirectory);
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
             Nvml,
@@ -220,7 +222,11 @@ public partial class App : System.Windows.Application
 
         SetupTrayIcon();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
-        ProfileChanged += _ => Dispatcher.BeginInvoke(SyncTrayProfileChecks);
+        ProfileChanged += id =>
+        {
+            ProfileDiff?.NotifyProfileSwitched(id);
+            Dispatcher.BeginInvoke(SyncTrayProfileChecks);
+        };
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
         {
@@ -348,6 +354,16 @@ public partial class App : System.Windows.Application
         LatestTelemetry = snap;
         PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsFanDisplayVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
+        if (snap.FpsCurrent >= 10)
+        {
+            string? gName = ActiveGame?.Name;
+            if (string.IsNullOrWhiteSpace(gName) && !string.IsNullOrWhiteSpace(snap.ActivePresentProcess))
+                gName = snap.ActivePresentProcess.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    ? snap.ActivePresentProcess[..^4]
+                    : snap.ActivePresentProcess;
+            if (!string.IsNullOrWhiteSpace(gName))
+                ProfileDiff.RecordSample(gName, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), snap);
+        }
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);
 
         // Detect active running game every 6 ticks (cuts Process.GetProcesses OS snapshots in half!)
@@ -740,6 +756,15 @@ public partial class App : System.Windows.Application
             for (int i = 0; i < 4; i++) sess.RecordSample(t1);
             var rec = sess.StopSession();
             Log($"[SESSION] LoggedOK={rec != null} AvgPower={rec?.AvgPowerW}W");
+
+            var diff = new ProfileDiffService(tmpDir);
+            var sStock = new TelemetrySnapshot { FpsCurrent = 160, FpsOnePercentLow = 128, FpsZeroPointOnePercentLow = 104, PowerDrawW = 198, TempC = 58, CoreClockMhz = 1950, VoltageMv = 1068 };
+            var sQuiet = new TelemetrySnapshot { FpsCurrent = 158, FpsOnePercentLow = 126, FpsZeroPointOnePercentLow = 102, PowerDrawW = 143, TempC = 55, CoreClockMhz = 1830, VoltageMv = 900 };
+            for (int i = 0; i < 4; i++) diff.RecordSample("Overwatch", "stock", "Stock", sStock, bypassSettle: true);
+            for (int i = 0; i < 4; i++) diff.RecordSample("Overwatch", "quiet-uv", "Quiet", sQuiet, bypassSettle: true);
+            var (diffGame, diffRows) = diff.GetComparison();
+            var qRow = diffRows.FirstOrDefault(r => r.ProfileId == "quiet-uv");
+            Log($"[PROFILE_DIFF] Game={diffGame} Rows={diffRows.Count} QuietDelta='{qRow?.DeltaSummary}'");
 
             Log("[RESULT] ALL SUBSYSTEMS PASSED");
         }

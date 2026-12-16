@@ -98,6 +98,7 @@ public partial class MainWindow : Window
         });
         _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
+        _app.ProfileDiff.DiffUpdated += () => Dispatcher.BeginInvoke(RenderProfileDiffCard);
         _app.CrashGuard.GuardAdjusted += msg => Dispatcher.BeginInvoke(() =>
         {
             PopulateSmartUndervoltCards();
@@ -260,6 +261,7 @@ public partial class MainWindow : Window
         RefreshWatchdogStatusLabel();
 
         RenderCustomExes();
+        RenderProfileDiffCard();
         RenderSessionHistory();
         RefreshFocusLiveStatus();
         RefreshOverlayUi();
@@ -392,6 +394,101 @@ public partial class MainWindow : Window
                 or "max-power" or "uv-perf" or "max-perf" or "max-fps" or "best-graphics" => NvmlService.GetProfileDisplayName(raw),
             _ => raw,
         };
+    }
+
+    private void BtnExportProfileDiff_Click(object sender, RoutedEventArgs e)
+    {
+        var (game, rows) = _app.ProfileDiff.GetComparison();
+        if (rows.Count < 2)
+        {
+            ShowToast("Switch between 2+ profiles in-game first to generate a diff.", isError: true);
+            return;
+        }
+        var dlg = new SaveFileDialog
+        {
+            Title = "Export Profile Diff CSV",
+            FileName = $"electron-diff-{DateTime.Now:yyyyMMdd-HHmm}.csv",
+            Filter = "CSV File (*.csv)|*.csv",
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            _app.ProfileDiff.ExportCsv(dlg.FileName);
+            ShowToast($"Exported {rows.Count}-profile diff for {game} to CSV.");
+        }
+    }
+
+    private void BtnClearProfileDiff_Click(object sender, RoutedEventArgs e)
+    {
+        _app.ProfileDiff.Clear();
+        RenderProfileDiffCard();
+        ShowToast("Cleared recorded profile comparison.");
+    }
+
+    private void RenderProfileDiffCard()
+    {
+        if (ProfileDiffCard == null || ProfileDiffRowsPanel == null) return;
+        var (game, rows) = _app.ProfileDiff.GetComparison();
+        if (rows.Count < 2)
+        {
+            ProfileDiffCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        ProfileDiffCard.Visibility = Visibility.Visible;
+        TxtProfileDiffTitle.Text = $"In-Game Profile Diff — {game}";
+        ProfileDiffRowsPanel.Children.Clear();
+
+        foreach (var r in rows)
+        {
+            var row = new Border
+            {
+                Background = new SolidColorBrush(r.IsBaseline ? Color.FromRgb(10, 15, 26) : Color.FromRgb(13, 25, 40)),
+                BorderBrush = new SolidColorBrush(r.IsBaseline ? Color.FromRgb(28, 38, 57) : Color.FromRgb(27, 65, 92)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(14, 9, 14, 9),
+                Margin = new Thickness(0, 0, 0, 7),
+            };
+            var dp = new DockPanel();
+
+            var deltaColor = r.IsBaseline
+                ? Color.FromRgb(148, 163, 184)
+                : (r.WattsDelta <= -10 || r.FpsDeltaPct >= 1.0 ? Color.FromRgb(52, 211, 153) : Color.FromRgb(34, 211, 238));
+            var right = new TextBlock
+            {
+                Text = r.DeltaSummary,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(deltaColor),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(12, 0, 0, 0),
+            };
+            DockPanel.SetDock(right, Dock.Right);
+            dp.Children.Add(right);
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            string lowPart = r.AvgZeroPointOnePct > 0
+                ? $"1% {r.AvgOnePct:F0} • 0.1% {r.AvgZeroPointOnePct:F0}"
+                : $"1% {r.AvgOnePct:F0}";
+            string voltPart = r.AvgVoltageMv > 0 ? $" • {r.AvgVoltageMv} mV" : "";
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{r.ProfileLabel}   ({r.SampleSeconds}s)",
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+            });
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{r.AvgFps:F1} FPS ({lowPart})  •  {r.AvgWatts:F0}W  •  {r.AvgTempC:F1}°C  •  {r.AvgClockMhz} MHz{voltPart}",
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                Margin = new Thickness(0, 2, 0, 0),
+            });
+            dp.Children.Add(left);
+            row.Child = dp;
+            ProfileDiffRowsPanel.Children.Add(row);
+        }
     }
 
     private void RenderSessionHistory()
@@ -1021,6 +1118,7 @@ public partial class MainWindow : Window
         {
             RefreshNvidiaDrsUi();
             RenderGamesList();
+            RenderProfileDiffCard();
             RefreshFocusLiveStatus();
             if ((DateTime.UtcNow - _lastGamesScanUtc).TotalMinutes >= 2.0)
                 RescanGamesQuiet();

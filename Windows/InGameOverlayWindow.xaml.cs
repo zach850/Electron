@@ -148,7 +148,52 @@ public partial class InGameOverlayWindow : Window
         RenderGraph(GpuGraphCanvas, GpuGraphLine, history.Select(x => (double)x.GpuLoadPercent).ToList(), 0, 100);
         RenderGraph(TempGraphCanvas, TempGraphLine, history.Select(x => (double)x.TempC).ToList(), 25, 95);
         RenderFrametimeGraph(t);
+        RenderOverlayProfileDiff();
         SyncOverlayProfileButtons();
+    }
+
+    private void RenderOverlayProfileDiff()
+    {
+        var (game, rows) = _app.ProfileDiff.GetComparison();
+        if (rows.Count < 2)
+        {
+            if (OvProfileDiffStrip.Visibility != Visibility.Collapsed)
+                OvProfileDiffStrip.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        OvProfileDiffStrip.Visibility = Visibility.Visible;
+        TxtOvDiffTitle.Text = $"LIVE A/B DIFF — {game.ToUpperInvariant()}";
+        OvProfileDiffRows.Children.Clear();
+
+        foreach (var r in rows)
+        {
+            var dp = new System.Windows.Controls.DockPanel { Margin = new Thickness(0, 1, 0, 1) };
+            var deltaTb = new System.Windows.Controls.TextBlock
+            {
+                Text = r.DeltaSummary,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Foreground = new SolidColorBrush(r.IsBaseline
+                    ? Color.FromRgb(148, 163, 184)
+                    : (r.WattsDelta <= -10 || r.FpsDeltaPct >= 1.0 ? Color.FromRgb(52, 211, 153) : Color.FromRgb(34, 211, 238))),
+            };
+            System.Windows.Controls.DockPanel.SetDock(deltaTb, System.Windows.Controls.Dock.Right);
+            dp.Children.Add(deltaTb);
+
+            string lowStr = r.AvgZeroPointOnePct > 0
+                ? $"1% {r.AvgOnePct:F0} · 0.1% {r.AvgZeroPointOnePct:F0}"
+                : $"1% {r.AvgOnePct:F0}";
+            dp.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = $"{r.ProfileLabel} ({r.SampleSeconds}s)   {r.AvgFps:F0} FPS ({lowStr})  •  {r.AvgWatts:F0}W  •  {r.AvgTempC:F0}°C",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            OvProfileDiffRows.Children.Add(dp);
+        }
     }
 
     private void RenderFrametimeGraph(TelemetrySnapshot t)
