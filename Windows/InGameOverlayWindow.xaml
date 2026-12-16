@@ -97,7 +97,7 @@
                     <Border Style="{StaticResource CardBorder}" Margin="0,6,6,0" Padding="12">
                         <StackPanel>
                             <TextBlock Text="CPU / SYSTEM RAM" FontSize="10" Foreground="#64748B"/>
-                            <TextBlock x:Name="ValCpu" Text="0%" FontSize="20" FontWeight="Bold" Foreground="#F59E0B"/>
+                            <TextBlock x:Name="ValCpu" Text="0%" FontSize="20" FontWeight="Bold" Foreground="#E2E8F0"/>
                             <TextBlock x:Name="SubRam" Text="RAM 0 / 32 GB" FontSize="11" Foreground="#94A3B8"/>
                         </StackPanel>
                     </Border>

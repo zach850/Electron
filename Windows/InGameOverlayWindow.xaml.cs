@@ -94,6 +94,11 @@ public partial class InGameOverlayWindow : Window
         ValVram.Text = $"{t.VramUsedMb / 1024.0:F1} GB";
         SubVram.Text = $"of {t.VramTotalMb / 1024.0:F0} GB ({(t.VramTotalMb > 0 ? Math.Round(t.VramUsedMb * 100.0 / t.VramTotalMb) : 0)}%)";
         ValCpu.Text = t.CpuTempAvailable ? $"{t.CpuLoadPercent}% • {t.CpuTempC:F0}°C" : $"{t.CpuLoadPercent}%";
+        ValCpu.Foreground = t.CpuTempAvailable && t.CpuTempC >= 85
+            ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+            : t.CpuTempAvailable && t.CpuTempC >= 78
+                ? new SolidColorBrush(Color.FromRgb(245, 158, 11))
+                : new SolidColorBrush(Color.FromRgb(226, 232, 240));
         SubRam.Text = $"RAM {t.RamUsedGb:F1} / {t.RamTotalGb:F0} GB";
 
         if (t.FpsCurrent > 0)

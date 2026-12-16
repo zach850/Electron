@@ -460,7 +460,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         if (t.CpuTempAvailable)
         {
             x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
-            x = DrawSeg(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed, t.CpuTempC >= 85 ? _brHot : _brCpu, x, yMed);
+            var cpuBr = t.CpuTempC >= 85 ? _brHot : t.CpuTempC >= 78 ? _brAmber : _brSoftText;
+            x = DrawSeg(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed, cpuBr, x, yMed);
         }
 
         x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
