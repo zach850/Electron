@@ -92,6 +92,8 @@ public partial class MainWindow : Window
         {
             HighlightOptimizationGoal();
             UpdateNowPlayingOptimizerUi();
+            if (_app.Store.Settings.StartupProfile.ApplyOnStartup)
+                SyncStartupProfileFromCurrent(armWatchdog: false);
         });
         _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
@@ -1399,26 +1401,42 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnSaveStartupProfile_Click(object sender, RoutedEventArgs e)
+    private void SyncStartupProfileFromCurrent(bool armWatchdog)
     {
         var sp = _app.Store.Settings.StartupProfile;
-        sp.CoreVfOffsetMhz = (int)SliderVfOffset.Value;
-        sp.MaxClockMhz = (int)SliderClock.Value;
-        sp.PowerLimitW = (int)SliderPower.Value;
-        sp.MemVfOffsetMhz = (int)SliderMemOffset.Value;
-        sp.SavedLabel = sp.CoreVfOffsetMhz == 0 && sp.MaxClockMhz == 0
-            ? "Factory Stock"
-            : $"V/F {sp.CoreVfOffsetMhz:+#;-#;0} MHz • Cap {(sp.MaxClockMhz > 0 ? sp.MaxClockMhz + " MHz" : "Stock")} • {sp.PowerLimitW}W";
-        sp.ApplyOnStartup = true;
+        var t = _app.LatestTelemetry;
+        string goalId = _app.OptimizationGoal;
+        var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(goalId, StringComparison.OrdinalIgnoreCase));
+
+        if (custom != null)
+        {
+            sp.CoreVfOffsetMhz = custom.CoreVfOffsetMhz;
+            sp.MaxClockMhz = custom.MaxClockMhz;
+            sp.PowerLimitW = custom.PowerLimitW > 0 ? custom.PowerLimitW : t.PowerLimitW;
+            sp.MemVfOffsetMhz = custom.MemVfOffsetMhz;
+            sp.SavedLabel = custom.Name;
+        }
+        else if (string.Equals(NvmlService.NormalizeProfileId(goalId), "stock", StringComparison.OrdinalIgnoreCase))
+        {
+            sp.CoreVfOffsetMhz = 0;
+            sp.MaxClockMhz = 0;
+            sp.PowerLimitW = t.PowerDefaultW > 0 ? t.PowerDefaultW : t.PowerLimitW;
+            sp.MemVfOffsetMhz = 0;
+            sp.SavedLabel = "Factory Stock";
+        }
+        else
+        {
+            sp.CoreVfOffsetMhz = t.CoreVfOffsetMhz != 0 ? t.CoreVfOffsetMhz : (int)SliderVfOffset.Value;
+            sp.MaxClockMhz = (int)SliderClock.Value;
+            sp.PowerLimitW = t.PowerLimitW > 0 ? t.PowerLimitW : (int)SliderPower.Value;
+            sp.MemVfOffsetMhz = t.MemVfOffsetMhz != 0 ? t.MemVfOffsetMhz : (int)SliderMemOffset.Value;
+            sp.SavedLabel = _app.GetProfileDisplayName(goalId);
+        }
+
         _app.Store.Save();
-
-        _initializing = true;
-        ChkApplyStartupProfile.IsChecked = true;
-        _initializing = false;
-
-        _app.Watchdog.ArmWatchdogAndApply(sp.SavedLabel);
-        TxtWatchdogStatus.Text = $"Saved: {sp.SavedLabel} • 30s Watchdog active";
-        ShowToast($"Saved '{sp.SavedLabel}' for startup (30s Crash Watchdog armed).");
+        if (armWatchdog)
+            _app.Watchdog.ArmWatchdogAndApply(sp.SavedLabel);
+        RefreshWatchdogStatusLabel();
     }
 
     private void RefreshWatchdogStatusLabel()
@@ -1428,7 +1446,7 @@ public partial class MainWindow : Window
         string learned = g.LearnedSafeMaxVfOffsetMhz > 0 ? $" • Learned Safe Max: +{g.LearnedSafeMaxVfOffsetMhz} MHz" : "";
         TxtWatchdogStatus.Text = !string.IsNullOrEmpty(g.LastAdjustmentNote)
             ? g.LastAdjustmentNote
-            : $"Saved: {sp.SavedLabel}{learned}";
+            : $"Startup profile: {sp.SavedLabel}{learned}";
     }
 
     private void ChkAdaptiveGuard_Changed(object sender, RoutedEventArgs e)
@@ -1445,15 +1463,30 @@ public partial class MainWindow : Window
     private void StartupOption_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
-        bool wantWin = ChkLaunchWithWindows.IsChecked == true;
-        var winRes = _app.Watchdog.SetWindowsStartup(wantWin);
-
         var sp = _app.Store.Settings.StartupProfile;
-        sp.LaunchWithWindows = wantWin;
+
+        if (ReferenceEquals(sender, ChkLaunchWithWindows))
+        {
+            bool wantWin = ChkLaunchWithWindows.IsChecked == true;
+            var winRes = _app.Watchdog.SetWindowsStartup(wantWin);
+            sp.LaunchWithWindows = wantWin;
+            _app.Store.Save();
+            ShowToast(winRes.Message, !winRes.Ok);
+            return;
+        }
+
         sp.ApplyOnStartup = ChkApplyStartupProfile.IsChecked == true;
-        _app.Store.Save();
-        TxtWatchdogStatus.Text = $"Saved: {sp.SavedLabel} • {(sp.ApplyOnStartup ? "Startup apply ON (30s watchdog)" : "Startup apply OFF")}";
-        ShowToast(winRes.Message, !winRes.Ok);
+        if (sp.ApplyOnStartup)
+        {
+            SyncStartupProfileFromCurrent(armWatchdog: true);
+            ShowToast($"Will restore '{sp.SavedLabel}' on boot (30s Crash Watchdog armed).");
+        }
+        else
+        {
+            _app.Store.Save();
+            RefreshWatchdogStatusLabel();
+            ShowToast("Boot profile restore OFF — Windows will start on Factory Stock.");
+        }
     }
 
     private void BtnApplyCustomTuning_Click(object sender, RoutedEventArgs e)

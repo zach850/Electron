@@ -832,15 +832,10 @@
                             <!-- Startup & Boot Watchdog -->
                             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,14">
-                                        <Button DockPanel.Dock="Right" Content="Save Current Profile" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="12" Margin="12,0,0,0" Click="BtnSaveStartupProfile_Click"/>
-                                        <StackPanel>
-                                            <TextBlock Text="Startup &amp; Boot Safety" FontSize="15" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Auto-start silently in the tray with zero UAC prompts, and protect against unstable boot undervolts." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
+                                    <TextBlock Text="Startup &amp; Boot Safety" FontSize="15" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Auto-start silently in the tray with zero UAC prompts, and protect against unstable boot undervolts." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,14"/>
                                     <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                    <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved GPU profile on boot (30s crash-revert watchdog)" Style="{StaticResource ToggleSwitch}" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                    <CheckBox x:Name="ChkApplyStartupProfile" Content="Restore active GPU profile on boot (auto-saves current profile · 30s watchdog)" Style="{StaticResource ToggleSwitch}" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
                                 </StackPanel>
                             </Border>
 
