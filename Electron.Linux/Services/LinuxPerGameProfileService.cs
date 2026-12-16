@@ -27,6 +27,8 @@ public sealed class LinuxPerGameProfileService
     public string? ActiveGameName => _activeGameName;
     public string? ActiveProfileId => _activeProfileId;
 
+    public event Action<string>? ProfileAutoApplied;
+
     public LinuxPerGameProfileService(LinuxGpuService gpu, LinuxSettingsStore store, Action<string>? onProfileApplied = null)
     {
         _gpu = gpu;
@@ -43,7 +45,13 @@ public sealed class LinuxPerGameProfileService
     {
         string key = GetGameKey(game);
         if (_store.Settings.PerGameProfiles.TryGetValue(key, out var prof) && !string.IsNullOrWhiteSpace(prof))
+        {
+            // Guard against orphaned deleted custom profile IDs
+            if (prof.StartsWith("custom-", StringComparison.OrdinalIgnoreCase) &&
+                !_store.Settings.CustomProfiles.Any(c => c.Id.Equals(prof, StringComparison.OrdinalIgnoreCase)))
+                return "stock";
             return prof;
+        }
         return "stock";
     }
 
@@ -143,6 +151,10 @@ public sealed class LinuxPerGameProfileService
     {
         if (!LinuxEnvironment.IsRoot()) return;
         var res = _gpu.ApplyProfile(profileId, _store.Settings.CustomProfiles);
-        if (res.Ok) _onProfileApplied?.Invoke(profileId);
+        if (res.Ok)
+        {
+            _onProfileApplied?.Invoke(profileId);
+            ProfileAutoApplied?.Invoke(profileId);
+        }
     }
 }

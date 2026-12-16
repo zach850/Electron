@@ -395,7 +395,7 @@
                 <StackPanel Spacing="10">
                   <TextBlock Text="HUD Style &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                   <ToggleSwitch x:Name="ChkMangoExpanded" OnContent="Expanded Multi-Row Card" OffContent="Ultra-Subtle 1-Line Bar" IsCheckedChanged="MangoOption_Changed"/>
-                  <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False"/>
+                  <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False" IsCheckedChanged="MangoOption_Changed"/>
                   <DockPanel>
                     <TextBlock x:Name="LblMangoOpacity" DockPanel.Dock="Right" Text="85%" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
                     <TextBlock Text="Background Opacity" FontSize="12" Foreground="#CBD5E1"/>
@@ -449,13 +449,10 @@
         <!-- ==================== TAB 5: SYSTEM HEALTH ==================== -->
         <ScrollViewer x:Name="TabHealth" IsVisible="False" Padding="28,24">
           <StackPanel MaxWidth="920" Spacing="16">
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Content="Re-Check" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRerunHealth_Click"/>
-              <StackPanel>
-                <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <TextBlock Text="Proven Linux gaming checks backed by real kernel &amp; system state." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-              </StackPanel>
-            </DockPanel>
+            <StackPanel>
+              <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+              <TextBlock Text="Proven Linux gaming checks backed by real kernel &amp; system state." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+            </StackPanel>
 
             <Border Classes="card">
               <StackPanel Orientation="Horizontal" Spacing="18" VerticalAlignment="Center">

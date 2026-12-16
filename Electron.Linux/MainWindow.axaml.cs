@@ -36,6 +36,8 @@ public partial class MainWindow : Window
     private List<LinuxUeConfigInfo> _ueConfigs = new();
     private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
     private int _perGameTick;
+    private int _perGamePolling;
+    private DateTime _lastGamesScanUtc = DateTime.UtcNow;
 
     public MainWindow() : this((App)Application.Current!) { }
 
@@ -52,6 +54,11 @@ public partial class MainWindow : Window
         };
 
         Closing += (_, _) => _app.CleanupHardware();
+        _app.PerGameProfiles.ProfileAutoApplied += _ => Dispatcher.UIThread.Post(() =>
+        {
+            RenderProfilesGrid();
+            RefreshGamesFocusBanner();
+        });
 
         bool isRoot = LinuxEnvironment.IsRoot();
         BtnUnlockRoot.IsVisible = !isRoot;
@@ -166,8 +173,15 @@ public partial class MainWindow : Window
         if (_history.Count > 60) _history.RemoveAt(0);
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
-        if ((++_perGameTick % 2) == 0)
-            _app.PerGameProfiles.PollTick();
+        // Poll /proc off the Avalonia UI thread (non-reentrant) so UI stays 60fps silky smooth
+        if ((++_perGameTick % 2) == 0 && System.Threading.Interlocked.CompareExchange(ref _perGamePolling, 1, 0) == 0)
+        {
+            Task.Run(() =>
+            {
+                try { _app.PerGameProfiles.PollTick(); }
+                finally { System.Threading.Interlocked.Exchange(ref _perGamePolling, 0); }
+            });
+        }
 
         if (TabHardware.IsVisible)
             RefreshHardwareTab(t);
@@ -250,11 +264,11 @@ public partial class MainWindow : Window
         {
             RenderGamesList();
             RefreshGamesFocusBanner();
+            if ((DateTime.UtcNow - _lastGamesScanUtc).TotalMinutes >= 2.0)
+                RescanGamesQuiet();
         }
         if (tab == "hardware")
             RefreshHardwareTab(_latest);
-        if (tab == "health")
-            RenderHealthReport(_app.HealthAudit.RunAudit());
         if (tab == "health")
             RenderHealthReport(_app.HealthAudit.RunAudit());
     }
@@ -1221,6 +1235,7 @@ public partial class MainWindow : Window
         bool exp = ChkMangoExpanded.IsChecked == true;
         ChkMangoGraph.IsVisible = exp;
         _app.Store.Settings.MangoHud.ExpandedCard = exp;
+        _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
         _app.Store.Save();
     }
 
@@ -1258,9 +1273,9 @@ public partial class MainWindow : Window
     }
 
     // ==================== GAMES & UE PROTON CONFIGS ====================
-    private void BtnRescanGames_Click(object? s, RoutedEventArgs e)
+    private void RescanGamesQuiet()
     {
-        ShowToast("Scanning Linux game libraries...");
+        _lastGamesScanUtc = DateTime.UtcNow;
         Task.Run(() =>
         {
             var (games, ues) = _app.GameScanner.ScanAll();
@@ -1268,9 +1283,10 @@ public partial class MainWindow : Window
             {
                 _games = games;
                 _ueConfigs = ues;
+                _app.PerGameProfiles.UpdateGames(games);
                 RenderUeConfigs();
                 RenderGamesList();
-                ShowToast($"Found {games.Count} installed games.");
+                RefreshGamesFocusBanner();
             });
         });
     }
@@ -1404,12 +1420,6 @@ public partial class MainWindow : Window
     }
 
     // ==================== SYSTEM HEALTH ====================
-    private void BtnRerunHealth_Click(object? s, RoutedEventArgs e)
-    {
-        RenderHealthReport(_app.HealthAudit.RunAudit());
-        ShowToast("Linux health check refreshed.");
-    }
-
     private void RenderHealthReport(LinuxHealthReport report)
     {
         TxtHealthScore.Text = $"{report.Score}";

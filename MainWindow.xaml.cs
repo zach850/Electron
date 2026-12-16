@@ -2385,7 +2385,10 @@ public partial class MainWindow : Window
         if (GamesListPanel == null) return;
         var all = _app.DiscoveredGames;
         var customExes = _app.Store.Settings.Focus.CustomExes;
-        int customCount = _app.Store.Settings.PerGameProfiles.Values.Count(v => !string.IsNullOrWhiteSpace(v));
+        int customCount = _app.Store.Settings.PerGameProfiles.Values.Count(v =>
+            !string.IsNullOrWhiteSpace(v) &&
+            (!v.StartsWith("custom-", StringComparison.OrdinalIgnoreCase) ||
+             _app.Store.Settings.CustomProfiles.Any(c => c.Id.Equals(v, StringComparison.OrdinalIgnoreCase))));
         TxtGamesCount.Text = customCount > 0
             ? $"{all.Count + customExes.Count} Games • {customCount} Customized"
             : $"{all.Count + customExes.Count} Games";
@@ -2432,8 +2435,9 @@ public partial class MainWindow : Window
             var existingKv = _app.Store.Settings.PerGameProfiles.FirstOrDefault(kv =>
                 kv.Key.Equals(exeKey, StringComparison.OrdinalIgnoreCase));
             string rawCur = existingKv.Value ?? "";
-            hasOverride = !string.IsNullOrWhiteSpace(rawCur);
             bool isCustomCur = _app.Store.Settings.CustomProfiles.Any(c => c.Id.Equals(rawCur, StringComparison.OrdinalIgnoreCase));
+            bool isOrphanCustom = rawCur.StartsWith("custom-", StringComparison.OrdinalIgnoreCase) && !isCustomCur;
+            hasOverride = !string.IsNullOrWhiteSpace(rawCur) && !isOrphanCustom;
             string curId = !hasOverride ? fallbackId : (isCustomCur ? rawCur : NvmlService.NormalizeProfileId(rawCur));
 
             var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };

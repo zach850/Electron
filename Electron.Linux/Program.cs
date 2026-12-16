@@ -261,6 +261,8 @@ internal sealed class Program
             pg.SetAssignedProfileId(cp!, "quiet-uv");
             var matched = pg.MatchCmdlineToCustomizedGame("Z:\\home\\user\\.local\\share\\Steam\\steamapps\\common\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe");
             Assert(matched != null && matched.Name == "Cyberpunk 2077", "Linux per-game watcher matches Proton/Wine game cmdline accurately");
+            pg.SetAssignedProfileId(cp!, "custom-deleted-id");
+            Assert(pg.GetAssignedProfileId(cp!) == "stock", "Orphaned deleted custom profile safely falls back to Stock");
             pg.SetAssignedProfileId(cp!, "stock"); // clean up store
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");

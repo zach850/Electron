@@ -61,6 +61,11 @@ public partial class InGameOverlayWindow : Window
         if (hwnd != IntPtr.Zero)
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         Activate();
+        // Re-render graphs once WPF layout completes so ActualWidth/Height are exact on frame 1
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+        {
+            if (IsVisible) UpdateTelemetry(_app.LatestTelemetry, _app.TelemetryHistory);
+        });
     }
 
     public void UpdateTelemetry(TelemetrySnapshot t, IReadOnlyList<TelemetrySnapshot> history)

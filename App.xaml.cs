@@ -706,35 +706,39 @@ public partial class App : System.Windows.Application
         string outPath = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "ElectronNative", "selftest.log");
+        string tmpDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "electron-win-selftest-" + Guid.NewGuid().ToString("N")[..8]);
         System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(outPath)!);
-        System.IO.File.WriteAllText(outPath, $"[START] {DateTime.Now:HH:mm:ss}\r\n");
+        System.IO.Directory.CreateDirectory(tmpDir);
+        System.IO.File.WriteAllText(outPath, $"[START] {DateTime.Now:HH:mm:ss} v{UpdateCheckService.CurrentVersion}\r\n");
         void Log(string msg) => System.IO.File.AppendAllText(outPath, msg + "\r\n");
 
         try
         {
-            var store = new SettingsStore();
             using var nvml = new NvmlService();
             var t1 = nvml.Poll();
-            Log($"[NVML/NVAPI] Ready={nvml.IsDirectNvmlReady} GPU={t1.GpuName} Temp={t1.TempC}C HS={t1.HotspotTempC}C Volt={t1.VoltageMv}mV Power={t1.PowerDrawW}W VF={t1.CoreVfOffsetMhz}MHz SupportsVF={t1.SupportsVfOffset} CpuClk={t1.CpuClockMhz}MHz");
+            Log($"[NVML/NVAPI] Ready={nvml.IsDirectNvmlReady} GPU={t1.GpuName} Temp={t1.TempC}C HS={t1.HotspotTempC}C Volt={t1.VoltageMv}mV Power={t1.PowerDrawW}W PCIe={t1.PcieLink}");
+
+            var hw = new HardwareSpecsService().GetSpecs();
+            Log($"[SMBIOS] CPU={hw.CpuName} Cores={hw.PhysicalCores}C/{hw.LogicalThreads}T Board={hw.BoardProduct} RAM={hw.TotalRamGb}GB {hw.RamType}@{hw.RamSpeedMts}MT/s");
 
             var scanner = new GameScannerService();
             var games = scanner.ScanAllGames();
-            Log($"[GAMES] Found={games.Count} Upscalers={games.Sum(g => g.Upscalers.Count)} AntiCheatLocked={games.Count(g => !g.ModSafe)}");
+            bool hasJunk = games.Any(g => g.Name.Equals("Shaders", StringComparison.OrdinalIgnoreCase) || g.Name.StartsWith("Riot Client", StringComparison.OrdinalIgnoreCase));
+            Log($"[GAMES] Found={games.Count} AntiCheatLocked={games.Count(g => !g.ModSafe)} JunkFiltered={!hasJunk}");
 
-            var health = new HealthAuditService(store.DataDirectory);
-            var report = health.RunAudit();
+            var health = new HealthAuditService(tmpDir);
+            var report = health.RunAudit(hw, t1.PcieLink);
             Log($"[HEALTH] Score={report.Score} Items={report.Items.Count} ShaderCacheMB={report.ShaderCacheMb}");
 
-            bool hk1 = HotkeyManager.TryParseShortcut("Alt+Shift+O", out _, out _);
-            bool hk2 = HotkeyManager.TryParseShortcut("Alt+Shift+G", out _, out _);
-            bool hk3 = HotkeyManager.TryParseShortcut("F9", out _, out _);
-            Log($"[HOTKEYS] Alt+Shift+O={hk1} Alt+Shift+G={hk2} F9={hk3}");
+            bool hk1 = HotkeyManager.TryParseShortcut("Alt+E", out _, out _);
+            bool hk2 = HotkeyManager.TryParseShortcut("F9", out _, out _);
+            bool hk3 = HotkeyManager.TryParseShortcut("Insert", out _, out _);
+            Log($"[HOTKEYS] Alt+E={hk1} F9={hk2} Insert={hk3}");
 
-            var sess = new SessionLoggerService(store.DataDirectory);
+            var sess = new SessionLoggerService(tmpDir);
             sess.StartSession("SelfTest", "Stock");
             for (int i = 0; i < 4; i++) sess.RecordSample(t1);
             var rec = sess.StopSession();
-            if (rec != null) sess.History.Remove(rec);
             Log($"[SESSION] LoggedOK={rec != null} AvgPower={rec?.AvgPowerW}W");
 
             Log("[RESULT] ALL SUBSYSTEMS PASSED");
@@ -742,6 +746,10 @@ public partial class App : System.Windows.Application
         catch (Exception ex)
         {
             Log($"[FAIL] {ex}");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(tmpDir, recursive: true); } catch { }
         }
 
         Environment.Exit(0);

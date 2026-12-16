@@ -135,6 +135,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private bool _detailedLayout;
     private bool _showSparkline = true;
     private bool _visible;
+    private int _x = int.MinValue;
+    private int _y = int.MinValue;
     private int _width = 216;
     private int _height = 24;
     private float _dpiScale = 1.0f;
@@ -356,14 +358,16 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             ? work.Bottom - h - margin
             : work.Top + margin;
 
-        bool sizeChanged = w != _width || h != _height;
+        bool boundsChanged = x != _x || y != _y || w != _width || h != _height;
+        _x = x;
+        _y = y;
         _width = w;
         _height = h;
 
         uint flags = SWP_NOACTIVATE;
         if (showIfVisible) flags |= SWP_SHOWWINDOW;
-        if (sizeChanged || showIfVisible)
-            SetWindowPos(Handle, HWND_TOPMOST, x, y, _width, _height, flags);
+        if (boundsChanged || showIfVisible)
+            SetWindowPos(Handle, HWND_TOPMOST, _x, _y, _width, _height, flags);
     }
 
     private void RequestRepaint()
