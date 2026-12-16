@@ -99,21 +99,38 @@ Re-running the 1-line installer automatically updates Electron to the latest Git
 
 ## Why Electron?
 
-Simultaneous 10-second live head-to-head benchmark measured on **Windows 11 (i9-10900K · RTX 3070)** using exact `TotalProcessorTime` deltas & Windows GPU performance counters:
+One lightweight `5.6 MB` native app replacing **MSI Afterburner + RTSS + FanControl + GPU-Z/CPU-Z + PresentMon + NVIDIA Profile Inspector** — with **zero accounts, zero telemetry, zero Chromium bloat, and zero DLL injection**.
 
-| Metric | **Electron (Built-In ETW)** | **MSI Afterburner + RTSS** |
-|---|---:|---:|
-| **CPU Usage (Window Open)** | **`0.062%`** (`125 ms / 10s`) | `0.218%` (`438 ms / 10s`) |
-| **CPU Usage (Minimized / Tray)** | **`0.023%`** (`46.9 ms / 10s`) | `0.163%` (`328 ms / 10s`) |
-| **GPU Usage / Dedicated VRAM** | **`0%` / `0.0 MB`** | `0%` / `0.0 MB` *(desktop)* |
-| **Working Set RAM (Tray)** | **`69.5 MB`** | `239.3 MB` |
-| **Private RAM (Tray)** | `94.5 MB` | **`42.6 MB`** |
-| **Background Processes / OS Handles** | **`1`** / **`642`** | `4` / `1,178` |
-| **Install Footprint on Disk** | **`5.56 MB`** *(2.36 MB ZIP)* | `204.72 MB` |
-| **Game DLL Injection** | **None (In-House Kernel ETW + MPO)** | Yes (`RTSSHooksLoader64`) |
-| **Kernel Drivers** | **0 by default** *(opt-in WHQL PawnIO)* | `RTCore64.sys` |
+### Live Head-to-Head Resource Benchmark
+Measured simultaneously on **Windows 11 (`i9-10900K · RTX 3070`)** via exact 10-second `TotalProcessorTime` deltas & Windows GPU performance counters:
 
-*(For comparison, heavyweight vendor suites like NVIDIA App / GeForce Experience or iCUE / Armoury Crate typically consume `0.5–4.0%` idle CPU and `350–1,200 MB` RAM.)*
+| Metric | **Electron (`v1.4`)** | **MSI Afterburner + RTSS** | **NVIDIA App / GFE** *(typical)* | **iCUE / Armoury Crate** *(typical)* |
+|---|---:|---:|---:|---:|
+| **CPU — Tray / Idle** | **`0.023%`** (`47 ms / 10s`) | `0.163%` (`328 ms / 10s`) | `0.4–1.5%` | `1.0–4.0%` |
+| **CPU — Window Open** | **`0.062%`** (`125 ms / 10s`) | `0.218%` (`438 ms / 10s`) | `1.5–4.0%` | `2.0–6.0%` |
+| **CPU — Live In-Game (200+ FPS)** | **`0.062%`** (`0` ETW frames lost) | `0.264%` (`531 ms / 10s`) | `1.0–3.0%` | `1.5–4.5%` |
+| **GPU / Dedicated VRAM** | **`0%` / `0.0 MB`** | `0%` / `0.0 MB` *(hooks game)* | `0.5–2%` / `80–200 MB` | `1–3%` / `100–300 MB` |
+| **Working Set RAM (Tray)** | **`69.5 MB`** | `239.3 MB` | `350–650 MB` | `500–1,400 MB` |
+| **Background Processes** | **`1`** (`Electron.exe` only) | `4` | `5–8` | `6–14` |
+| **OS Handles** | **`642`** | `1,178` | `2,500+` | `4,000+` |
+| **Disk Footprint** | **`5.56 MB`** *(2.36 MB ZIP)* | `204.72 MB` | `~650 MB` | `1.5–4.0 GB` |
+
+### Capability & Architecture Comparison
+
+| Feature | **Electron** | **Afterburner + RTSS** | **NVIDIA App** | **iCUE / Armoury Crate** |
+|---|:---:|:---:|:---:|:---:|
+| **Zero Game DLL Injection** *(Vanguard / EAC / Ricochet / Javelin safe)* | **Yes (Kernel ETW + MPO)** | No (`RTSSHooksLoader64`) | Partial (Overlay hook) | No |
+| **In-House Kernel ETW FPS (`1%`, `0.1%`, `HW Flip`, Frame Gen, Frametime Graph)** | **Built-in (0 downloads)** | Requires RTSS + PresentMon | Basic FPS/1% | No |
+| **GPU Undervolting + 30s Boot Watchdog + Self-Healing Crash Guard** | **Yes** | Manual V/F (no crash guard) | Power/OC only | Limited |
+| **Motherboard Super I/O & USB AIO Case Fan Curves** | **Yes** | GPU fan only | GPU fan only | Vendor-locked |
+| **Per-Game Auto GPU Profiles (Stock Default)** | **Yes (Win & Linux)** | Manual hotkeys | Game settings only | Basic |
+| **Hardware & SMBIOS Inspector + 2026 System Health Audit** | **Yes (`<1 ms`)** | No | Basic | No |
+| **Kernel Drivers Required by Default** | **0** *(opt-in WHQL PawnIO)* | `RTCore64.sys` | Driver services | Multiple ring-0 drivers |
+| **Native Windows + Linux Support** | **Yes (Win & Linux)** | Windows only | Windows only | Windows only |
+| **100% Open Source (MIT) · No Login · No Telemetry** | **Yes** | Closed source | Closed + Telemetry | Closed + Telemetry |
+
+> **Real-World Efficiency Example (Live Overwatch Match · RTX 3070 @ 76–77% GPU Load):**
+> Switching from **Stock** (`198.2 W · 1950 MHz · 58°C · 58% fan`) to Electron's 1-click **Quiet** undervolt (`143.2 W · 1830 MHz · 55.6°C · 0% fan`) cut **`55 W` (-28% power)** mid-match with zero crashes and completely silent zero-RPM GPU fans.
 
 ---
 
