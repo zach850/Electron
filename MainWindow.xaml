@@ -591,46 +591,28 @@
                                 </StackPanel>
                             </Border>
 
-                            <!-- HUD Look + FPS Engine -->
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-
-                                <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <TextBlock Text="HUD Style" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,14"/>
-                                        <UniformGrid Columns="2" Rows="2" Margin="0,0,0,14">
-                                            <Button x:Name="BtnPosTL" Content="Top-Left" Style="{StaticResource GhostButton}" Margin="0,0,6,6" Click="BtnPos_Click" Tag="top-left"/>
-                                            <Button x:Name="BtnPosTR" Content="Top-Right" Style="{StaticResource GhostButton}" Margin="0,0,0,6" Click="BtnPos_Click" Tag="top-right"/>
-                                            <Button x:Name="BtnPosBL" Content="Bottom-Left" Style="{StaticResource GhostButton}" Margin="0,0,6,0" Click="BtnPos_Click" Tag="bottom-left"/>
-                                            <Button x:Name="BtnPosBR" Content="Bottom-Right" Style="{StaticResource GhostButton}" Margin="0,0,0,0" Click="BtnPos_Click" Tag="bottom-right"/>
-                                        </UniformGrid>
-                                        <CheckBox x:Name="ChkHudDetailed" Content="Expanded Multi-Row Card" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" ToolTip="Off = ultra-subtle 1-line bar; On = detailed multi-row card" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
-                                        <CheckBox x:Name="ChkHudSparkline" Content="Show Mini Graph" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
-                                        <DockPanel Margin="0,0,0,4">
-                                            <TextBlock Text="Opacity" FontSize="12.5" Foreground="#CBD5E1"/>
-                                            <TextBlock x:Name="LblHudOpacity" Text="90%" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
-                                        </DockPanel>
-                                        <Slider x:Name="SliderHudOpacity" Minimum="45" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderHudOpacity_ValueChanged"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                    <StackPanel>
-                                        <TextBlock Text="Live FPS Engine (Built-In Kernel ETW)" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
-                                        <TextBlock Text="100% in-house Kernel ETW (DXGI + DxgKrnl + D3D9) — kernel Event-ID filtered, lock-free, 1% &amp; 0.1% Lows, HW Flip &amp; Frame Gen." FontSize="12.5" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,16"/>
-                                        <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,16">
-                                            <TextBlock x:Name="TxtPresentMonStatus" Text="Built-in Native Kernel ETW Engine" FontSize="12.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
-                                        </Border>
-                                        <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="BtnTogglePresentMon" Content="Stop FPS" Style="{StaticResource GhostButton}" Click="BtnTogglePresentMon_Click"/>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                            </Grid>
+                            <!-- HUD Style (Full-Width — Native Kernel ETW FPS is always-on automatically) -->
+                            <Border Style="{StaticResource CardBorder}">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,14">
+                                        <TextBlock x:Name="TxtFpsEngineBadge" DockPanel.Dock="Right" Text="● Native FPS Active" FontSize="12" FontWeight="SemiBold" Foreground="#34D399" VerticalAlignment="Center"/>
+                                        <TextBlock Text="HUD Style" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <UniformGrid Columns="4" Margin="0,0,0,16">
+                                        <Button x:Name="BtnPosTL" Content="Top-Left" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnPos_Click" Tag="top-left"/>
+                                        <Button x:Name="BtnPosTR" Content="Top-Right" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnPos_Click" Tag="top-right"/>
+                                        <Button x:Name="BtnPosBL" Content="Bottom-Left" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnPos_Click" Tag="bottom-left"/>
+                                        <Button x:Name="BtnPosBR" Content="Bottom-Right" Style="{StaticResource GhostButton}" Margin="0,0,0,0" Click="BtnPos_Click" Tag="bottom-right"/>
+                                    </UniformGrid>
+                                    <CheckBox x:Name="ChkHudDetailed" Content="Expanded Multi-Row Card" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" ToolTip="Off = ultra-subtle 1-line bar; On = detailed multi-row card" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
+                                    <CheckBox x:Name="ChkHudSparkline" Content="Show Mini Graph" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="HudOption_Changed" Unchecked="HudOption_Changed"/>
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock Text="Opacity" FontSize="12.5" Foreground="#CBD5E1"/>
+                                        <TextBlock x:Name="LblHudOpacity" Text="90%" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                                    </DockPanel>
+                                    <Slider x:Name="SliderHudOpacity" Minimum="45" Maximum="100" Value="90" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderHudOpacity_ValueChanged"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
 

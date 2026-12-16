@@ -472,8 +472,16 @@ public partial class MainWindow : Window
                 : new SolidColorBrush(Color.FromRgb(226, 232, 240));
 
             TxtHotkeyStatus.Text = _app.HotkeyStatusMessage;
-            TxtPresentMonStatus.Text = _app.FpsMonitor.StatusMessage;
-            BtnTogglePresentMon.Content = _app.FpsMonitor.IsRunning ? "Stop FPS" : "Start FPS";
+            if (_app.FpsMonitor.IsBlockedByAntiCheat)
+            {
+                TxtFpsEngineBadge.Text = "● Anti-Cheat Locked ETW (Restart Game)";
+                TxtFpsEngineBadge.Foreground = BrAmber;
+            }
+            else
+            {
+                TxtFpsEngineBadge.Text = _app.FpsMonitor.IsRunning ? "● Native FPS Active" : "● Native FPS Standby";
+                TxtFpsEngineBadge.Foreground = _app.FpsMonitor.IsRunning ? BrGreen : BrSlate;
+            }
 
             var ov = _app.Store.Settings.Overlay;
             BtnRecordHudKey.Content = _recordingHotkeyTarget == "hud" ? "Press keys..." : ov.HudHotkey;
@@ -2249,23 +2257,6 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _app.Store.Settings.Overlay.Opacity = e.NewValue / 100.0;
         _app.ApplyOverlayConfig();
-    }
-
-    private void BtnTogglePresentMon_Click(object sender, RoutedEventArgs e)
-    {
-        if (_app.FpsMonitor.IsRunning)
-        {
-            _app.FpsMonitor.UserPaused = true;
-            _app.FpsMonitor.Stop();
-            ShowToast("Stopped live FPS capture.");
-        }
-        else
-        {
-            _app.FpsMonitor.UserPaused = false;
-            var res = _app.FpsMonitor.Start();
-            ShowToast(res.Message, !res.Ok);
-        }
-        RefreshOverlayUi();
     }
 
     // ==================== GAMES (UNIFIED PROFILES, UPSCALERS & SESSIONS) ====================
