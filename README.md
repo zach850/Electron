@@ -8,6 +8,9 @@
     <a href="https://github.com/zach850/Electron/releases/latest">
       <img src="https://img.shields.io/github/v/release/zach850/Electron?style=flat-square&color=22D3EE&label=release" alt="Latest Release" />
     </a>
+    <a href="https://github.com/zach850/Electron/releases">
+      <img src="https://img.shields.io/github/downloads/zach850/Electron/total?style=flat-square&color=38BDF8&label=downloads" alt="Total Downloads" />
+    </a>
     <a href="https://github.com/zach850/Electron/actions/workflows/release.yml">
       <img src="https://img.shields.io/github/actions/workflow/status/zach850/Electron/release.yml?style=flat-square&label=build" alt="Build Status" />
     </a>
