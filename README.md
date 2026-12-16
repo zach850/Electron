@@ -34,19 +34,30 @@
 
 ## Install
 
-**Windows 10 / 11 (x64)** — PowerShell:
+### Windows 10 / 11 (No Terminal Required)
+1. Open the **[Latest Release](https://github.com/zach850/Electron/releases/latest)** page.
+2. Under **Assets**, download **`Electron-Standalone-win-x64.exe`** *(single file, zero prerequisites — or `Electron-Portable-win-x64.zip` at `2.4 MB` if you already have .NET 9)*.
+3. Double-click to launch *(if Windows SmartScreen appears on an unsigned open-source app, click **More info → Run anyway**)*.
+4. **Updating:** Electron automatically shows an **`Update vX.Y.Z`** button in the top bar when a new version is out (or click **⚙ Settings → Check for Updates**). Download the new file and replace your old one — all profiles, fan curves & settings stay saved automatically.
+
+<details>
+<summary><strong>Prefer PowerShell? (1-Line Windows Installer / Updater)</strong></summary>
+
 ```powershell
 irm https://raw.githubusercontent.com/zach850/Electron/main/install.ps1 | iex
 ```
-<sub>Manual downloads on <a href="https://github.com/zach850/Electron/releases/latest">Releases</a>: <code>Electron-Portable-win-x64.zip</code> (2.4 MB) or <code>Electron-Standalone-win-x64.exe</code> (zero prerequisites).</sub>
+Installs to `%LocalAppData%\Electron`, adds a Start Menu shortcut, and updates in place whenever re-run.
+</details>
 
-**Linux (x64)** — Ubuntu, Arch, Fedora, CachyOS, Bazzite, SteamOS *(self-contained, no `.NET` needed)*:
-```bash
-curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
-```
-<sub>Launch via <code>electron</code> or your app menu. Pass <code>--check</code> to check for updates or <code>--uninstall</code> to remove.</sub>
+### Linux (x64)
+*(Ubuntu, Arch, Fedora, CachyOS, Bazzite, SteamOS — self-contained single binary, no `.NET` needed)*
 
-> **Updating:** Re-run the install command anytime (all profiles, fan curves & settings are preserved) — Electron also checks GitHub Releases once on startup and notifies you in the top bar or under **⚙ Settings → Check for Updates**.
+- **No terminal:** Download **`Electron-Linux-x64.tar.gz`** from the **[Latest Release](https://github.com/zach850/Electron/releases/latest)**, extract it, and run `Electron`.
+- **Or 1-line installer** *(adds app-menu shortcut & `electron` command)*:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
+  ```
+  <sub>Re-run to update, or pass <code>--check</code> / <code>--uninstall</code>.</sub>
 
 ---
 
