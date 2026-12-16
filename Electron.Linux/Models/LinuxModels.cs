@@ -157,10 +157,26 @@ public sealed class LinuxHealthReport
     public List<LinuxHealthItem> Items { get; init; } = new();
 }
 
+public sealed class LinuxHardwareSpecs
+{
+    public string CpuModel { get; init; } = "Linux CPU";
+    public int PhysicalCores { get; init; }
+    public int LogicalThreads { get; init; }
+    public string CpuCache { get; init; } = "—";
+    public string BoardVendor { get; init; } = "—";
+    public string BoardModel { get; init; } = "—";
+    public string BiosVersion { get; init; } = "—";
+    public string BiosDate { get; init; } = "—";
+    public string OsDistro { get; init; } = "Linux";
+    public string KernelVersion { get; init; } = "—";
+    public double RamTotalGb { get; init; }
+}
+
 public sealed class LinuxAppSettings
 {
     public string ActiveProfileId { get; set; } = "stock";
     public List<CustomGpuProfile> CustomProfiles { get; set; } = new();
+    public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public FanCurveConfig GpuFanCurve { get; set; } = new();
     public PcFanConfig PcFans { get; set; } = new();
     public MangoHudSettings MangoHud { get; set; } = new();

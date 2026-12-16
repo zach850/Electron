@@ -164,7 +164,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 | **CPU Package Temp** | Driverless default + 1-click WHQL **PawnIO** opt-in | Native kernel `/sys/class/hwmon` (`coretemp`, `k10temp`, `zenpower`) |
 | **PC & AIO Fans** | Motherboard Super I/O & AIO HID | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`) |
 | **FPS & Overlay** | Native Win32 Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Kernel ID-Filtered ETW (`1%`/`0.1%`, `HW Flip`, Frame Gen) | Native **MangoHud** manager (`1%`/`0.1%`, `present_mode`) |
-| **Games & Profiles** | Per-Game GPU Profiles (Stock default) + Steam/Epic/Xbox/Riot + Verified Upscaler Vault | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
+| **Games & Profiles** | Per-Game GPU Profiles (Stock default) + Steam/Epic/Xbox/Riot + Verified Upscaler Vault | Per-Game GPU Profiles (Stock default, native + Proton) + Steam/Heroic + Hardware Inspector |
 | **System Health** | Win11 Windowed Flip Model, RAM XMP/EXPO, PCIe x16, Refresh Rate, Mouse Precision, HVCI/VBS, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
 ---
@@ -195,7 +195,7 @@ dotnet build ElectronNative.csproj -c Release
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
-./dist/linux/Electron --selftest   # Runs 24 automated Linux hardware/config checks
+./dist/linux/Electron --selftest   # Runs 28 automated Linux hardware/config checks
 ./dist/linux/Electron
 ```
 

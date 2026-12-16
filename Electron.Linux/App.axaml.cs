@@ -15,6 +15,8 @@ public partial class App : Application
     public LinuxMangoHudService MangoHud { get; private set; } = null!;
     public LinuxGameScannerService GameScanner { get; private set; } = null!;
     public LinuxHealthAuditService HealthAudit { get; private set; } = null!;
+    public LinuxHardwareSpecsService HardwareSpecs { get; private set; } = null!;
+    public LinuxPerGameProfileService PerGameProfiles { get; private set; } = null!;
 
     public override void Initialize()
     {
@@ -30,6 +32,11 @@ public partial class App : Application
         MangoHud = new LinuxMangoHudService();
         GameScanner = new LinuxGameScannerService();
         HealthAudit = new LinuxHealthAuditService(Gpu);
+        HardwareSpecs = new LinuxHardwareSpecsService();
+        PerGameProfiles = new LinuxPerGameProfileService(Gpu, Store, appliedId =>
+        {
+            Store.Settings.ActiveProfileId = appliedId;
+        });
 
         // Sync saved fan curve points (never force fan takeover until user picks a preset or already enabled)
         var savedGpuFan = Store.Settings.GpuFanCurve;

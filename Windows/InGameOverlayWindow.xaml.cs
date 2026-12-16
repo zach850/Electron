@@ -22,6 +22,7 @@ public partial class InGameOverlayWindow : Window
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     private readonly App _app;
+    private readonly List<double> _recentFrametimes = new(128);
     public DateTime LastAutoHiddenUtc { get; private set; } = DateTime.MinValue;
 
     public InGameOverlayWindow(App app)
@@ -141,7 +142,31 @@ public partial class InGameOverlayWindow : Window
         LblGraphTemp.Text = $"{t.TempC}°C";
         RenderGraph(GpuGraphCanvas, GpuGraphLine, history.Select(x => (double)x.GpuLoadPercent).ToList(), 0, 100);
         RenderGraph(TempGraphCanvas, TempGraphLine, history.Select(x => (double)x.TempC).ToList(), 25, 95);
+        RenderFrametimeGraph(t);
         SyncOverlayProfileButtons();
+    }
+
+    private void RenderFrametimeGraph(TelemetrySnapshot t)
+    {
+        _app.FpsMonitor.CopyRecentFrametimes(_app.ActiveGame?.ExeName ?? t.ActivePresentProcess, _recentFrametimes, 120);
+        if (_recentFrametimes.Count < 3)
+        {
+            LblGraphFt.Text = "Waiting for game...";
+            FtGraphLine.Points = new PointCollection();
+            return;
+        }
+
+        double maxObserved = _recentFrametimes.Max();
+        double scaleMax = maxObserved <= 18.0 ? 25.0 : Math.Min(60.0, Math.Ceiling(maxObserved * 1.15));
+        double h = FtGraphCanvas.ActualHeight > 10 ? FtGraphCanvas.ActualHeight : 72;
+        double w = FtGraphCanvas.ActualWidth > 10 ? FtGraphCanvas.ActualWidth : 310;
+        double ref16Y = h - (Math.Clamp(16.67 / scaleMax, 0, 1) * (h - 6)) - 3;
+        FtRef16Line.X2 = w;
+        FtRef16Line.Y1 = ref16Y;
+        FtRef16Line.Y2 = ref16Y;
+
+        LblGraphFt.Text = $"{t.FrametimeMs:F1} ms (peak {maxObserved:F1} ms)";
+        RenderGraph(FtGraphCanvas, FtGraphLine, _recentFrametimes, 0, scaleMax);
     }
 
     private void SyncOverlayProfileButtons()

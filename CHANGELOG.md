@@ -2,6 +2,17 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.4.0] — 2026-12-15
+### Added
+- **Live Per-Frame Frametime Stability Graph (`Alt+E` Overlay):** Plots real per-frame 100 ns frametimes straight from the lock-free ETW ring buffer with a live 16.67 ms reference line and peak frame spike readout at 0% extra CPU when closed.
+- **Linux Hardware Inspector Tab (`Electron.Linux`):** Native `<1 ms` `/proc` & DMI hardware inspector (CPU cores/threads/cache, Motherboard & BIOS, OS Distro & Kernel, System RAM, Fan Controllers, and live GPU sensors) with 1-click **Copy Specs**.
+- **Linux Per-Game GPU Profiles (`Electron.Linux`):** 1-click `Stock · Quiet · Balanced · Max Power` (+ Custom Profiles) directly on every Steam/Proton/Heroic game row — defaults to `Stock` and auto-applies on launch (both native Linux & Proton/Wine games) via `/proc` matching, reverting cleanly on exit. Expanded `--selftest` to **28 automated checks**.
+- **Top-of-the-Line Windows 11 System Health Audit:** Added **Win11 Optimizations for Windowed Games (`SwapEffectUpgradeEnable=1`)**, **RAM XMP/EXPO Speed Check** (SMBIOS), **GPU PCIe `x16` Link Check** (NVML), **HVCI/VBS** informational check, modern Win11/Ryzen X3D Power Plan logic, inline **How to fix** guidance, and 1-click **Display Settings** shortcut.
+- **Top-Bar `⚙` Settings View:** Moved Startup, 30s Boot Watchdog (now auto-saving active GPU profile without a separate Save button), Self-Healing Crash Guard, and **Check for Updates** into a dedicated Settings cog, keeping **Tuning & Fan → Custom Undervolt** clean.
+
+### Improved & Simplified
+- Renamed `Overlay & FPS` → **`Overlay`**, removed redundant `Live FPS Engine` card, `Re-Check`, `Auto-Switch`, and `Rescan` buttons (all automated), matched `Preview HUD` / `Preview Panel` styles, switched NVIDIA DRS toggle to pure **Low Latency Mode** (keeping desktop idle power Normal), and filtered out Xbox `Shaders` cache / `Riot Client.old` / desktop Steam utilities from **Games**.
+
 ## [v1.3.0] — 2026-12-14
 ### Added
 - **100% In-House Native Windows Kernel ETW FPS Engine (Replaces PresentMon):** Single-process in-memory Win32 ETW consumer (`DXGI`, `DxgKrnl`, `D3D9`) with **kernel-side Event-ID filtering (`EVENT_FILTER_TYPE_EVENT_ID`)**, **lock-free SPSC 1,024-frame ring buffers**, **`1%` & `0.1% Low`**, **Hardware Flip / DLSS & FSR Frame Gen** detection (`HW Flip` vs `DWM Composed`), and hardware-backed `GPUBusy` bottleneck detection — zero external downloads, zero DLL injection (`0.023–0.062%` CPU).

@@ -52,6 +52,7 @@
             <Button x:Name="NavOverlay" Content="Overlay" Classes="nav" Click="NavOverlay_Click"/>
             <Button x:Name="NavGames" Content="Games" Classes="nav" Click="NavGames_Click"/>
             <Button x:Name="NavHealth" Content="System Health" Classes="nav" Click="NavHealth_Click"/>
+            <Button x:Name="NavHardware" Content="Hardware" Classes="nav" Click="NavHardware_Click"/>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -414,13 +415,17 @@
         <!-- ==================== TAB 4: GAMES ==================== -->
         <ScrollViewer x:Name="TabGames" IsVisible="False" Padding="28,24">
           <StackPanel MaxWidth="920" Spacing="16">
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Content="Rescan" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnRescanGames_Click"/>
-              <StackPanel>
-                <TextBlock Text="Installed Games (Steam / Proton / Heroic)" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <TextBlock Text="Auto-detected Linux libraries, upscalers, and Proton UE4/UE5 configs." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-              </StackPanel>
-            </DockPanel>
+            <StackPanel>
+              <TextBlock Text="Games &amp; Profiles" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+              <TextBlock Text="Per-game GPU tuning (defaults to Stock) for Steam, Proton &amp; Heroic titles." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+            </StackPanel>
+
+            <Border Classes="card" Padding="15,10">
+              <DockPanel>
+                <TextBlock x:Name="TxtGamesFocusSub" DockPanel.Dock="Right" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtGamesFocusTitle" Text="Standby — Auto-Switching Active" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
 
             <Border x:Name="UeConfigsCard" Classes="card" IsVisible="False">
               <StackPanel Spacing="10">
@@ -437,7 +442,7 @@
               <TextBlock x:Name="TxtGamesSummary" Text="Scanning libraries..." FontSize="13" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
             </DockPanel>
 
-            <StackPanel x:Name="GamesListPanel" Spacing="10"/>
+            <StackPanel x:Name="GamesListPanel" Spacing="8"/>
           </StackPanel>
         </ScrollViewer>
 
@@ -463,6 +468,49 @@
             </Border>
 
             <StackPanel x:Name="HealthItemsPanel" Spacing="10"/>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 6: HARDWARE & SENSORS ==================== -->
+        <ScrollViewer x:Name="TabHardware" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="16">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="Copy Specs" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyLinuxSpecs_Click"/>
+              <StackPanel>
+                <TextBlock Text="Hardware &amp; Sensors" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Live GPU telemetry + native Linux DMI, /proc &amp; kernel hardware inspector." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <Grid ColumnDefinitions="*,16,*">
+              <!-- Left: Live GPU Sensors -->
+              <Border Grid.Column="0" Classes="card" BorderBrush="#1A3A4F">
+                <StackPanel Spacing="10">
+                  <StackPanel>
+                    <TextBlock x:Name="HwGpuName" Text="Detecting GPU..." FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="HwGpuSub" Text="Live GPU Sensors" FontSize="11.5" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                  </StackPanel>
+                  <StackPanel x:Name="HwGpuPanel" Spacing="6"/>
+                </StackPanel>
+              </Border>
+
+              <!-- Right: System Specs (CPU, Board, OS/Kernel, RAM) -->
+              <StackPanel Grid.Column="2" Spacing="14">
+                <Border Classes="card" BorderBrush="#184238">
+                  <StackPanel Spacing="8">
+                    <TextBlock x:Name="HwCpuName" Text="Processor" FontSize="15" FontWeight="SemiBold" Foreground="#34D399" TextTrimming="CharacterEllipsis"/>
+                    <StackPanel x:Name="HwCpuPanel" Spacing="5"/>
+                  </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="Motherboard, OS &amp; Memory" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                    <StackPanel x:Name="HwSystemPanel" Spacing="5"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Grid>
           </StackPanel>
         </ScrollViewer>
       </Grid>

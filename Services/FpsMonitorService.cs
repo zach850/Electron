@@ -985,5 +985,61 @@ public sealed class FpsMonitorService : IDisposable
 
     public (long Events, long Frames) GetDiagnostics() => (Volatile.Read(ref _eventsProcessed), Volatile.Read(ref _framesCaptured));
 
+    /// <summary>
+    /// Copies up to <paramref name="maxFrames"/> real per-frame frametimes (in ms, oldest -> newest)
+    /// for the active game process directly from the lock-free SPSC ring buffer. Zero allocations!
+    /// </summary>
+    public void CopyRecentFrametimes(string? preferredExe, List<double> dest, int maxFrames = 120)
+    {
+        dest.Clear();
+        if (!_running) return;
+
+        QueryPerformanceCounter(out long nowQpc);
+        long cutoff = nowQpc - (_qpcFreq * 3);
+
+        string? prefBare = null;
+        if (!string.IsNullOrWhiteSpace(preferredExe))
+            prefBare = preferredExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? preferredExe[..^4] : preferredExe;
+
+        PidTracker? chosen = null;
+        long chosenLastQpc = 0;
+        bool chosenIsPref = false;
+
+        foreach (var tr in _pids.Values)
+        {
+            if (tr.IsExcluded) continue;
+            long last = Volatile.Read(ref tr.LastPublishedFrameQpc);
+            if (last < cutoff) continue;
+
+            bool isPref = prefBare != null &&
+                (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||
+                 tr.ExeName.Equals(prefBare + ".exe", StringComparison.OrdinalIgnoreCase));
+
+            if (isPref && !chosenIsPref)
+            {
+                chosen = tr;
+                chosenLastQpc = last;
+                chosenIsPref = true;
+            }
+            else if (isPref == chosenIsPref && last > chosenLastQpc)
+            {
+                chosen = tr;
+                chosenLastQpc = last;
+            }
+        }
+
+        if (chosen == null) return;
+        long seq = Volatile.Read(ref chosen.WriteSeq);
+        int take = (int)Math.Min(Math.Min(maxFrames, PidTracker.RingCapacity), seq);
+        long start = seq - take;
+        for (long i = start; i < seq; i++)
+        {
+            int slot = (int)(i & PidTracker.RingMask);
+            if (chosen.FrameQpcs[slot] < cutoff) continue;
+            double ms = chosen.FrameMs[slot];
+            if (ms >= 0.2 && ms <= 250.0) dest.Add(ms);
+        }
+    }
+
     public void Dispose() => Stop();
 }

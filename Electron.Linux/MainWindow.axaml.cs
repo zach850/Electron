@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     private List<LinuxGameInfo> _games = new();
     private List<LinuxUeConfigInfo> _ueConfigs = new();
     private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
+    private int _perGameTick;
 
     public MainWindow() : this((App)Application.Current!) { }
 
@@ -80,6 +81,7 @@ public partial class MainWindow : Window
             {
                 _games = games;
                 _ueConfigs = ues;
+                _app.PerGameProfiles.UpdateGames(games);
                 RenderUeConfigs();
                 RenderGamesList();
                 RenderHealthReport(health);
@@ -164,6 +166,13 @@ public partial class MainWindow : Window
         if (_history.Count > 60) _history.RemoveAt(0);
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
+        if ((++_perGameTick % 2) == 0)
+            _app.PerGameProfiles.PollTick();
+
+        if (TabHardware.IsVisible)
+            RefreshHardwareTab(t);
+        if (TabGames.IsVisible)
+            RefreshGamesFocusBanner();
 
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
         TopGpuPill.Text = $"{shortGpu} • {t.TempC}°C";
@@ -222,12 +231,14 @@ public partial class MainWindow : Window
         TabOverlay.IsVisible = tab == "overlay";
         TabGames.IsVisible = tab == "games";
         TabHealth.IsVisible = tab == "health";
+        TabHardware.IsVisible = tab == "hardware";
 
         SetNavHighlight(NavOverview, tab == "overview");
         SetNavHighlight(NavTuning, tab == "tuning");
         SetNavHighlight(NavOverlay, tab == "overlay");
         SetNavHighlight(NavGames, tab == "games");
         SetNavHighlight(NavHealth, tab == "health");
+        SetNavHighlight(NavHardware, tab == "hardware");
 
         if (tab == "tuning")
         {
@@ -235,6 +246,15 @@ public partial class MainWindow : Window
             RenderPcFanCurveGraph(_latest);
             RefreshPcFansUi();
         }
+        if (tab == "games")
+        {
+            RenderGamesList();
+            RefreshGamesFocusBanner();
+        }
+        if (tab == "hardware")
+            RefreshHardwareTab(_latest);
+        if (tab == "health")
+            RenderHealthReport(_app.HealthAudit.RunAudit());
         if (tab == "health")
             RenderHealthReport(_app.HealthAudit.RunAudit());
     }
@@ -251,6 +271,83 @@ public partial class MainWindow : Window
     private void NavOverlay_Click(object? s, RoutedEventArgs e) => SelectTab("overlay");
     private void NavGames_Click(object? s, RoutedEventArgs e) => SelectTab("games");
     private void NavHealth_Click(object? s, RoutedEventArgs e) => SelectTab("health");
+    private void NavHardware_Click(object? s, RoutedEventArgs e) => SelectTab("hardware");
+
+    private void RefreshHardwareTab(LinuxTelemetrySnapshot t)
+    {
+        var specs = _app.HardwareSpecs.GetSpecs();
+        HwGpuName.Text = t.GpuName;
+        HwGpuSub.Text = $"{t.GpuVendor} • Driver {(string.IsNullOrEmpty(t.DriverVersion) ? "Kernel" : t.DriverVersion)}";
+
+        HwGpuPanel.Children.Clear();
+        void AddRow(StackPanel panel, string k, string v, string colorHex = "#E2E8F0")
+        {
+            var dp = new DockPanel();
+            var val = new TextBlock { Text = v, FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(colorHex), HorizontalAlignment = HorizontalAlignment.Right };
+            DockPanel.SetDock(val, Dock.Right);
+            dp.Children.Add(val);
+            dp.Children.Add(new TextBlock { Text = k, FontSize = 12, Foreground = BrushHex("#94A3B8") });
+            panel.Children.Add(dp);
+        }
+
+        AddRow(HwGpuPanel, "Core Clock", $"{t.CoreClockMhz} MHz (Max {t.CoreClockMaxMhz})", "#22D3EE");
+        AddRow(HwGpuPanel, "Memory Clock", $"{t.MemClockMhz} MHz");
+        AddRow(HwGpuPanel, "GPU Load", $"{t.GpuLoadPercent}%", "#22D3EE");
+        AddRow(HwGpuPanel, "Core Temp", $"{t.TempC}°C", t.TempC >= 80 ? "#FB7185" : "#34D399");
+        if (t.HotspotTempC > 0) AddRow(HwGpuPanel, "Hotspot Temp", $"{t.HotspotTempC:F0}°C", t.HotspotTempC >= 92 ? "#FB7185" : "#F59E0B");
+        AddRow(HwGpuPanel, "Board Power", $"{t.PowerDrawW:F1} W / {t.PowerLimitW} W");
+        if (t.VoltageMv > 0) AddRow(HwGpuPanel, "Core Voltage", $"{t.VoltageMv:F0} mV");
+        AddRow(HwGpuPanel, "VRAM Usage", $"{t.VramUsedMb / 1024.0:F1} / {t.VramTotalMb / 1024.0:F0} GB", "#A78BFA");
+        AddRow(HwGpuPanel, "Fan Speed", $"{t.FanPercent}%");
+        if (!string.IsNullOrEmpty(t.PcieLink)) AddRow(HwGpuPanel, "PCIe Link", t.PcieLink);
+        AddRow(HwGpuPanel, "Performance State", t.PState);
+
+        HwCpuName.Text = specs.CpuModel;
+        HwCpuPanel.Children.Clear();
+        AddRow(HwCpuPanel, "Cores / Threads", $"{specs.PhysicalCores}C / {specs.LogicalThreads}T", "#34D399");
+        AddRow(HwCpuPanel, "Live Load / Clock", $"{t.CpuLoadPercent}% • {(t.CpuClockMhz > 0 ? $"{t.CpuClockMhz} MHz" : "Active")}");
+        if (t.CpuTempAvailable) AddRow(HwCpuPanel, "Package Temp", $"{t.CpuTempC:F0}°C", t.CpuTempC >= 85 ? "#FB7185" : "#FCD34D");
+        AddRow(HwCpuPanel, "L2 / L3 Cache", specs.CpuCache);
+
+        HwSystemPanel.Children.Clear();
+        AddRow(HwSystemPanel, "Motherboard", $"{specs.BoardVendor} {specs.BoardModel}".Trim());
+        AddRow(HwSystemPanel, "BIOS", $"{specs.BiosVersion} ({specs.BiosDate})");
+        AddRow(HwSystemPanel, "OS Distro", specs.OsDistro);
+        AddRow(HwSystemPanel, "Kernel", specs.KernelVersion);
+        AddRow(HwSystemPanel, "System Memory", $"{t.RamUsedGb:F1} / {(specs.RamTotalGb > 0 ? specs.RamTotalGb : t.RamTotalGb):F1} GB");
+        var fans = _app.PcFans.GetChannelsSnapshot();
+        if (fans.Count > 0)
+            AddRow(HwSystemPanel, "Fan Controllers", string.Join(", ", fans.Select(f => f.ControllerName).Distinct()));
+    }
+
+    private async void BtnCopyLinuxSpecs_Click(object? s, RoutedEventArgs e)
+    {
+        var fans = _app.PcFans.GetChannelsSnapshot();
+        string fanStr = string.Join(", ", fans.Select(f => f.ControllerName).Distinct());
+        string text = _app.HardwareSpecs.FormatSpecsForClipboard(_latest, fanStr);
+        if (Clipboard != null)
+            await Clipboard.SetTextAsync(text);
+        ShowToast("Copied full Linux hardware summary to clipboard.");
+    }
+
+    private void RefreshGamesFocusBanner()
+    {
+        if (_app.PerGameProfiles.IsSessionActive)
+        {
+            TxtGamesFocusTitle.Text = $"Profile Active — {_app.PerGameProfiles.ActiveGameName}";
+            TxtGamesFocusTitle.Foreground = BrushHex("#34D399");
+            TxtGamesFocusSub.Text = $"Applied '{_app.PerGameProfiles.ActiveProfileId}' (auto-reverts on exit)";
+        }
+        else
+        {
+            int customCnt = _app.Store.Settings.PerGameProfiles.Count;
+            TxtGamesFocusTitle.Text = $"Standby — Watching {_games.Count} games";
+            TxtGamesFocusTitle.Foreground = BrushHex("#E2E8F0");
+            TxtGamesFocusSub.Text = customCnt > 0
+                ? $"{customCnt} game(s) customized • all others default to Stock"
+                : "All games default to Stock unless customized below.";
+        }
+    }
 
     private void OverviewFansCard_Pressed(object? s, PointerPressedEventArgs e)
     {
@@ -1248,34 +1345,60 @@ public partial class MainWindow : Window
         foreach (var g in filtered)
         {
             var dp = new DockPanel();
-            var openBtn = new Button { Content = "Open Folder", Padding = new Thickness(10, 5), FontSize = 11.5 };
-            openBtn.Classes.Add("ghost");
-            string dir = g.InstallDir;
-            openBtn.Click += (_, _) =>
+            string curProf = _app.PerGameProfiles.GetAssignedProfileId(g);
+            var choices = new List<(string Id, string Label, string Hex)>
             {
-                try
-                {
-                    var psi = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
-                    psi.ArgumentList.Add(dir);
-                    Process.Start(psi);
-                }
-                catch { }
+                ("stock", "Stock", "#E2E8F0"),
+                ("quiet-uv", "Quiet", "#38BDF8"),
+                ("balanced-uv", "Balanced", "#34D399"),
+                ("max-power", "Max Power", "#A78BFA"),
             };
-            DockPanel.SetDock(openBtn, Dock.Right);
-            dp.Children.Add(openBtn);
+            foreach (var cp in _app.Store.Settings.CustomProfiles)
+                choices.Add((cp.Id, cp.Name, "#F59E0B"));
 
-            var left = new StackPanel { Spacing = 3 };
+            var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            foreach (var ch in choices)
+            {
+                bool active = curProf.Equals(ch.Id, StringComparison.OrdinalIgnoreCase);
+                var btn = new Button
+                {
+                    Content = ch.Label,
+                    Padding = new Thickness(8, 3),
+                    FontSize = 10.5,
+                    Margin = new Thickness(4, 2, 0, 2),
+                    BorderBrush = BrushHex(active ? ch.Hex : "#233047"),
+                    Background = BrushHex(active ? "#15263B" : "#121A2B"),
+                    Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8"),
+                };
+                btn.Classes.Add("ghost");
+                var capturedGame = g;
+                string pickId = ch.Id;
+                string pickLbl = ch.Label;
+                btn.Click += (_, _) =>
+                {
+                    _app.PerGameProfiles.SetAssignedProfileId(capturedGame, pickId);
+                    RenderGamesList();
+                    RefreshGamesFocusBanner();
+                    ShowToast($"{capturedGame.Name} → {pickLbl} (auto-applies on launch).");
+                };
+                pills.Children.Add(btn);
+            }
+            DockPanel.SetDock(pills, Dock.Right);
+            dp.Children.Add(pills);
+
+            var left = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            head.Children.Add(new TextBlock { Text = g.Name, FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
+            head.Children.Add(new TextBlock { Text = g.Name, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
             head.Children.Add(MakePill(g.Launcher.ToUpperInvariant(), "#94A3B8", "#172134"));
-            head.Children.Add(g.ModSafe ? MakePill("Mod-Safe", "#34D399", "#0A2A22") : MakePill("Anti-Cheat Protected", "#FB7185", "#360F19"));
+            if (!g.ModSafe)
+                head.Children.Add(MakePill("Anti-Cheat", "#FB7185", "#360F19"));
             left.Children.Add(head);
-            if (g.Upscalers.Count > 0)
-                left.Children.Add(new TextBlock { Text = $"Upscalers: {string.Join(" • ", g.Upscalers)}", FontSize = 11.5, Foreground = BrushHex("#A78BFA") });
             dp.Children.Add(left);
 
-            var card = new Border { Child = dp };
+            var card = new Border { Child = dp, Padding = new Thickness(14, 10) };
             card.Classes.Add("card");
+            if (!curProf.Equals("stock", StringComparison.OrdinalIgnoreCase))
+                card.BorderBrush = BrushHex("#1B415C");
             GamesListPanel.Children.Add(card);
         }
     }

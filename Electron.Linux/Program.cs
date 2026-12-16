@@ -231,6 +231,38 @@ internal sealed class Program
             Assert(health.Score >= 0 && health.Score <= 100 && health.Items.Count >= 4,
                 $"Linux Health Audit ran cleanly (Score={health.Score}, Items={health.Items.Count})");
 
+            // 6. Native Linux Hardware Inspector (/proc + DMI) test
+            string fakeProc = Path.Combine(tmp, "proc");
+            string fakeDmi = Path.Combine(tmp, "dmi");
+            Directory.CreateDirectory(Path.Combine(fakeProc, "sys", "kernel"));
+            Directory.CreateDirectory(fakeDmi);
+            File.WriteAllText(Path.Combine(fakeProc, "cpuinfo"), "processor\t: 0\nmodel name\t: AMD Ryzen 7 9800X3D\ncpu cores\t: 8\ncache size\t: 98304 KB\nprocessor\t: 1\n");
+            File.WriteAllText(Path.Combine(fakeProc, "meminfo"), "MemTotal:       33554432 kB\n");
+            File.WriteAllText(Path.Combine(fakeProc, "sys", "kernel", "osrelease"), "6.12.8-arch1-1\n");
+            File.WriteAllText(Path.Combine(fakeDmi, "board_vendor"), "ASUS\n");
+            File.WriteAllText(Path.Combine(fakeDmi, "board_name"), "ROG STRIX X870E\n");
+            File.WriteAllText(Path.Combine(fakeDmi, "bios_version"), "1401\n");
+            File.WriteAllText(Path.Combine(fakeDmi, "bios_date"), "11/10/2026\n");
+            string fakeOs = Path.Combine(tmp, "os-release");
+            File.WriteAllText(fakeOs, "PRETTY_NAME=\"Arch Linux\"\n");
+
+            var hwSvc = new LinuxHardwareSpecsService(fakeDmi, fakeProc, fakeOs);
+            var hwSpecs = hwSvc.GetSpecs();
+            Assert(hwSpecs.CpuModel.Contains("9800X3D") && hwSpecs.BoardModel == "ROG STRIX X870E" && Math.Abs(hwSpecs.RamTotalGb - 32.0) < 0.2,
+                $"Linux Hardware Inspector parsed CPU/Board/RAM ({hwSpecs.CpuModel}, {hwSpecs.BoardModel}, {hwSpecs.RamTotalGb:F0} GB)");
+            Assert(hwSpecs.OsDistro == "Arch Linux" && hwSpecs.KernelVersion == "6.12.8-arch1-1",
+                $"Linux Hardware Inspector parsed OS/Kernel ({hwSpecs.OsDistro}, {hwSpecs.KernelVersion})");
+
+            // 7. Per-Game GPU Profile matching (defaults to Stock + Proton cmdline match)
+            var store = new LinuxSettingsStore(Path.Combine(tmp, "cfg"));
+            var pg = new LinuxPerGameProfileService(gpu, store);
+            pg.UpdateGames(games);
+            Assert(pg.GetAssignedProfileId(cp!) == "stock", "Linux per-game profiles default cleanly to Stock");
+            pg.SetAssignedProfileId(cp!, "quiet-uv");
+            var matched = pg.MatchCmdlineToCustomizedGame("Z:\\home\\user\\.local\\share\\Steam\\steamapps\\common\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe");
+            Assert(matched != null && matched.Name == "Cyberpunk 2077", "Linux per-game watcher matches Proton/Wine game cmdline accurately");
+            pg.SetAssignedProfileId(cp!, "stock"); // clean up store
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }
