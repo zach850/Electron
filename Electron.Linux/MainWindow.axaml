@@ -49,7 +49,7 @@
           <StackPanel DockPanel.Dock="Top">
             <Button x:Name="NavOverview" Content="Overview" Classes="nav" Click="NavOverview_Click"/>
             <Button x:Name="NavTuning" Content="Tuning &amp; Fan" Classes="nav" Click="NavTuning_Click"/>
-            <Button x:Name="NavOverlay" Content="Overlay (MangoHud)" Classes="nav" Click="NavOverlay_Click"/>
+            <Button x:Name="NavOverlay" Content="Overlay" Classes="nav" Click="NavOverlay_Click"/>
             <Button x:Name="NavGames" Content="Games" Classes="nav" Click="NavGames_Click"/>
             <Button x:Name="NavHealth" Content="System Health" Classes="nav" Click="NavHealth_Click"/>
           </StackPanel>

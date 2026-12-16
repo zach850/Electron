@@ -86,7 +86,7 @@
                             <Button x:Name="NavOverlay" Style="{StaticResource NavButton}" Click="NavOverlay_Click">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,11,0"/>
-                                    <TextBlock Text="Overlay &amp; FPS" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Overlay" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
 
@@ -543,7 +543,7 @@
                                     <Button Content="Preview Panel" Style="{StaticResource GhostButton}" Click="BtnTestFullOverlay_Click"/>
                                 </StackPanel>
                                 <StackPanel>
-                                    <TextBlock Text="In-Game Overlay &amp; FPS" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="In-Game Overlay" FontSize="24" FontWeight="SemiBold"/>
                                     <TextBlock Text="Zero DLL injection — safe for Valorant, Fortnite, Call of Duty &amp; all anti-cheat games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </DockPanel>
