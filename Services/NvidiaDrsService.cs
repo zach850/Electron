@@ -201,11 +201,12 @@ public sealed class NvidiaDrsService
         return RunWithSession((s, p) =>
         {
             TryWriteDword(s, p, SETTING_MAX_PRERENDER, enable ? 1u : 0u);
-            TryWriteDword(s, p, SETTING_POWER_MGMT, enable ? 1u : 5u);
+            // Keep NVIDIA Power Management on Normal (5) so desktop idle stays cool & silent!
+            TryWriteDword(s, p, SETTING_POWER_MGMT, 5u);
             if (_save!(s) != 0) return (false, "Failed to save NVIDIA Driver Profile.");
             return enable
-                ? (true, "Applied NVIDIA Driver Low Latency (Pre-Rendered=1) + Prefer Max Performance.")
-                : (true, "Restored NVIDIA Driver Pre-Rendered & Power Management to Normal.");
+                ? (true, "Enabled NVIDIA Driver Low Latency Mode (Max Pre-Rendered Frames = 1, desktop idle power kept Normal).")
+                : (true, "Restored NVIDIA Driver Low Latency Mode to Application-Controlled.");
         });
     }
 

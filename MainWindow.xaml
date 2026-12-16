@@ -651,7 +651,7 @@
                                     <UniformGrid Columns="3">
                                         <CheckBox x:Name="ChkDrsDlss" Content="DLSS 4 Transformer (Preset K)" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkDrsDlss_Changed" Unchecked="ChkDrsDlss_Changed"/>
                                         <CheckBox x:Name="ChkDrsVrrCap" Content="Auto VRR FPS Cap" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkDrsVrrCap_Changed" Unchecked="ChkDrsVrrCap_Changed"/>
-                                        <CheckBox x:Name="ChkDrsLowLat" Content="Low Latency + Max Perf" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkDrsLowLat_Changed" Unchecked="ChkDrsLowLat_Changed"/>
+                                        <CheckBox x:Name="ChkDrsLowLat" Content="Low Latency Mode" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkDrsLowLat_Changed" Unchecked="ChkDrsLowLat_Changed" ToolTip="Sets Max Pre-Rendered Frames = 1 without forcing high desktop idle clocks"/>
                                     </UniformGrid>
                                 </StackPanel>
                             </Border>

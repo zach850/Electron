@@ -274,7 +274,7 @@ public partial class MainWindow : Window
         ChkDrsVrrCap.Content = st.FrameRateLimitFps > 0
             ? $"VRR Cap: {st.FrameRateLimitFps} FPS"
             : $"Auto VRR Cap ({st.RecommendedVrrCapFps} FPS)";
-        ChkDrsLowLat.IsChecked = st.LowLatencyEnabled && st.MaxPerfPowerEnabled;
+        ChkDrsLowLat.IsChecked = st.LowLatencyEnabled;
         TxtDrsSummary.Text = $"{st.MonitorMaxHz} Hz Display • NVAPI DRS Live";
         _initializing = prev;
     }
