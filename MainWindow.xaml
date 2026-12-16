@@ -618,17 +618,10 @@
                     <!-- ==================== TAB 4: GAMES (UNIFIED PROFILES, DRIVER ENGINE, UPSCALERS & SESSIONS) ==================== -->
                     <ScrollViewer x:Name="TabGames" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
                         <StackPanel MaxWidth="920">
-                            <DockPanel Margin="0,0,0,16">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
-                                    <CheckBox x:Name="ChkFocusEnabled" Content="Auto-Switch" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Margin="0,0,14,0"
-                                              Checked="FocusOption_Changed" Unchecked="FocusOption_Changed"/>
-                                    <Button Content="Rescan" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center" Click="BtnRescanGames_Click"/>
-                                </StackPanel>
-                                <StackPanel>
-                                    <TextBlock Text="Games &amp; Profiles" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Per-game GPU tuning (defaults to Stock), driver overrides, upscalers &amp; match benchmarks." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </DockPanel>
+                            <StackPanel Margin="0,0,0,16">
+                                <TextBlock Text="Games &amp; Profiles" FontSize="24" FontWeight="SemiBold"/>
+                                <TextBlock Text="Per-game GPU tuning (defaults to Stock), driver overrides &amp; match benchmarks." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
 
                             <!-- Live Auto-Switch Status Bar -->
                             <Border x:Name="FocusStatusCard" Style="{StaticResource CardBorder}" Padding="16,10" Margin="0,0,0,16">

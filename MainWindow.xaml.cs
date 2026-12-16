@@ -73,6 +73,7 @@ public partial class MainWindow : Window
     private readonly List<TextBlock> _overviewFanValueBoxes = new();
     private readonly Dictionary<string, (TextBlock Primary, TextBlock Sub)> _optimizerTileRefs = new(StringComparer.OrdinalIgnoreCase);
     private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
+    private DateTime _lastGamesScanUtc = DateTime.UtcNow;
 
     public MainWindow(App app)
     {
@@ -244,8 +245,13 @@ public partial class MainWindow : Window
         HighlightPcFanPreset();
         RefreshPcFansUi();
 
-        var fm = _app.Store.Settings.Focus;
-        ChkFocusEnabled.IsChecked = fm.Enabled;
+        // Per-game auto-switching & session logging are always active automatically (all games default to Stock)
+        if (!_app.Store.Settings.Focus.Enabled)
+        {
+            _app.Store.Settings.Focus.Enabled = true;
+            _app.Store.Save();
+            _app.FocusMode.UpdateConfig(_app.Store.Settings.Focus, _app.DiscoveredGames);
+        }
 
         var sp = _app.Store.Settings.StartupProfile;
         ChkLaunchWithWindows.IsChecked = _app.Watchdog.IsWindowsStartupEnabled();
@@ -1013,6 +1019,8 @@ public partial class MainWindow : Window
             RefreshNvidiaDrsUi();
             RenderGamesList();
             RefreshFocusLiveStatus();
+            if ((DateTime.UtcNow - _lastGamesScanUtc).TotalMinutes >= 2.0)
+                RescanGamesQuiet();
         }
         if (tab == "health") RefreshHealthAudit();
         if (tab == "hardware") RefreshHardwareTab(_app.LatestTelemetry);
@@ -2344,14 +2352,15 @@ public partial class MainWindow : Window
     // ==================== GAMES (UNIFIED PROFILES, UPSCALERS & SESSIONS) ====================
     public void OnGamesLoaded()
     {
+        _lastGamesScanUtc = DateTime.UtcNow;
         RenderGamesList();
         RenderSessionHistory();
         RefreshFocusLiveStatus();
     }
 
-    private void BtnRescanGames_Click(object sender, RoutedEventArgs e)
+    private void RescanGamesQuiet()
     {
-        ShowToast("Scanning game libraries...");
+        _lastGamesScanUtc = DateTime.UtcNow;
         Task.Run(() =>
         {
             var games = _app.GameScanner.ScanAllGames();
@@ -2361,7 +2370,7 @@ public partial class MainWindow : Window
                 _app.DiscoveredGames.AddRange(games);
                 _app.FocusMode.RebuildWatchList(games);
                 RenderGamesList();
-                ShowToast($"Found {games.Count} installed games.");
+                RefreshFocusLiveStatus();
             });
         });
     }
@@ -2538,7 +2547,7 @@ public partial class MainWindow : Window
                         {
                             var res = _app.GameScanner.SwapUpscalerDll(game, up, capturedVault.VaultPath);
                             ShowToast(res.Message, !res.Ok);
-                            if (res.Ok) BtnRescanGames_Click(this, new RoutedEventArgs());
+                            if (res.Ok) RescanGamesQuiet();
                         };
                         actions.Children.Add(upgradeBtn);
                     }
@@ -2555,7 +2564,7 @@ public partial class MainWindow : Window
                         {
                             var res = _app.GameScanner.RestoreUpscalerBackup(up);
                             ShowToast(res.Message, !res.Ok);
-                            if (res.Ok) BtnRescanGames_Click(this, new RoutedEventArgs());
+                            if (res.Ok) RescanGamesQuiet();
                         };
                         actions.Children.Add(restoreBtn);
                     }
@@ -2720,18 +2729,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== AUTO FOCUS ====================
-    private void FocusOption_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_initializing) return;
-        var fm = _app.Store.Settings.Focus;
-        fm.Enabled = ChkFocusEnabled.IsChecked == true;
-        fm.AutoGpuProfileId = "stock";
-        _app.Store.Save();
-        _app.FocusMode.UpdateConfig(fm, _app.DiscoveredGames);
-        RefreshFocusLiveStatus();
-    }
-
+    // ==================== CUSTOM GAME EXES ====================
     private void BtnAddCustomExe_Click(object sender, RoutedEventArgs e)
     {
         string exe = (TxtCustomExe.Text ?? "").Trim();
