@@ -54,6 +54,14 @@ public sealed class GameScannerService
         ("libxess.dll", "xess", "Intel XeSS"),
     };
 
+    private static readonly HashSet<string> NonGameAppNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Wallpaper Engine", "Lossless Scaling", "Steamworks Common Redistributables",
+        "SteamVR", "Soundpad", "Borderless Gaming", "Controller Companion",
+        "Crosshair X", "Crosshair V2", "OBS Studio", "OVR Toolkit", "XSOverlay",
+        "Shaders", "ShaderCache", "Cache", "Temp", "Logs", "GameSave", "Common",
+    };
+
     private static readonly string[] SkipDirNames =
     {
         "__pycache__", "_commonredist", "directx", "vcredist", "redist", "crashpad", "logs", "saved", ".git"
@@ -64,18 +72,26 @@ public sealed class GameScannerService
         var discovered = new List<DiscoveredGame>();
         var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void TryAdd(string name, string launcher, string dir, double? sizeGb = null)
+        void TryAdd(string name, string launcher, string dir, double? sizeGb = null, bool requireExe = false)
         {
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dir)) return;
+            string cleanName = name.Trim();
+            if (NonGameAppNames.Contains(cleanName)) return;
+            if (cleanName.EndsWith(".old", StringComparison.OrdinalIgnoreCase) ||
+                cleanName.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) ||
+                cleanName.StartsWith("Riot Client", StringComparison.OrdinalIgnoreCase))
+                return;
             if (!Directory.Exists(dir)) return;
             string norm = Path.GetFullPath(dir).TrimEnd('\\');
             if (!seenDirs.Add(norm)) return;
 
-            var (antiCheats, upscalers, mainExe) = InspectGameDirectory(norm, name, launcher);
+            var (antiCheats, upscalers, mainExe) = InspectGameDirectory(norm, cleanName, launcher);
+            if (requireExe && string.IsNullOrWhiteSpace(mainExe)) return;
+
             discovered.Add(new DiscoveredGame
             {
                 Id = $"{launcher}:{norm.ToLowerInvariant()}",
-                Name = name.Trim(),
+                Name = cleanName,
                 Launcher = launcher,
                 InstallDir = norm,
                 ExeName = mainExe,
@@ -144,7 +160,7 @@ public sealed class GameScannerService
                 {
                     string name = Path.GetFileName(dir);
                     if (!string.IsNullOrEmpty(name) && !name.StartsWith("."))
-                        TryAdd(name, "xbox", dir);
+                        TryAdd(name, "xbox", dir, requireExe: true);
                 }
             }
 
@@ -154,9 +170,9 @@ public sealed class GameScannerService
                 foreach (var dir in SafeEnumerateDirs(riotDir))
                 {
                     string name = Path.GetFileName(dir);
-                    if (string.IsNullOrEmpty(name) || name.Equals("Riot Client", StringComparison.OrdinalIgnoreCase))
+                    if (string.IsNullOrEmpty(name) || name.StartsWith("Riot Client", StringComparison.OrdinalIgnoreCase))
                         continue;
-                    TryAdd(name, "riot", dir);
+                    TryAdd(name, "riot", dir, requireExe: true);
                 }
             }
         }
