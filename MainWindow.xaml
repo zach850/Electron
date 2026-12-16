@@ -538,8 +538,8 @@
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,22">
                                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0">
-                                    <Button Content="Preview HUD" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnTestCornerHud_Click"/>
-                                    <Button Content="Preview Panel" Style="{StaticResource GhostButton}" Click="BtnTestFullOverlay_Click"/>
+                                    <Button x:Name="BtnPreviewHud" Content="Preview HUD" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnTestCornerHud_Click"/>
+                                    <Button x:Name="BtnPreviewPanel" Content="Preview Panel" Style="{StaticResource GhostButton}" Click="BtnTestFullOverlay_Click"/>
                                 </StackPanel>
                                 <StackPanel>
                                     <TextBlock Text="In-Game Overlay" FontSize="24" FontWeight="SemiBold"/>

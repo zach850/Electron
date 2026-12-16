@@ -474,10 +474,13 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(() =>
         {
             bool hudOn = _app.CornerHud.IsVisible;
+            bool panelOn = _app.FullOverlay.IsVisible;
             BtnTopHud.Content = hudOn ? "HUD On" : "HUD Off";
-            BtnTopHud.Foreground = hudOn
-                ? new SolidColorBrush(Color.FromRgb(34, 211, 238))
-                : new SolidColorBrush(Color.FromRgb(226, 232, 240));
+            BtnTopHud.Foreground = hudOn ? BrCyan : BrLight;
+            BtnPreviewHud.BorderBrush = hudOn ? BrCyan : BrCardBorder;
+            BtnPreviewHud.Foreground = hudOn ? BrCyan : BrLight;
+            BtnPreviewPanel.BorderBrush = panelOn ? BrCyan : BrCardBorder;
+            BtnPreviewPanel.Foreground = panelOn ? BrCyan : BrLight;
 
             TxtHotkeyStatus.Text = _app.HotkeyStatusMessage;
             if (_app.FpsMonitor.IsBlockedByAntiCheat)
