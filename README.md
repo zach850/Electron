@@ -165,7 +165,7 @@ One unified profile system across **Overview**, **`Alt+E` Overlay**, **Game Prof
 | **PC & AIO Fans** | Motherboard Super I/O & AIO HID | Native `/sys/class/hwmon` (`nct6775`, `it87`, `asus-ec-sensors`, `nzxt-kraken3`) |
 | **FPS & Overlay** | Native Win32 Hardware-MPO HUD (`F9`) + Panel (`Alt+E`) + Kernel ID-Filtered ETW (`1%`/`0.1%`, `HW Flip`, Frame Gen) | Native **MangoHud** manager (`1%`/`0.1%`, `present_mode`) |
 | **Games & Profiles** | Per-Game GPU Profiles (Stock default) + Steam/Epic/Xbox/Riot + Verified Upscaler Vault | Steam, Flatpak Steam, Heroic + Upscalers + Proton UE `.ini` |
-| **System Health** | HAGS, Refresh Rate, Mouse Precision, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
+| **System Health** | Win11 Windowed Flip Model, RAM XMP/EXPO, PCIe x16, Refresh Rate, Mouse Precision, HVCI/VBS, Game DVR, Shader Cache | `vm.max_map_count`, CPU Governor, GameMode, MangoHud, AMD OverDrive, Shader Cache |
 
 ---
 

@@ -11,8 +11,9 @@ using Microsoft.Win32;
 namespace ElectronNative.Services;
 
 /// <summary>
-/// Safe, transparent, 100% reversible Windows Gaming Health Audit.
-/// Zero snake-oil registry hacks — checks real proven bottlenecks only,
+/// Safe, transparent, 100% reversible Windows 11 Gaming &amp; Hardware Health Audit.
+/// Checks real proven OS &amp; hardware bottlenecks only (Display Hz, Windowed Flip Model,
+/// RAM XMP/EXPO, GPU PCIe Lanes, Mouse Accel, Game Mode, Game DVR, HVCI/VBS, Power Plan),
 /// snapshots original values before changing anything, and offers 1-Click Revert All.
 /// </summary>
 public sealed class HealthAuditService
@@ -76,6 +77,8 @@ public sealed class HealthAuditService
         public int? AppCaptureEnabled { get; set; }
         public int? HwSchMode { get; set; }
         public string? PowerPlanGuid { get; set; }
+        public string? DirectXGlobalSettings { get; set; }
+        public bool DirectXGlobalSettingsExisted { get; set; }
     }
 
     private readonly string _snapshotPath;
@@ -86,7 +89,7 @@ public sealed class HealthAuditService
         _snapshotPath = Path.Combine(dataDir, "health-snapshot.json");
     }
 
-    public HealthAuditReport RunAudit()
+    public HealthAuditReport RunAudit(SystemHardwareSpecs? hwSpecs = null, string? pcieLink = null)
     {
         var items = new List<HealthCheckItem>();
 
@@ -107,7 +110,74 @@ public sealed class HealthAuditService
             RequiresRestart = false,
         });
 
-        // 2. Mouse Acceleration (Enhance Pointer Precision)
+        // 2. Windows 11 Optimizations for Windowed Games (DX10/11 Hardware Independent Flip!)
+        string dxGlobal = ReadHkcuString(@"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings") ?? "";
+        bool winOptOn = dxGlobal.Contains("SwapEffectUpgradeEnable=1", StringComparison.OrdinalIgnoreCase);
+        items.Add(new HealthCheckItem
+        {
+            Id = "windowed-opt",
+            Title = "Optimizations for Windowed Games (Win11 Flip Model)",
+            Category = "Display",
+            Status = winOptOn ? "optimal" : "action",
+            CurrentValue = winOptOn ? "Enabled (HW Independent Flip)" : "Disabled",
+            RecommendedValue = "Enabled (SwapEffectUpgradeEnable=1)",
+            Impact = "Upgrades DX10/11 borderless games to Hardware Independent Flip — cuts ~1 frame of DWM input lag & enables VRR/G-Sync.",
+            TransparencyNote = @"HKCU\Software\Microsoft\DirectX\UserGpuPreferences → DirectXUserGlobalSettings (SwapEffectUpgradeEnable=1).",
+            CanAutoFix = !winOptOn,
+            RequiresRestart = false,
+        });
+
+        // 3. Hardware RAM XMP / EXPO Speed Check (Native <1ms SMBIOS)
+        if (hwSpecs?.Dimms != null && hwSpecs.Dimms.Count > 0)
+        {
+            var validDimms = hwSpecs.Dimms.Where(d => d.SpeedMts > 0).ToList();
+            if (validDimms.Count > 0)
+            {
+                int totalGb = hwSpecs.TotalRamGb > 0 ? hwSpecs.TotalRamGb : hwSpecs.Dimms.Sum(d => d.SizeGb);
+                int activeSpeed = validDimms.Min(d => d.SpeedMts);
+                string memType = validDimms[0].MemoryType;
+                bool isDdr5 = memType.Contains("DDR5", StringComparison.OrdinalIgnoreCase);
+                bool isDdr4 = memType.Contains("DDR4", StringComparison.OrdinalIgnoreCase);
+                bool xmpLikelyOff = (isDdr4 && activeSpeed <= 2400) || (isDdr5 && activeSpeed <= 4800);
+
+                items.Add(new HealthCheckItem
+                {
+                    Id = "ram-xmp",
+                    Title = "Memory Speed (XMP / EXPO Profile)",
+                    Category = "Hardware",
+                    Status = xmpLikelyOff ? "warn" : "optimal",
+                    CurrentValue = xmpLikelyOff
+                        ? $"{totalGb} GB {memType} @ {activeSpeed} MT/s (Base JEDEC)"
+                        : $"{totalGb} GB {memType} @ {activeSpeed} MT/s (XMP/EXPO Active)",
+                    RecommendedValue = isDdr5 ? "5600–6400+ MT/s (EXPO/XMP)" : "3000–3600+ MT/s (XMP)",
+                    Impact = "Running RAM at base JEDEC speed instead of XMP/EXPO costs 10–20% in 1% low FPS in CPU-heavy games.",
+                    TransparencyNote = "Read via Win32 SMBIOS Type 17 table (read-only). Enable XMP/EXPO in motherboard BIOS if below rated speed.",
+                    CanAutoFix = false,
+                    RequiresRestart = false,
+                });
+            }
+        }
+
+        // 4. GPU PCIe Link Bandwidth Check (NVML real hardware link width)
+        if (!string.IsNullOrWhiteSpace(pcieLink))
+        {
+            bool fullX16 = pcieLink.Contains("x16", StringComparison.OrdinalIgnoreCase);
+            items.Add(new HealthCheckItem
+            {
+                Id = "pcie-link",
+                Title = "GPU PCIe Bus Link Width",
+                Category = "Hardware",
+                Status = fullX16 ? "optimal" : "warn",
+                CurrentValue = fullX16 ? $"{pcieLink} (Full Bandwidth)" : $"{pcieLink} (Reduced Width)",
+                RecommendedValue = "PCIe x16 Primary Slot",
+                Impact = "Verifies your GPU isn't running in a slower x4/x8 slot or losing lanes to M.2 slot sharing.",
+                TransparencyNote = "Read directly from GPU NVML PCIe link registers (read-only).",
+                CanAutoFix = false,
+                RequiresRestart = false,
+            });
+        }
+
+        // 5. Mouse Acceleration (Enhance Pointer Precision)
         string mouseSpeed = ReadHkcuString(@"Control Panel\Mouse", "MouseSpeed") ?? "1";
         bool accelOff = mouseSpeed == "0";
         items.Add(new HealthCheckItem
@@ -176,22 +246,38 @@ public sealed class HealthAuditService
             RequiresRestart = false,
         });
 
-        // 6. Active Power Plan
+        // 8. Active Power Plan (Modern Win11 + Ryzen X3D: BOTH Balanced and High Performance are optimal!)
         var (planGuid, planName) = GetActivePowerPlan();
-        bool highPlan = planName.Contains("High", StringComparison.OrdinalIgnoreCase) ||
-                        planName.Contains("Ultimate", StringComparison.OrdinalIgnoreCase) ||
-                        planName.Contains("Ryzen", StringComparison.OrdinalIgnoreCase);
+        bool isPowerSaver = planName.Contains("Power saver", StringComparison.OrdinalIgnoreCase) ||
+                            planGuid.Equals("a1841308-3541-4fab-bc81-f71556f20b4a", StringComparison.OrdinalIgnoreCase);
         items.Add(new HealthCheckItem
         {
             Id = "power-plan",
             Title = "Windows Power Plan",
             Category = "Power",
-            Status = highPlan ? "optimal" : "warn",
+            Status = isPowerSaver ? "action" : "optimal",
             CurrentValue = planName,
-            RecommendedValue = "High Performance (or Auto via Game Profiles)",
-            Impact = "Reduces CPU P-state wake latency and micro-stutters during sudden load spikes.",
-            TransparencyNote = "Uses official Windows `powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`.",
-            CanAutoFix = !highPlan,
+            RecommendedValue = "Balanced (Win11 / Ryzen X3D) or High Performance",
+            Impact = "Balanced & High Performance both give full gaming clocks on Windows 11 (only Power Saver throttles CPU boost).",
+            TransparencyNote = "Balanced is officially recommended on modern Intel & AMD Ryzen X3D CPUs for proper core parking.",
+            CanAutoFix = isPowerSaver,
+            RequiresRestart = false,
+        });
+
+        // 9. Memory Integrity / Core Isolation (HVCI / VBS — Informational only, never auto-disables security!)
+        int hvci = ReadHklmInt(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 0);
+        bool hvciOn = hvci == 1;
+        items.Add(new HealthCheckItem
+        {
+            Id = "hvci",
+            Title = "Memory Integrity / Core Isolation (VBS)",
+            Category = "Security",
+            Status = "optimal",
+            CurrentValue = hvciOn ? "Enabled (High Security • ~3–5% CPU cost)" : "Disabled (Max Gaming FPS)",
+            RecommendedValue = "User Choice (Security vs ~3–5% CPU FPS)",
+            Impact = "Microsoft notes VBS/HVCI adds kernel security at a ~3–5% CPU FPS cost in heavy titles. Never auto-modified by Electron.",
+            TransparencyNote = @"Read-only check of HKLM\...\HypervisorEnforcedCodeIntegrity. Toggle only via Windows Security → Device Security.",
+            CanAutoFix = false,
             RequiresRestart = false,
         });
 
@@ -214,7 +300,7 @@ public sealed class HealthAuditService
         int score = 100;
         foreach (var item in items)
         {
-            if (item.Id == "shader-cache" || item.Id == "hags") continue;
+            if (item.Id is "shader-cache" or "hags" or "hvci") continue;
             if (item.Status == "action") score -= 18;
             else if (item.Status == "warn") score -= 10;
         }
@@ -249,6 +335,18 @@ public sealed class HealthAuditService
         {
             switch (id)
             {
+                case "windowed-opt":
+                    using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences"))
+                    {
+                        string existing = key.GetValue("DirectXUserGlobalSettings")?.ToString() ?? "";
+                        var parts = existing.Split(';', StringSplitOptions.RemoveEmptyEntries)
+                            .Where(p => !p.StartsWith("SwapEffectUpgradeEnable=", StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                        parts.Add("SwapEffectUpgradeEnable=1");
+                        key.SetValue("DirectXUserGlobalSettings", string.Join(";", parts) + ";", RegistryValueKind.String);
+                    }
+                    return (true, "Enabled Windows 11 Optimizations for Windowed Games (Hardware Independent Flip active).");
+
                 case "mouse-accel":
                     using (var key = Registry.CurrentUser.CreateSubKey(@"Control Panel\Mouse"))
                     {
@@ -284,10 +382,10 @@ public sealed class HealthAuditService
                     return (true, "Enabled HAGS (HwSchMode=2). Restart Windows to take effect.");
 
                 case "power-plan":
-                    var ok = SetPowerPlan("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+                    var ok = SetPowerPlan("381b4222-f694-41f0-9685-ff5bb260df2e");
                     return ok
-                        ? (true, "Switched Windows Power Plan to High Performance.")
-                        : (false, "High Performance plan not available on this Windows image.");
+                        ? (true, "Switched Windows Power Plan from Power Saver to Balanced.")
+                        : (false, "Balanced power plan not available on this Windows image.");
 
                 case "shader-cache":
                     var (deleted, freedMb) = CleanShaderCaches();
@@ -353,6 +451,17 @@ public sealed class HealthAuditService
                 SetPowerPlan(snap.PowerPlanGuid);
             }
 
+            if (snap.DirectXGlobalSettingsExisted && snap.DirectXGlobalSettings != null)
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences");
+                key.SetValue("DirectXUserGlobalSettings", snap.DirectXGlobalSettings, RegistryValueKind.String);
+            }
+            else if (!snap.DirectXGlobalSettingsExisted)
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", writable: true);
+                key?.DeleteValue("DirectXUserGlobalSettings", throwOnMissingValue: false);
+            }
+
             return (true, $"Reverted all settings to original snapshot ({snap.SavedAt}).");
         }
         catch (Exception ex)
@@ -367,6 +476,7 @@ public sealed class HealthAuditService
         try
         {
             var (planGuid, _) = GetActivePowerPlan();
+            string? dxGlobalRaw = ReadHkcuString(@"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings");
             var snap = new HealthSnapshot
             {
                 SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
@@ -378,6 +488,8 @@ public sealed class HealthAuditService
                 AppCaptureEnabled = ReadHkcuInt(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
                 HwSchMode = ReadHklmInt(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2),
                 PowerPlanGuid = planGuid,
+                DirectXGlobalSettings = dxGlobalRaw,
+                DirectXGlobalSettingsExisted = dxGlobalRaw != null,
             };
             File.WriteAllText(_snapshotPath, JsonSerializer.Serialize(snap, JsonOpts));
         }

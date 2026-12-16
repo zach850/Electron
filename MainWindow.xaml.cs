@@ -2641,7 +2641,7 @@ public partial class MainWindow : Window
 
     private void RefreshHealthAudit()
     {
-        var report = _app.HealthAudit.RunAudit();
+        var report = _app.HealthAudit.RunAudit(_app.HardwareSpecs.GetSpecs(), _app.LatestTelemetry.PcieLink);
         TxtHealthScore.Text = $"{report.Score}";
         TxtHealthScore.Foreground = report.Score >= 85
             ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
