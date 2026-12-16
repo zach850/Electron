@@ -49,7 +49,12 @@
                                 ToolTip="Restart as Administrator to allow GPU undervolting, power limits &amp; fan curves"/>
 
                         <Button x:Name="BtnTopHud" Content="HUD Off" Style="{StaticResource GhostButton}"
-                                Padding="10,5" FontSize="11.5" Margin="0,0,12,0" Click="BtnTopHud_Click"/>
+                                Padding="10,5" FontSize="11.5" Margin="0,0,8,0" Click="BtnTopHud_Click"/>
+
+                        <Button x:Name="BtnTopSettings" Style="{StaticResource GhostButton}" Padding="9,5" Margin="0,0,12,0"
+                                Click="BtnTopSettings_Click" ToolTip="Settings (Startup, Watchdog, Crash Guard &amp; Updates)">
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="13.5" VerticalAlignment="Center"/>
+                        </Button>
 
                         <Button Content="—" Style="{StaticResource WindowBtn}" Click="BtnMinimize_Click" ToolTip="Minimize"/>
                         <Button Content="□" Style="{StaticResource WindowBtn}" Click="BtnMaximize_Click" ToolTip="Maximize"/>
@@ -269,7 +274,7 @@
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button x:Name="BtnSubFans" Content="Fans &amp; Cooling" Style="{StaticResource GhostButton}" Padding="13,6" FontSize="12" Margin="0,0,6,0" Click="BtnSubFans_Click"/>
-                                        <Button x:Name="BtnSubProfiles" Content="Profiles &amp; Watchdog" Style="{StaticResource GhostButton}" Padding="13,6" FontSize="12" Click="BtnSubProfiles_Click"/>
+                                        <Button x:Name="BtnSubProfiles" Content="Custom Undervolt" Style="{StaticResource GhostButton}" Padding="13,6" FontSize="12" Click="BtnSubProfiles_Click"/>
                                     </StackPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
                                         <Ellipse Width="7" Height="7" Fill="#34D399" Margin="0,0,7,0"/>
@@ -466,70 +471,64 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Custom Profile Builder + Startup Watchdog Row -->
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="1.2*"/>
-                                        <ColumnDefinition Width="16"/>
-                                        <ColumnDefinition Width="1*"/>
-                                    </Grid.ColumnDefinitions>
-
-                                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                                        <StackPanel>
-                                            <TextBlock Text="Create Custom Profile" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                            <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,0,0,12" TextWrapping="Wrap"/>
-
-                                            <DockPanel Margin="0,0,0,12">
-                                                <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                                <TextBox x:Name="TxtCustomProfileName" Style="{StaticResource DarkTextBox}" Text="" ToolTip="e.g. BF6 Cool, Silent Night, Max OC"/>
-                                            </DockPanel>
-
-                                            <DockPanel Margin="0,0,0,4">
-                                                <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                <TextBlock x:Name="LblVfOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
-                                            </DockPanel>
-                                            <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
-
-                                            <DockPanel Margin="0,10,0,4">
-                                                <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                <TextBlock x:Name="LblClockSlider" Text="Stock" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA" HorizontalAlignment="Right"/>
-                                            </DockPanel>
-                                            <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
-
-                                            <DockPanel Margin="0,10,0,4">
-                                                <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                <TextBlock x:Name="LblPowerSlider" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
-                                            </DockPanel>
-                                            <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
-
-                                            <DockPanel Margin="0,10,0,4">
-                                                <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                <TextBlock x:Name="LblMemOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
-                                            </DockPanel>
-                                            <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
-
-                                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                <!-- Full-Width Custom Undervolt Profile Builder -->
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,14">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
                                                 <Button Content="Save to Undervolting Card" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnSaveCustomProfile_Click"/>
                                                 <Button Content="Apply Only" Style="{StaticResource GhostButton}" Click="BtnApplyCustomTuning_Click"/>
                                             </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="Create Custom Profile" FontSize="15" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
 
-                                            <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,12,0,0"/>
-                                        </StackPanel>
-                                    </Border>
+                                        <DockPanel Margin="0,0,0,16">
+                                            <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                            <TextBox x:Name="TxtCustomProfileName" Style="{StaticResource DarkTextBox}" Text="" ToolTip="e.g. BF6 Cool, Silent Night, Max OC"/>
+                                        </DockPanel>
 
-                                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                                        <StackPanel>
-                                            <DockPanel Margin="0,0,0,12">
-                                                <Button DockPanel.Dock="Right" Content="Save Current" Style="{StaticResource GhostButton}" Padding="10,5" FontSize="11.5" Margin="8,0,0,0" Click="BtnSaveStartupProfile_Click"/>
-                                                <TextBlock Text="Startup &amp; Watchdog" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            </DockPanel>
-                                            <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                            <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved profile (30s watchdog)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
-                                            <CheckBox x:Name="ChkAdaptiveGuard" Content="Self-healing GPU crash guard (-15 MHz)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
-                                            <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="11.5" Foreground="#64748B" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </Border>
-                                </Grid>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="24"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0">
+                                                <DockPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                    <TextBlock x:Name="LblVfOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                                                </DockPanel>
+                                                <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
+
+                                                <DockPanel Margin="0,12,0,4">
+                                                    <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                    <TextBlock x:Name="LblClockSlider" Text="Stock" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA" HorizontalAlignment="Right"/>
+                                                </DockPanel>
+                                                <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2">
+                                                <DockPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                    <TextBlock x:Name="LblPowerSlider" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                                                </DockPanel>
+                                                <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
+
+                                                <DockPanel Margin="0,12,0,4">
+                                                    <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1"/>
+                                                    <TextBlock x:Name="LblMemOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
+                                                </DockPanel>
+                                                <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,14,0,0"/>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </StackPanel>
                     </ScrollViewer>
@@ -817,6 +816,60 @@
                                     </Border>
                                 </StackPanel>
                             </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- ==================== SETTINGS (OPENED VIA TOP-RIGHT COG) ==================== -->
+                    <ScrollViewer x:Name="TabSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="30,26">
+                        <StackPanel MaxWidth="920">
+                            <DockPanel Margin="0,0,0,22">
+                                <StackPanel>
+                                    <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Windows startup, boot watchdog, self-healing GPU crash guard &amp; app updates." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+
+                            <!-- Startup & Boot Watchdog -->
+                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,14">
+                                        <Button DockPanel.Dock="Right" Content="Save Current Profile" Style="{StaticResource GhostButton}" Padding="12,6" FontSize="12" Margin="12,0,0,0" Click="BtnSaveStartupProfile_Click"/>
+                                        <StackPanel>
+                                            <TextBlock Text="Startup &amp; Boot Safety" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Auto-start silently in the tray with zero UAC prompts, and protect against unstable boot undervolts." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                    <CheckBox x:Name="ChkApplyStartupProfile" Content="Auto-apply saved GPU profile on boot (30s crash-revert watchdog)" Style="{StaticResource ToggleSwitch}" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- GPU Crash Protection -->
+                            <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <TextBlock Text="Self-Healing GPU Crash Guard" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                    <TextBlock Text="Watches Windows Event Log for Display TDR (4101) &amp; NVIDIA driver resets (nvlddmkm 14/153) and automatically backs off -15 MHz." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                                    <CheckBox x:Name="ChkAdaptiveGuard" Content="Enable automatic -15 MHz crash backoff" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,12" Checked="ChkAdaptiveGuard_Changed" Unchecked="ChkAdaptiveGuard_Changed"/>
+                                    <Border Background="#0A0F1A" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="9" Padding="14,10">
+                                        <TextBlock x:Name="TxtWatchdogStatus" Text="Saved: Factory Stock" FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- App & Updates -->
+                            <Border Style="{StaticResource CardBorder}">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                        <Button x:Name="BtnCheckUpdatesNow" Content="Check for Updates" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="BtnCheckUpdatesNow_Click"/>
+                                        <Button Content="Open Data Folder" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnOpenDataFolder_Click"/>
+                                        <Button Content="GitHub" Style="{StaticResource GhostButton}" Click="BtnOpenGithub_Click"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtSettingsVersion" Text="Electron v1.3.0" FontSize="15" FontWeight="SemiBold"/>
+                                        <TextBlock Text="100% open-source, native C# / .NET 9 — zero telemetry, zero DLL injection." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
 

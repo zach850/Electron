@@ -993,6 +993,7 @@ public partial class MainWindow : Window
         TabGames.Visibility = tab == "games" ? Visibility.Visible : Visibility.Collapsed;
         TabHealth.Visibility = tab == "health" ? Visibility.Visible : Visibility.Collapsed;
         TabHardware.Visibility = tab == "hardware" ? Visibility.Visible : Visibility.Collapsed;
+        TabSettings.Visibility = tab == "settings" ? Visibility.Visible : Visibility.Collapsed;
 
         SetNavHighlight(NavOverview, tab == "overview");
         SetNavHighlight(NavUndervolt, tab == "undervolt");
@@ -1000,6 +1001,10 @@ public partial class MainWindow : Window
         SetNavHighlight(NavGames, tab == "games");
         SetNavHighlight(NavHealth, tab == "health");
         SetNavHighlight(NavHardware, tab == "hardware");
+
+        bool isSettings = tab == "settings";
+        BtnTopSettings.BorderBrush = isSettings ? BrCyan : BrCardBorder;
+        BtnTopSettings.Foreground = isSettings ? BrCyan : BrLight;
 
         if (tab == "games")
         {
@@ -1009,6 +1014,11 @@ public partial class MainWindow : Window
         }
         if (tab == "health") RefreshHealthAudit();
         if (tab == "hardware") RefreshHardwareTab(_app.LatestTelemetry);
+        if (tab == "settings")
+        {
+            TxtSettingsVersion.Text = $"Electron v{UpdateCheckService.CurrentVersion}";
+            RefreshWatchdogStatusLabel();
+        }
         if (tab == "undervolt") RenderVfCurveGraph(_app.LatestTelemetry);
     }
 
@@ -1199,6 +1209,45 @@ public partial class MainWindow : Window
     }
 
     private void BtnTopHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
+
+    private void BtnTopSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (TabSettings.Visibility == Visibility.Visible)
+            SelectTab("overview");
+        else
+            SelectTab("settings");
+    }
+
+    private async void BtnCheckUpdatesNow_Click(object sender, RoutedEventArgs e)
+    {
+        BtnCheckUpdatesNow.IsEnabled = false;
+        BtnCheckUpdatesNow.Content = "Checking...";
+        var upd = await UpdateCheckService.CheckOnceAsync();
+        BtnCheckUpdatesNow.IsEnabled = true;
+        BtnCheckUpdatesNow.Content = "Check for Updates";
+        if (upd.HasUpdate)
+        {
+            _latestReleaseUrl = upd.Url;
+            BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
+            BtnUpdateAvailable.Visibility = Visibility.Visible;
+            ShowToast($"New release {upd.LatestTag} available! Opening GitHub Releases...");
+            try { Process.Start(new ProcessStartInfo { FileName = upd.Url, UseShellExecute = true }); } catch { }
+        }
+        else
+        {
+            ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
+        }
+    }
+
+    private void BtnOpenDataFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start("explorer.exe", _app.Store.DataDirectory); } catch { }
+    }
+
+    private void BtnOpenGithub_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/zach850/Electron", UseShellExecute = true }); } catch { }
+    }
     private void BtnMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void BtnMaximize_Click(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
