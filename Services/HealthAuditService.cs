@@ -105,7 +105,7 @@ public sealed class HealthAuditService
             CurrentValue = curHz > 0 ? $"{width}×{height} @ {curHz} Hz" : "Unknown",
             RecommendedValue = maxHz > 0 ? $"{maxHz} Hz (Max Supported)" : "Max Supported Hz",
             Impact = "Windows defaults new monitors to 60 Hz — fixing this is the #1 missed smoothness upgrade.",
-            TransparencyNote = "Read via Win32 EnumDisplaySettings (read-only). Change in Windows Settings → System → Display → Advanced Display.",
+            TransparencyNote = "Open Windows Settings → System → Display → Advanced Display → Choose a refresh rate and select your monitor's max Hz.",
             CanAutoFix = false,
             RequiresRestart = false,
         });
@@ -151,7 +151,7 @@ public sealed class HealthAuditService
                         : $"{totalGb} GB {memType} @ {activeSpeed} MT/s (XMP/EXPO Active)",
                     RecommendedValue = isDdr5 ? "5600–6400+ MT/s (EXPO/XMP)" : "3000–3600+ MT/s (XMP)",
                     Impact = "Running RAM at base JEDEC speed instead of XMP/EXPO costs 10–20% in 1% low FPS in CPU-heavy games.",
-                    TransparencyNote = "Read via Win32 SMBIOS Type 17 table (read-only). Enable XMP/EXPO in motherboard BIOS if below rated speed.",
+                    TransparencyNote = "Reboot into BIOS (press Del or F2 on startup) → enable XMP (Intel) or EXPO / DOCP (AMD) → Save & Exit.",
                     CanAutoFix = false,
                     RequiresRestart = false,
                 });
@@ -171,7 +171,7 @@ public sealed class HealthAuditService
                 CurrentValue = fullX16 ? $"{pcieLink} (Full Bandwidth)" : $"{pcieLink} (Reduced Width)",
                 RecommendedValue = "PCIe x16 Primary Slot",
                 Impact = "Verifies your GPU isn't running in a slower x4/x8 slot or losing lanes to M.2 slot sharing.",
-                TransparencyNote = "Read directly from GPU NVML PCIe link registers (read-only).",
+                TransparencyNote = "Power off PC and ensure your GPU is seated in the top primary PCIe x16 slot closest to the CPU (check motherboard manual for M.2 lane sharing).",
                 CanAutoFix = false,
                 RequiresRestart = false,
             });

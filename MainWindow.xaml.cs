@@ -2657,7 +2657,11 @@ public partial class MainWindow : Window
         BtnRevertAll.IsEnabled = report.HasSnapshot;
 
         HealthItemsPanel.Children.Clear();
-        foreach (var item in report.Items)
+        // Surface actionable issues at the top so problems are impossible to miss
+        var orderedItems = report.Items
+            .OrderBy(i => i.Status == "action" ? 0 : i.Status == "warn" ? 1 : 2)
+            .ToList();
+        foreach (var item in orderedItems)
         {
             Color statusColor = item.Status switch
             {
@@ -2701,6 +2705,23 @@ public partial class MainWindow : Window
                 DockPanel.SetDock(right, Dock.Right);
                 dp.Children.Add(right);
             }
+            else if (item.Id == "refresh-rate" && item.Status != "optimal")
+            {
+                var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+                var btn = new Button
+                {
+                    Content = "Display Settings",
+                    Style = (Style)FindResource("PrimaryButton"),
+                    Padding = new Thickness(13, 7, 13, 7),
+                };
+                btn.Click += (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo { FileName = "ms-settings:display-advanced", UseShellExecute = true }); } catch { }
+                };
+                right.Children.Add(btn);
+                DockPanel.SetDock(right, Dock.Right);
+                dp.Children.Add(right);
+            }
 
             var left = new StackPanel { Margin = new Thickness(0, 0, 18, 0) };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
@@ -2722,6 +2743,18 @@ public partial class MainWindow : Window
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
                 TextWrapping = TextWrapping.Wrap,
             });
+            if (item.Status != "optimal" && !item.CanAutoFix && !string.IsNullOrWhiteSpace(item.TransparencyNote))
+            {
+                left.Children.Add(new TextBlock
+                {
+                    Text = $"How to fix: {item.TransparencyNote}",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = BrCyan,
+                    Margin = new Thickness(0, 5, 0, 0),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
             dp.Children.Add(left);
 
             card.Child = dp;
