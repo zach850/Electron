@@ -2629,12 +2629,6 @@ public partial class MainWindow : Window
     };
 
     // ==================== SYSTEM HEALTH ====================
-    private void BtnRerunAudit_Click(object sender, RoutedEventArgs e)
-    {
-        RefreshHealthAudit();
-        ShowToast("Health check refreshed.");
-    }
-
     private void BtnRevertAll_Click(object sender, RoutedEventArgs e)
     {
         var res = _app.HealthAudit.RevertAllToSnapshot();

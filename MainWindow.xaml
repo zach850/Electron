@@ -700,8 +700,7 @@
                         <StackPanel MaxWidth="920">
                             <DockPanel Margin="0,0,0,18">
                                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0">
-                                    <Button x:Name="BtnRevertAll" Content="Revert All" Style="{StaticResource GhostButton}" Margin="0,0,8,0" Click="BtnRevertAll_Click"/>
-                                    <Button Content="Re-Check" Style="{StaticResource PrimaryButton}" Click="BtnRerunAudit_Click"/>
+                                    <Button x:Name="BtnRevertAll" Content="Revert All" Style="{StaticResource GhostButton}" Click="BtnRevertAll_Click"/>
                                 </StackPanel>
                                 <StackPanel>
                                     <TextBlock Text="System Health" FontSize="24" FontWeight="SemiBold"/>
