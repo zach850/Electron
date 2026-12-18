@@ -24,6 +24,9 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
     private readonly List<LinuxTelemetrySnapshot> _history = new(65);
     private LinuxTelemetrySnapshot _latest = new();
+    private HandheldTelemetrySnapshot _latestHh = new();
+    private bool _hhSyncingUi;
+    private bool _hhSlidersInitialized;
 
     private bool _initializing = true;
     private bool _slidersInitialized;
@@ -62,15 +65,20 @@ public partial class MainWindow : Window
 
         bool isRoot = LinuxEnvironment.IsRoot();
         BtnUnlockRoot.IsVisible = !isRoot;
+        TopHandheldBadge.IsVisible = _app.Handheld.IsHandheld;
         SidePrivilegeLabel.Text = isRoot ? "Root Tuning Active" : "Read-Only (Click Unlock)";
         SidePrivilegeLabel.Foreground = BrushHex(isRoot ? "#34D399" : "#94A3B8");
-        SideBackendLabel.Text = _app.Gpu.Vendor == "NVIDIA"
-            ? "NVML + hwmon"
-            : (_app.Gpu.Vendor == "AMD" ? "DRM sysfs + hwmon" : "sysfs + hwmon");
+        SideBackendLabel.Text = _app.Handheld.IsHandheld
+            ? $"{_app.Handheld.Backend} + EC"
+            : (_app.Gpu.Vendor == "NVIDIA"
+                ? "NVML + hwmon"
+                : (_app.Gpu.Vendor == "AMD" ? "DRM sysfs + hwmon" : "sysfs + hwmon"));
+
+        _app.Handheld.ProfileAutoSwitched += msg => Dispatcher.UIThread.Post(() => ShowToast(msg));
 
         LoadSettingsIntoUi();
         SelectTuningSubTab("fans");
-        SelectTab("overview");
+        SelectTab(_app.Handheld.IsHandheld ? "handheld" : "overview");
         HighlightChartMode();
         _initializing = false;
 
@@ -162,6 +170,7 @@ public partial class MainWindow : Window
         RenderProfilesGrid();
         RenderSavedCustomProfiles();
         RefreshPcFansUi();
+        InitHandheldUi();
     }
 
     // ==================== LIVE TELEMETRY TICK ====================
@@ -171,6 +180,14 @@ public partial class MainWindow : Window
         _latest = t;
         _history.Add(t);
         if (_history.Count > 60) _history.RemoveAt(0);
+
+        if (_app.Handheld.IsHandheld || TabHandheld.IsVisible)
+        {
+            _latestHh = _app.Handheld.Poll();
+            _app.Handheld.RecordEfficiencyTick(_latestHh, t.CpuTempC, t.TempC);
+            if (TabHandheld.IsVisible)
+                RefreshHandheldTab(_latestHh, t);
+        }
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
         // Poll /proc off the Avalonia UI thread (non-reentrant) so UI stays 60fps silky smooth
@@ -241,6 +258,7 @@ public partial class MainWindow : Window
     private void SelectTab(string tab)
     {
         TabOverview.IsVisible = tab == "overview";
+        TabHandheld.IsVisible = tab == "handheld";
         TabTuning.IsVisible = tab == "tuning";
         TabOverlay.IsVisible = tab == "overlay";
         TabGames.IsVisible = tab == "games";
@@ -248,11 +266,18 @@ public partial class MainWindow : Window
         TabHardware.IsVisible = tab == "hardware";
 
         SetNavHighlight(NavOverview, tab == "overview");
+        SetNavHighlight(NavHandheld, tab == "handheld");
         SetNavHighlight(NavTuning, tab == "tuning");
         SetNavHighlight(NavOverlay, tab == "overlay");
         SetNavHighlight(NavGames, tab == "games");
         SetNavHighlight(NavHealth, tab == "health");
         SetNavHighlight(NavHardware, tab == "hardware");
+
+        if (tab == "handheld")
+        {
+            _latestHh = _app.Handheld.Poll();
+            RefreshHandheldTab(_latestHh, _latest);
+        }
 
         if (tab == "tuning")
         {
@@ -281,6 +306,7 @@ public partial class MainWindow : Window
     }
 
     private void NavOverview_Click(object? s, RoutedEventArgs e) => SelectTab("overview");
+    private void NavHandheld_Click(object? s, RoutedEventArgs e) => SelectTab("handheld");
     private void NavTuning_Click(object? s, RoutedEventArgs e) => SelectTab("tuning");
     private void NavOverlay_Click(object? s, RoutedEventArgs e) => SelectTab("overlay");
     private void NavGames_Click(object? s, RoutedEventArgs e) => SelectTab("games");
@@ -1472,4 +1498,330 @@ public partial class MainWindow : Window
         Padding = new Thickness(7, 2),
         Child = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(fgHex) },
     };
+
+    // ==================== HANDHELD CONTROL CENTER ====================
+
+    private void InitHandheldUi()
+    {
+        _hhSyncingUi = true;
+        try
+        {
+            var hh = _app.Handheld;
+            SliderHhSpl.Minimum = hh.SplMinW;
+            SliderHhSpl.Maximum = hh.SplMaxW;
+            SliderHhSppt.Minimum = hh.SpptMinW;
+            SliderHhSppt.Maximum = hh.SpptMaxW;
+            SliderHhFppt.Minimum = hh.FpptMinW;
+            SliderHhFppt.Maximum = hh.FpptMaxW;
+            SliderHhGpuClock.Minimum = hh.GpuClockMinRangeMhz;
+            SliderHhGpuClock.Maximum = hh.GpuClockMaxRangeMhz;
+            ChkHhAcAuto.IsChecked = hh.Settings.AcAutoSwitch;
+            RenderHandheldPresets();
+        }
+        finally { _hhSyncingUi = false; }
+    }
+
+    private void RenderHandheldPresets()
+    {
+        HhPresetsGrid.Children.Clear();
+        var activeProfile = _latestHh.OnAcPower ? _app.Handheld.Settings.AcProfile : _app.Handheld.Settings.BatteryProfile;
+        foreach (var p in _app.Handheld.GetPresets())
+        {
+            bool active = activeProfile.PresetId.Equals(p.Id, StringComparison.OrdinalIgnoreCase);
+            var sp = new StackPanel { Spacing = 2 };
+            sp.Children.Add(new TextBlock { Text = p.Name, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = BrushHex(active ? p.AccentHex : "#F8FAFC") });
+            sp.Children.Add(new TextBlock { Text = p.Tagline, FontSize = 11, Foreground = BrushHex("#94A3B8") });
+            var btn = new Button
+            {
+                Content = sp,
+                Padding = new Thickness(14, 9),
+                Margin = new Thickness(0, 0, 8, 8),
+                Background = BrushHex(active ? "#12243A" : "#0F1625"),
+                BorderBrush = BrushHex(active ? p.AccentHex : "#1C2639"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+            };
+            string pid = p.Id;
+            btn.Click += (_, _) =>
+            {
+                var r = _app.Handheld.ApplyPreset(pid);
+                ShowToast(r.Message, !r.Ok);
+                _latestHh = _app.Handheld.Poll();
+                _hhSlidersInitialized = false;
+                RenderHandheldPresets();
+                RefreshHandheldTab(_latestHh, _latest);
+            };
+            HhPresetsGrid.Children.Add(btn);
+        }
+    }
+
+    private void RefreshHandheldTab(HandheldTelemetrySnapshot h, LinuxTelemetrySnapshot gpu)
+    {
+        TxtHhDeviceTitle.Text = string.IsNullOrWhiteSpace(h.DeviceName) ? "Handheld Control Center" : h.DeviceName;
+        TxtHhBackendPill.Text = h.IsHandheld
+            ? $"{h.Backend} • {(h.SupportsHardwareFanCurve ? "8-Pt EC Fans" : "BIOS Fans")}"
+            : "Desktop / Non-Handheld";
+
+        HhKpiBattery.Text = h.HasBattery ? $"{h.BatteryPct}%" : "No Bat";
+        HhKpiBattery.Foreground = BrushHex(h.BatteryPct <= 20 ? "#FB7185" : h.BatteryPct <= 40 ? "#F59E0B" : "#34D399");
+        string rtStr = h.EstimatedMinutesRemaining > 0
+            ? $"{h.EstimatedMinutesRemaining / 60}h {h.EstimatedMinutesRemaining % 60:D2}m {(h.OnAcPower ? "proj." : "left")}"
+            : h.BatteryStatus;
+        HhKpiRuntime.Text = h.HasBattery ? $"{rtStr} • Health {h.BatteryHealthPct:F0}%" : "Plugged in desktop";
+
+        double dispW = (!h.OnAcPower && h.BatteryDrawW > 0) ? h.BatteryDrawW : h.ApuPowerW;
+        HhKpiPower.Text = $"{dispW:F1} W";
+        HhKpiTdp.Text = $"APU {h.ApuPowerW:F1}W • SPL {h.SplW}W / SPPT {h.SpptW}W";
+
+        HhKpiFans.Text = $"{h.Fan1Rpm} / {h.Fan2Rpm}";
+        HhKpiFansSub.Text = $"RPM • {(h.HardwareFanCurveEnabled ? $"EC Curve ({_app.Handheld.Settings.FanCurve.Preset})" : "Factory Auto")}";
+
+        HhKpiSource.Text = h.OnAcPower ? "AC Power" : "On Battery";
+        HhKpiSource.Foreground = BrushHex(h.OnAcPower ? "#22D3EE" : "#34D399");
+        HhKpiEpp.Text = $"Limit {h.ChargeLimitPct}% • EPP {(string.IsNullOrEmpty(h.CpuEpp) ? "auto" : h.CpuEpp)}";
+
+        _hhSyncingUi = true;
+        try
+        {
+            if (!_hhSlidersInitialized && h.SupportsTdpControl)
+            {
+                _hhSlidersInitialized = true;
+                SliderHhSpl.Value = Math.Clamp(h.SplW, SliderHhSpl.Minimum, SliderHhSpl.Maximum);
+                SliderHhSppt.Value = Math.Clamp(h.SpptW, SliderHhSppt.Minimum, SliderHhSppt.Maximum);
+                SliderHhFppt.Value = Math.Clamp(h.FpptW, SliderHhFppt.Minimum, SliderHhFppt.Maximum);
+                LblHhSpl.Text = $"{SliderHhSpl.Value:F0} W";
+                LblHhSppt.Text = $"{SliderHhSppt.Value:F0} W";
+                LblHhFppt.Text = $"{SliderHhFppt.Value:F0} W";
+            }
+
+            ChkHhCpuBoost.IsChecked = h.CpuBoostEnabled;
+            ChkHhMcuSave.IsChecked = h.McuPowersave;
+            ChkHhMcuSave.IsVisible = h.SupportsMcuPowersave;
+            ChkHhBootSound.IsChecked = h.BootSound;
+            ChkHhBootSound.IsVisible = h.SupportsBootSound;
+            LblHhGpuClock.Text = h.GpuClockMode == "manual" && h.GpuClockLockedMaxMhz > 0
+                ? $"Pinned {h.GpuClockLockedMaxMhz} MHz"
+                : $"Auto (Slider {SliderHhGpuClock.Value:F0} MHz)";
+
+            HighlightButtonPill(BtnEppPower, h.CpuEpp == "power", "#34D399");
+            HighlightButtonPill(BtnEppBalPower, h.CpuEpp == "balance_power", "#34D399");
+            HighlightButtonPill(BtnEppBalPerf, h.CpuEpp == "balance_performance", "#34D399");
+            HighlightButtonPill(BtnEppPerf, h.CpuEpp == "performance", "#34D399");
+
+            HighlightButtonPill(BtnHhCare80, h.ChargeLimitPct <= 85, "#22D3EE");
+            HighlightButtonPill(BtnHhCare100, h.ChargeLimitPct > 85, "#22D3EE");
+
+            string activeFanPreset = h.HardwareFanCurveEnabled ? _app.Handheld.Settings.FanCurve.Preset : "auto";
+            HighlightButtonPill(BtnHhFanAuto, activeFanPreset == "auto", "#C4B5FD");
+            HighlightButtonPill(BtnHhFanWhisper, activeFanPreset == "whisper", "#C4B5FD");
+            HighlightButtonPill(BtnHhFanBalanced, activeFanPreset == "balanced", "#C4B5FD");
+            HighlightButtonPill(BtnHhFanCool, activeFanPreset == "cool", "#C4B5FD");
+            HighlightButtonPill(BtnHhFanMax, activeFanPreset == "max", "#C4B5FD");
+            TxtHhFanCurveStatus.Text = h.SupportsHardwareFanCurve
+                ? $"{h.Fan1Label} {h.Fan1Rpm} RPM • {h.Fan2Label} {h.Fan2Rpm} RPM • {(h.HardwareFanCurveEnabled ? $"EC {activeFanPreset}" : "Factory EC Auto")}"
+                : "asus_custom_fan_curve not exposed on this device";
+        }
+        finally { _hhSyncingUi = false; }
+
+        RenderHandheldFanCurveGraph(h, gpu);
+        RefreshHandheldEfficiencyUi();
+    }
+
+    private void RenderHandheldFanCurveGraph(HandheldTelemetrySnapshot h, LinuxTelemetrySnapshot gpu)
+    {
+        double w = HhFanCurveCanvas.Bounds.Width;
+        double ht = HhFanCurveCanvas.Bounds.Height;
+        if (w < 20 || ht < 20) return;
+
+        var pts = h.ActiveFan1Curve.Count >= 2 ? h.ActiveFan1Curve : _app.Handheld.Settings.FanCurve.Fan1Points;
+        if (pts.Count < 2) return;
+
+        var poly = new Points();
+        foreach (var p in pts)
+        {
+            double x = Math.Clamp((p.TempC - 30.0) / 65.0, 0, 1) * w;
+            double y = (1.0 - Math.Clamp(p.Pct / 100.0, 0, 1)) * ht;
+            poly.Add(new Point(x, y));
+        }
+        HhFanCurveLine.Points = poly;
+
+        int temp = (int)Math.Round(Math.Max(gpu.TempC, gpu.CpuTempC));
+        if (temp >= 25)
+        {
+            double dx = Math.Clamp((temp - 30.0) / 65.0, 0, 1) * w;
+            var near = pts.OrderBy(p => Math.Abs(p.TempC - temp)).First();
+            double dy = (1.0 - Math.Clamp(near.Pct / 100.0, 0, 1)) * ht;
+            Canvas.SetLeft(HhFanLiveDot, Math.Clamp(dx - 4.5, 0, w - 9));
+            Canvas.SetTop(HhFanLiveDot, Math.Clamp(dy - 4.5, 0, ht - 9));
+            HhFanLiveDot.IsVisible = true;
+        }
+    }
+
+    private void RefreshHandheldEfficiencyUi()
+    {
+        var a = _app.Handheld.SlotA;
+        var b = _app.Handheld.SlotB;
+        string? rec = _app.Handheld.ActiveRecordingSlot;
+        BtnHhCapStop.IsVisible = rec != null;
+        TxtHhSlotA.Text = a == null || a.Samples == 0
+            ? "Slot A: Not recorded"
+            : $"Slot A ({a.Label}{(rec == "A" ? " • REC" : "")}): {a.AvgSystemW:F1}W total ({a.AvgApuW:F1}W APU) • {a.AvgCpuTempC:F0}°C • ~{a.EstBatteryMinutes / 60}h {a.EstBatteryMinutes % 60:D2}m ({a.Samples}s)";
+        TxtHhSlotB.Text = b == null || b.Samples == 0
+            ? "Slot B: Not recorded"
+            : $"Slot B ({b.Label}{(rec == "B" ? " • REC" : "")}): {b.AvgSystemW:F1}W total ({b.AvgApuW:F1}W APU) • {b.AvgCpuTempC:F0}°C • ~{b.EstBatteryMinutes / 60}h {b.EstBatteryMinutes % 60:D2}m ({b.Samples}s)";
+        TxtHhDiffSummary.Text = _app.Handheld.GetEfficiencyDiffSummary();
+    }
+
+    private static void HighlightButtonPill(Button btn, bool active, string accentHex)
+    {
+        btn.BorderBrush = BrushHex(active ? accentHex : "#1E2B42");
+        btn.Background = BrushHex(active ? "#12243A" : "#0F1625");
+        btn.Foreground = BrushHex(active ? accentHex : "#CBD5E1");
+    }
+
+    private void HhTdpSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        _hhSyncingUi = true;
+        try
+        {
+            int spl = (int)Math.Round(SliderHhSpl.Value);
+            int sppt = Math.Max(spl, (int)Math.Round(SliderHhSppt.Value));
+            int fppt = Math.Max(sppt, (int)Math.Round(SliderHhFppt.Value));
+            if (SliderHhSppt.Value < sppt) SliderHhSppt.Value = Math.Clamp(sppt, SliderHhSppt.Minimum, SliderHhSppt.Maximum);
+            if (SliderHhFppt.Value < fppt) SliderHhFppt.Value = Math.Clamp(fppt, SliderHhFppt.Minimum, SliderHhFppt.Maximum);
+            LblHhSpl.Text = $"{spl} W";
+            LblHhSppt.Text = $"{(int)Math.Round(SliderHhSppt.Value)} W";
+            LblHhFppt.Text = $"{(int)Math.Round(SliderHhFppt.Value)} W";
+        }
+        finally { _hhSyncingUi = false; }
+    }
+
+    private void BtnHhApplyTdp_Click(object? s, RoutedEventArgs e)
+    {
+        int spl = (int)Math.Round(SliderHhSpl.Value);
+        int sppt = Math.Max(spl, (int)Math.Round(SliderHhSppt.Value));
+        int fppt = Math.Max(sppt, (int)Math.Round(SliderHhFppt.Value));
+        var r = _app.Handheld.SetTdp(spl, sppt, fppt);
+        ShowToast(r.Message, !r.Ok);
+        _latestHh = _app.Handheld.Poll();
+        RefreshHandheldTab(_latestHh, _latest);
+    }
+
+    private void ChkHhAcAuto_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        _app.Handheld.Settings.AcAutoSwitch = ChkHhAcAuto.IsChecked == true;
+        _app.Handheld.SaveSettings();
+        ShowToast(_app.Handheld.Settings.AcAutoSwitch ? "AC/Battery auto-switching enabled." : "AC/Battery auto-switching disabled.");
+    }
+
+    private void ChkHhCpuBoost_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        var r = _app.Handheld.SetCpuBoost(ChkHhCpuBoost.IsChecked == true);
+        ShowToast(r.Message, !r.Ok);
+    }
+
+    private void BtnHhEpp_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is Button b && b.Tag is string epp)
+        {
+            var r = _app.Handheld.SetCpuEpp(epp);
+            ShowToast(r.Message, !r.Ok);
+            _latestHh = _app.Handheld.Poll();
+            RefreshHandheldTab(_latestHh, _latest);
+        }
+    }
+
+    private void HhGpuClockSlider_Changed(object? s, RangeBaseValueChangedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        LblHhGpuClock.Text = $"Target {SliderHhGpuClock.Value:F0} MHz";
+    }
+
+    private void BtnHhPinGpuClock_Click(object? s, RoutedEventArgs e)
+    {
+        int clk = (int)Math.Round(SliderHhGpuClock.Value);
+        var r = _app.Handheld.SetGpuClockRange(clk, clk);
+        ShowToast(r.Message, !r.Ok);
+        _latestHh = _app.Handheld.Poll();
+        RefreshHandheldTab(_latestHh, _latest);
+    }
+
+    private void BtnHhAutoGpuClock_Click(object? s, RoutedEventArgs e)
+    {
+        var r = _app.Handheld.SetGpuClockRange(0, 0);
+        ShowToast(r.Message, !r.Ok);
+        _latestHh = _app.Handheld.Poll();
+        RefreshHandheldTab(_latestHh, _latest);
+    }
+
+    private void BtnHhFanPreset_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is Button b && b.Tag is string preset)
+        {
+            var r = _app.Handheld.ApplyHardwareFanPreset(preset);
+            ShowToast(r.Message, !r.Ok);
+            _latestHh = _app.Handheld.Poll();
+            RefreshHandheldTab(_latestHh, _latest);
+        }
+    }
+
+    private void BtnHhChargeLimit_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is Button b && b.Tag is string tag && int.TryParse(tag, out int lim))
+        {
+            var r = _app.Handheld.SetChargeLimit(lim);
+            ShowToast(r.Message, !r.Ok);
+            _latestHh = _app.Handheld.Poll();
+            RefreshHandheldTab(_latestHh, _latest);
+        }
+    }
+
+    private void ChkHhMcuSave_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        var r = _app.Handheld.SetMcuPowersave(ChkHhMcuSave.IsChecked == true);
+        ShowToast(r.Message, !r.Ok);
+    }
+
+    private void ChkHhBootSound_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        var r = _app.Handheld.SetBootSound(ChkHhBootSound.IsChecked == true);
+        ShowToast(r.Message, !r.Ok);
+    }
+
+    private void BtnHhFactoryAuto_Click(object? s, RoutedEventArgs e)
+    {
+        var r1 = _app.Handheld.RestoreHardwareFanAuto();
+        var r2 = _app.Handheld.SetGpuClockRange(0, 0);
+        var r3 = _app.Handheld.ApplyPreset("balanced");
+        ShowToast(r3.Ok ? "Restored Balanced TDP, Dynamic GPU Clocks & Factory EC Auto Fans." : r3.Message, !r3.Ok);
+        _latestHh = _app.Handheld.Poll();
+        _hhSlidersInitialized = false;
+        RefreshHandheldTab(_latestHh, _latest);
+    }
+
+    private void BtnHhCapA_Click(object? s, RoutedEventArgs e)
+    {
+        _app.Handheld.StartEfficiencyRecording("A", $"{_latestHh.SplW}W", _latestHh.SplW);
+        ShowToast($"Recording Slot A ({_latestHh.SplW}W) — play or idle for a few seconds, then capture Slot B.");
+        RefreshHandheldEfficiencyUi();
+    }
+
+    private void BtnHhCapB_Click(object? s, RoutedEventArgs e)
+    {
+        _app.Handheld.StartEfficiencyRecording("B", $"{_latestHh.SplW}W", _latestHh.SplW);
+        ShowToast($"Recording Slot B ({_latestHh.SplW}W) — comparing live against Slot A.");
+        RefreshHandheldEfficiencyUi();
+    }
+
+    private void BtnHhCapStop_Click(object? s, RoutedEventArgs e)
+    {
+        _app.Handheld.StopEfficiencyRecording();
+        ShowToast("Stopped efficiency capture.");
+        RefreshHandheldEfficiencyUi();
+    }
 }

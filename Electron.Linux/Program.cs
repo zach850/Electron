@@ -16,8 +16,41 @@ internal sealed class Program
     {
         if (args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
             return RunStressSelfTest();
+        if (args.Any(a => a.Equals("--probe", StringComparison.OrdinalIgnoreCase)))
+            return RunLiveHardwareProbe();
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        return 0;
+    }
+
+    /// <summary>
+    /// Read-only live hardware diagnostic probe (zero sysfs writes) — verifies every Linux &amp; Handheld service on real hardware.
+    /// </summary>
+    private static int RunLiveHardwareProbe()
+    {
+        Console.WriteLine("=== Electron.Linux Live Hardware Probe (Read-Only) ===");
+        var cpu = new LinuxCpuSensorService();
+        using var hh = new LinuxHandheldService();
+        using var gpu = new LinuxGpuService(cpu, handheld: hh);
+        using var fans = new LinuxHwmonFanService();
+        var specs = new LinuxHardwareSpecsService().GetSpecs();
+        var health = new LinuxHealthAuditService(gpu, hh).RunAudit();
+        var (games, ues) = new LinuxGameScannerService().ScanAll();
+
+        var g = gpu.Poll();
+        var h = hh.Poll();
+
+        Console.WriteLine($"OS / Kernel : {specs.OsDistro} | {specs.KernelVersion}");
+        Console.WriteLine($"CPU / RAM   : {specs.CpuModel} ({specs.PhysicalCores}C/{specs.LogicalThreads}T) | {specs.RamTotalGb:F1} GB");
+        Console.WriteLine($"GPU         : {g.GpuName} ({g.GpuVendor}) | {g.CoreClockMhz}/{g.CoreClockMaxMhz} MHz | {g.TempC}°C | {g.PowerDrawW:F1}W / {g.PowerLimitW}W ({gpu.PowerMinW}-{gpu.PowerMaxW}W) | OD={gpu.IsAmdOverdriveEnabled}");
+        Console.WriteLine($"Handheld    : IsHandheld={h.IsHandheld} | {h.DeviceName} | Backend={h.Backend} | SPL={h.SplW}W ({h.SplMinW}-{h.SplMaxW}W) SPPT={h.SpptW}W FPPT={h.FpptW}W");
+        Console.WriteLine($"Battery     : {h.BatteryPct}% ({h.BatteryStatus}, AC={h.OnAcPower}) | Health={h.BatteryHealthPct:F1}% ({h.EnergyFullWh:F1}/{h.EnergyDesignWh:F1} Wh) | Est={h.EstimatedMinutesRemaining}m | Limit={h.ChargeLimitPct}%");
+        Console.WriteLine($"EC Fans     : {h.Fan1Label}={h.Fan1Rpm} RPM, {h.Fan2Label}={h.Fan2Rpm} RPM | 8-pt EC Supported={h.SupportsHardwareFanCurve} Enabled={h.HardwareFanCurveEnabled}");
+        Console.WriteLine($"CPU Control : Driver={h.CpuDriver} | Boost={h.CpuBoostEnabled} | EPP={h.CpuEpp} | GPU Clock Range={h.GpuClockMinRangeMhz}-{h.GpuClockMaxRangeMhz} MHz ({h.GpuClockMode})");
+        Console.WriteLine($"Health Score: {health.Score}/100 ({health.Items.Count} checks)");
+        foreach (var it in health.Items)
+            Console.WriteLine($"  [{it.Status.ToUpperInvariant(),-7}] {it.Title}: {it.CurrentValue}");
+        Console.WriteLine($"Games Found : {games.Count} games, {ues.Count} Proton UE configs | hwmon fans={fans.GetChannelsSnapshot().Count}");
         return 0;
     }
 
@@ -264,6 +297,207 @@ internal sealed class Program
             pg.SetAssignedProfileId(cp!, "custom-deleted-id");
             Assert(pg.GetAssignedProfileId(cp!) == "stock", "Orphaned deleted custom profile safely falls back to Stock");
             pg.SetAssignedProfileId(cp!, "stock"); // clean up store
+
+            // 8. ROG Xbox Ally X Handheld Engine (asus-armoury, 8-pt EC fans, BAT0/AC0, amd-pstate-epp, amdgpu OD_RANGE, A/B diff)
+            string fakeSys = Path.Combine(tmp, "sys");
+            string dmiDir = Path.Combine(fakeSys, "devices", "virtual", "dmi", "id");
+            string armouryDir = Path.Combine(fakeSys, "class", "firmware-attributes", "asus-armoury", "attributes");
+            string ppDir = Path.Combine(fakeSys, "class", "platform-profile", "platform-profile-1");
+            string hhHw10 = Path.Combine(fakeSys, "class", "hwmon", "hwmon10");
+            string hhHw11 = Path.Combine(fakeSys, "class", "hwmon", "hwmon11");
+            string batDir = Path.Combine(fakeSys, "class", "power_supply", "BAT0");
+            string acDir = Path.Combine(fakeSys, "class", "power_supply", "AC0");
+            string cpuFreqRoot = Path.Combine(fakeSys, "devices", "system", "cpu", "cpufreq");
+            string cpu0Freq = Path.Combine(fakeSys, "devices", "system", "cpu", "cpu0", "cpufreq");
+            string hhDrmDev = Path.Combine(fakeSys, "class", "drm", "card1", "device");
+            string hhDrmHw = Path.Combine(hhDrmDev, "hwmon", "hwmon8");
+
+            foreach (string d in new[] { dmiDir, Path.Combine(armouryDir, "ppt_pl1_spl"), Path.Combine(armouryDir, "ppt_pl2_sppt"),
+                Path.Combine(armouryDir, "ppt_pl3_fppt"), Path.Combine(armouryDir, "boot_sound"), Path.Combine(armouryDir, "mcu_powersave"),
+                ppDir, hhHw10, hhHw11, batDir, acDir, cpuFreqRoot, cpu0Freq, hhDrmHw })
+                Directory.CreateDirectory(d);
+
+            File.WriteAllText(Path.Combine(dmiDir, "product_name"), "ROG Xbox Ally X RC73XA_RC73XA\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "min_value"), "7\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "max_value"), "35\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value"), "25\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl2_sppt", "min_value"), "14\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl2_sppt", "max_value"), "45\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl2_sppt", "current_value"), "35\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl3_fppt", "min_value"), "19\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl3_fppt", "max_value"), "55\n");
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl3_fppt", "current_value"), "45\n");
+            File.WriteAllText(Path.Combine(armouryDir, "boot_sound", "current_value"), "1\n");
+            File.WriteAllText(Path.Combine(armouryDir, "mcu_powersave", "current_value"), "1\n");
+
+            File.WriteAllText(Path.Combine(ppDir, "name"), "asus-wmi\n");
+            File.WriteAllText(Path.Combine(ppDir, "profile"), "balanced\n");
+            File.WriteAllText(Path.Combine(ppDir, "choices"), "quiet balanced performance\n");
+
+            File.WriteAllText(Path.Combine(hhHw10, "name"), "asus\n");
+            File.WriteAllText(Path.Combine(hhHw10, "fan1_input"), "3200\n");
+            File.WriteAllText(Path.Combine(hhHw10, "fan2_input"), "3150\n");
+            File.WriteAllText(Path.Combine(hhHw10, "fan1_label"), "cpu_fan\n");
+            File.WriteAllText(Path.Combine(hhHw10, "fan2_label"), "gpu_fan\n");
+
+            File.WriteAllText(Path.Combine(hhHw11, "name"), "asus_custom_fan_curve\n");
+            File.WriteAllText(Path.Combine(hhHw11, "pwm1_enable"), "2\n");
+            File.WriteAllText(Path.Combine(hhHw11, "pwm2_enable"), "2\n");
+            for (int pt = 1; pt <= 8; pt++)
+            {
+                File.WriteAllText(Path.Combine(hhHw11, $"pwm1_auto_point{pt}_temp"), $"{40 + pt * 5}\n");
+                File.WriteAllText(Path.Combine(hhHw11, $"pwm1_auto_point{pt}_pwm"), $"{pt * 25}\n");
+                File.WriteAllText(Path.Combine(hhHw11, $"pwm2_auto_point{pt}_temp"), $"{40 + pt * 5}\n");
+                File.WriteAllText(Path.Combine(hhHw11, $"pwm2_auto_point{pt}_pwm"), $"{pt * 25}\n");
+            }
+
+            File.WriteAllText(Path.Combine(batDir, "capacity"), "80\n");
+            File.WriteAllText(Path.Combine(batDir, "status"), "Discharging\n");
+            File.WriteAllText(Path.Combine(batDir, "power_now"), "20000000\n"); // 20W
+            File.WriteAllText(Path.Combine(batDir, "energy_now"), "60000000\n"); // 60 Wh -> 180 min
+            File.WriteAllText(Path.Combine(batDir, "energy_full"), "76000000\n"); // 76 Wh
+            File.WriteAllText(Path.Combine(batDir, "energy_full_design"), "80000000\n"); // 80 Wh -> 95% health
+            File.WriteAllText(Path.Combine(batDir, "charge_control_end_threshold"), "100\n");
+            File.WriteAllText(Path.Combine(acDir, "online"), "0\n");
+
+            File.WriteAllText(Path.Combine(cpuFreqRoot, "boost"), "1\n");
+            File.WriteAllText(Path.Combine(cpu0Freq, "scaling_driver"), "amd-pstate-epp\n");
+            File.WriteAllText(Path.Combine(cpu0Freq, "energy_performance_preference"), "balance_performance\n");
+            File.WriteAllText(Path.Combine(cpu0Freq, "energy_performance_available_preferences"), "default performance balance_performance balance_power power\n");
+
+            File.WriteAllText(Path.Combine(hhDrmDev, "vendor"), "0x1002\n");
+            File.WriteAllText(Path.Combine(hhDrmDev, "power_dpm_force_performance_level"), "auto\n");
+            File.WriteAllText(Path.Combine(hhDrmDev, "pp_od_clk_voltage"), "OD_SCLK:\n0: 600Mhz\n1: 2900Mhz\nOD_RANGE:\nSCLK: 600Mhz 2900Mhz\n");
+            File.WriteAllText(Path.Combine(hhDrmHw, "power1_average"), "14500000\n");
+            File.WriteAllText(Path.Combine(hhDrmHw, "temp1_input"), "58000\n");
+
+            string hhCfgDir = Path.Combine(tmp, "hh-cfg");
+            using var hh = new LinuxHandheldService(sysRootOverride: fakeSys, configDirOverride: hhCfgDir);
+            var hhSnap = hh.Poll();
+            Assert(hh.IsHandheld && hh.Backend == "ASUS Armoury" && hh.SplMinW == 7 && hh.SplMaxW == 35 && hh.GpuClockMaxRangeMhz == 2900,
+                $"Ally X detected cleanly ({hh.DeviceName}, {hh.Backend}, {hh.SplMinW}–{hh.SplMaxW}W, GPU {hh.GpuClockMinRangeMhz}–{hh.GpuClockMaxRangeMhz} MHz)");
+            Assert(hhSnap.BatteryPct == 80 && Math.Abs(hhSnap.BatteryHealthPct - 95.0) < 0.2 && hhSnap.EstimatedMinutesRemaining == 180,
+                $"Battery analytics accurate ({hhSnap.BatteryPct}%, Health {hhSnap.BatteryHealthPct}%, Est {hhSnap.EstimatedMinutesRemaining} min)");
+            Assert(hhSnap.Fan1Rpm == 3200 && hhSnap.Fan2Rpm == 3150 && hhSnap.SupportsHardwareFanCurve,
+                $"ASUS dual EC fans discovered ({hhSnap.Fan1Label} {hhSnap.Fan1Rpm} RPM, {hhSnap.Fan2Label} {hhSnap.Fan2Rpm} RPM)");
+
+            // Apply Silent preset -> verifies thermal profile + SPL/SPPT/FPPT + CPU boost=0 + EPP=power + 8-pt EC fan curve
+            var silentRes = hh.ApplyPreset("silent", onAcOverride: false);
+            Assert(silentRes.Ok &&
+                   File.ReadAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value")).Trim() == "10" &&
+                   File.ReadAllText(Path.Combine(cpuFreqRoot, "boost")).Trim() == "0" &&
+                   File.ReadAllText(Path.Combine(cpu0Freq, "energy_performance_preference")).Trim() == "power" &&
+                   File.ReadAllText(Path.Combine(hhHw11, "pwm1_enable")).Trim() == "1",
+                "Silent preset applied SPL=10W, CPU Boost=OFF, EPP=power & 8-point EC fan curve");
+
+            // Verify thermal safety floor on unsafe user fan curve (0% at 92°C must be clamped >= 70%!)
+            var unsafeCurve = Enumerable.Range(0, 8).Select(i => new HandheldFanPoint { TempC = 40 + i * 8, Pct = 5 }).ToList();
+            var safeCurve = LinuxHandheldService.Sanitize8PointCurve(unsafeCurve);
+            Assert(safeCurve.Count == 8 && safeCurve.Last().Pct >= 70 && safeCurve.Zip(safeCurve.Skip(1)).All(p => p.Second.TempC >= p.First.TempC && p.Second.Pct >= p.First.Pct),
+                "8-point EC fan curve safety validator enforced monotonic temps & >=70% thermal floor at >=90°C");
+
+            // Restore EC fans to Auto -> pwm1_enable & pwm2_enable return to "2"
+            var autoFanRes = hh.RestoreHardwareFanAuto();
+            Assert(autoFanRes.Ok &&
+                   File.ReadAllText(Path.Combine(hhHw11, "pwm1_enable")).Trim() == "2" &&
+                   File.ReadAllText(Path.Combine(hhHw11, "pwm2_enable")).Trim() == "2",
+                "Hardware 8-point EC fan curve cleanly restored to ASUS Factory Auto (enable=2)");
+
+            // GPU Clock Pin & Dynamic Auto reset
+            var pinRes = hh.SetGpuClockRange(1800, 1800);
+            Assert(pinRes.Ok && File.ReadAllText(Path.Combine(hhDrmDev, "power_dpm_force_performance_level")).Trim() == "manual",
+                "AMD APU GPU clock pin wrote manual mode & pp_od_clk_voltage cleanly");
+            var autoClkRes = hh.SetGpuClockRange(0, 0);
+            Assert(autoClkRes.Ok && File.ReadAllText(Path.Combine(hhDrmDev, "power_dpm_force_performance_level")).Trim() == "auto",
+                "AMD APU GPU clock restored to Dynamic Auto");
+
+            // Battery Care 80% & AC/Battery Auto-Switch test
+            var careRes = hh.SetChargeLimit(80);
+            Assert(careRes.Ok && File.ReadAllText(Path.Combine(batDir, "charge_control_end_threshold")).Trim() == "80",
+                "Battery Care 80% threshold written & saved to shared handheld.json");
+            hh.Settings.AcProfile.SplW = 30;
+            hh.Settings.AcAutoSwitch = true;
+            File.WriteAllText(Path.Combine(acDir, "online"), "1\n");
+            hh.Poll(); // triggers AC plug-in transition -> applies 30W AcProfile!
+            Assert(File.ReadAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value")).Trim() == "30",
+                "AC/Battery Auto-Switch automatically boosted SPL to 30W on USB-C plug-in");
+
+            // LinuxGpuService APU sync test (reads 7–35W & 2900 MHz from handheld instead of 220W/2400 MHz)
+            using var apuGpu = new LinuxGpuService(cpu, drmRootOverride: Path.Combine(fakeSys, "class", "drm"), handheld: hh);
+            Assert(apuGpu.PowerMinW == 7 && apuGpu.PowerMaxW == 35 && apuGpu.MaxClockMhz == 2900,
+                $"LinuxGpuService synced handheld APU bounds ({apuGpu.PowerMinW}–{apuGpu.PowerMaxW}W, {apuGpu.MaxClockMhz} MHz)");
+
+            // A/B Efficiency Diff test
+            hh.StartEfficiencyRecording("A", "10W Silent", 10);
+            hh.RecordEfficiencyTick(new HandheldTelemetrySnapshot { OnAcPower = false, BatteryDrawW = 14.0, ApuPowerW = 10.0, EnergyFullWh = 80.0 }, 56, 54);
+            hh.StartEfficiencyRecording("B", "25W Perf", 25);
+            hh.RecordEfficiencyTick(new HandheldTelemetrySnapshot { OnAcPower = false, BatteryDrawW = 32.0, ApuPowerW = 25.0, EnergyFullWh = 80.0 }, 74, 71);
+            hh.StopEfficiencyRecording();
+            string diff = hh.GetEfficiencyDiffSummary();
+            Assert(diff.Contains("+18.0W") && diff.Contains("-193 min"), $"A/B Efficiency Diff computed real wattage & battery delta ({diff})");
+
+            // Shared handheld.json round-trip test
+            Assert(File.Exists(hh.ConfigPath) && File.ReadAllText(hh.ConfigPath).Contains("\"chargeLimitPct\": 80"),
+                "Shared ~/.config/electron/handheld.json persisted cleanly for Electron.Decky sync");
+
+            // 9. Adversarial & Edge-Case Stress Tests (corrupted JSON, null fields, empty /sys, 200-op fuzz)
+            string corruptCfgDir = Path.Combine(tmp, "corrupt-cfg");
+            Directory.CreateDirectory(corruptCfgDir);
+            File.WriteAllText(Path.Combine(corruptCfgDir, "handheld.json"), "{ invalid json !!!");
+            using (var hhCorrupt = new LinuxHandheldService(sysRootOverride: fakeSys, configDirOverride: corruptCfgDir))
+            {
+                var snapC = hhCorrupt.Poll();
+                Assert(snapC.IsHandheld && hhCorrupt.Settings.FanCurve.Fan1Points.Count == 8,
+                    "Corrupted handheld.json recovered cleanly to safe defaults");
+            }
+
+            File.WriteAllText(Path.Combine(corruptCfgDir, "handheld.json"),
+                "{\"batteryProfile\":null,\"acProfile\":null,\"fanCurve\":null,\"perGameProfiles\":null}");
+            using (var hhNull = new LinuxHandheldService(sysRootOverride: fakeSys, configDirOverride: corruptCfgDir))
+            {
+                var snapN = hhNull.Poll();
+                Assert(hhNull.Settings.BatteryProfile != null && hhNull.Settings.FanCurve != null && hhNull.Settings.FanCurve.Fan1Points.Count == 8,
+                    "Null-field handheld.json sanitized cleanly without NullReferenceException");
+            }
+
+            string emptySys = Path.Combine(tmp, "empty-sys");
+            Directory.CreateDirectory(emptySys);
+            using (var hhEmpty = new LinuxHandheldService(sysRootOverride: emptySys, configDirOverride: Path.Combine(tmp, "empty-cfg")))
+            {
+                var snapE = hhEmpty.Poll();
+                Assert(!snapE.IsHandheld && !snapE.HasBattery && snapE.EstimatedMinutesRemaining == 0,
+                    "Empty/desktop /sys handled safely with zero exceptions");
+            }
+
+            // Extreme TDP bounds & 200-operation randomized stress fuzz
+            var rng = new Random(42);
+            bool fuzzOk = true;
+            string[] presets = { "silent", "balanced", "performance", "turbo" };
+            string[] fanPresets = { "auto", "whisper", "balanced", "cool", "max" };
+            for (int step = 0; step < 200; step++)
+            {
+                int op = rng.Next(6);
+                if (op == 0) fuzzOk &= hh.SetTdp(rng.Next(-50, 120), rng.Next(-10, 150), rng.Next(-10, 200)).Ok;
+                else if (op == 1) fuzzOk &= hh.ApplyPreset(presets[rng.Next(presets.Length)]).Ok;
+                else if (op == 2) fuzzOk &= hh.ApplyHardwareFanPreset(fanPresets[rng.Next(fanPresets.Length)]).Ok;
+                else if (op == 3)
+                {
+                    int clk = rng.Next(2) == 0 ? 0 : rng.Next(400, 3500);
+                    fuzzOk &= hh.SetGpuClockRange(clk, clk).Ok;
+                }
+                else if (op == 4)
+                {
+                    File.WriteAllText(Path.Combine(acDir, "online"), rng.Next(2).ToString() + "\n");
+                    hh.Poll();
+                }
+                else
+                {
+                    fuzzOk &= hh.SetChargeLimit(rng.Next(20, 150)).Ok;
+                }
+            }
+            int finalSpl = hh.ReadCurrentSplW();
+            Assert(fuzzOk && finalSpl >= 7 && finalSpl <= 35,
+                $"200-operation randomized handheld stress fuzz passed (final SPL={finalSpl}W, always clamped 7–35W)");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

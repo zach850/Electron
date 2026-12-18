@@ -68,6 +68,7 @@ public sealed class LinuxGpuService : IDisposable
     [DllImport(NvmlLib)] private static extern int nvmlDeviceSetClockOffsets(IntPtr device, ref NvmlClockOffset info);
 
     private readonly LinuxCpuSensorService _cpu;
+    private readonly LinuxHandheldService? _handheld;
     private bool _nvmlReady;
     private IntPtr _nvDevice;
     private uint _nvNumFans = 1;
@@ -101,9 +102,10 @@ public sealed class LinuxGpuService : IDisposable
     public int ActiveClockCapMhz => _activeClockCapMhz;
     public int ActiveMemOffsetMhz => _activeMemOffsetMhz;
 
-    public LinuxGpuService(LinuxCpuSensorService cpu, string? drmRootOverride = null)
+    public LinuxGpuService(LinuxCpuSensorService cpu, string? drmRootOverride = null, LinuxHandheldService? handheld = null)
     {
         _cpu = cpu;
+        _handheld = handheld;
         if (drmRootOverride == null)
             TryInitNvidia();
         if (!_nvmlReady)
@@ -197,19 +199,41 @@ public sealed class LinuxGpuService : IDisposable
             GpuName = _drmGpuName;
             DriverVersion = ReadLinuxKernelRelease();
 
+            bool hasHwmonPowerCap = false;
             if (!string.IsNullOrEmpty(_drmHwmonDir))
             {
                 if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_default"), out double defW) && defW > 0)
+                {
                     PowerDefaultW = (int)Math.Round(defW);
+                    hasHwmonPowerCap = true;
+                }
                 if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_min"), out double minW) && minW > 0)
                     PowerMinW = (int)Math.Round(minW);
                 if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap_max"), out double maxW) && maxW > 0)
+                {
                     PowerMaxW = (int)Math.Round(maxW);
+                    hasHwmonPowerCap = true;
+                }
                 if (PowerDefaultW <= 0 && PowerMaxW > 0) PowerDefaultW = PowerMaxW;
+            }
+
+            // On handheld AMD APUs (e.g. ROG Ally X), amdgpu hwmon has no discrete power1_cap —
+            // sync real APU TDP bounds from LinuxHandheldService instead of desktop 220W defaults!
+            if (!hasHwmonPowerCap && _handheld != null && _handheld.SupportsTdpControl)
+            {
+                PowerMinW = _handheld.SplMinW;
+                PowerDefaultW = _handheld.SplMaxW;
+                PowerMaxW = _handheld.SplMaxW;
             }
 
             string odPath = Path.Combine(bestDev, "pp_od_clk_voltage");
             IsAmdOverdriveEnabled = _drmVendor == "AMD" && File.Exists(odPath);
+            if (IsAmdOverdriveEnabled)
+            {
+                int parsedMax = ReadAmdOdMaxSclkMhz(odPath);
+                if (parsedMax > 0) _drmMaxClockMhz = parsedMax;
+                else if (_handheld != null && _handheld.GpuClockMaxRangeMhz > 0) _drmMaxClockMhz = _handheld.GpuClockMaxRangeMhz;
+            }
             MaxClockMhz = _drmMaxClockMhz;
         }
         catch { }
@@ -319,6 +343,8 @@ public sealed class LinuxGpuService : IDisposable
 
                 if (ReadMicroFile(Path.Combine(_drmHwmonDir, "power1_cap"), out double pCap) && pCap > 0)
                     limW = (int)Math.Round(pCap);
+                else if (_handheld != null && _handheld.SupportsTdpControl)
+                    limW = _handheld.ReadCurrentSplW();
 
                 int pwm = ReadIntFile(Path.Combine(_drmHwmonDir, "pwm1"));
                 fanPct = (int)Math.Clamp(Math.Round(pwm * 100.0 / 255.0), 0, 100);
@@ -681,6 +707,27 @@ public sealed class LinuxGpuService : IDisposable
                     if (tok.EndsWith("Mhz", StringComparison.OrdinalIgnoreCase) && int.TryParse(tok[..^3], out int m))
                         return m;
                 }
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    private static int ReadAmdOdMaxSclkMhz(string odPath)
+    {
+        try
+        {
+            foreach (string line in File.ReadLines(odPath))
+            {
+                if (!line.TrimStart().StartsWith("SCLK:", StringComparison.OrdinalIgnoreCase)) continue;
+                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                int maxFound = 0;
+                foreach (string tok in parts)
+                {
+                    if (tok.EndsWith("Mhz", StringComparison.OrdinalIgnoreCase) && int.TryParse(tok[..^3], out int m) && m > maxFound)
+                        maxFound = m;
+                }
+                if (maxFound > 0) return maxFound;
             }
         }
         catch { }

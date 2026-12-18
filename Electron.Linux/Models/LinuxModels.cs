@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace ElectronLinux.Models;
 
@@ -180,4 +181,174 @@ public sealed class LinuxAppSettings
     public FanCurveConfig GpuFanCurve { get; set; } = new();
     public PcFanConfig PcFans { get; set; } = new();
     public MangoHudSettings MangoHud { get; set; } = new();
+}
+
+// ==================== HANDHELD GAMING MODELS (SHARED WITH ELECTRON.DECKY) ====================
+
+public sealed class HandheldFanPoint
+{
+    [JsonPropertyName("tempC")] public int TempC { get; set; }
+    [JsonPropertyName("pct")] public int Pct { get; set; }
+}
+
+public sealed class HandheldFanCurveConfig
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("preset")] public string Preset { get; set; } = "auto"; // auto | whisper | balanced | cool | max | custom
+    [JsonPropertyName("linked")] public bool Linked { get; set; } = true;
+    [JsonPropertyName("fan1Points")] public List<HandheldFanPoint> Fan1Points { get; set; } = new();
+    [JsonPropertyName("fan2Points")] public List<HandheldFanPoint> Fan2Points { get; set; } = new();
+}
+
+public sealed class HandheldPowerProfile
+{
+    [JsonPropertyName("presetId")] public string PresetId { get; set; } = "balanced";
+    [JsonPropertyName("splW")] public int SplW { get; set; } = 17;
+    [JsonPropertyName("spptW")] public int SpptW { get; set; } = 22;
+    [JsonPropertyName("fpptW")] public int FpptW { get; set; } = 25;
+    [JsonPropertyName("thermalProfile")] public string ThermalProfile { get; set; } = "balanced"; // quiet | balanced | performance
+    [JsonPropertyName("cpuBoost")] public bool CpuBoost { get; set; } = true;
+    [JsonPropertyName("cpuEpp")] public string CpuEpp { get; set; } = "balance_performance";
+    [JsonPropertyName("gpuClockMinMhz")] public int GpuClockMinMhz { get; set; } // 0 = auto
+    [JsonPropertyName("gpuClockMaxMhz")] public int GpuClockMaxMhz { get; set; } // 0 = auto
+    [JsonPropertyName("fanPreset")] public string FanPreset { get; set; } = "auto";
+}
+
+public sealed class HandheldGameProfile
+{
+    [JsonPropertyName("appId")] public string AppId { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("batteryProfile")] public HandheldPowerProfile BatteryProfile { get; set; } = new();
+    [JsonPropertyName("acProfile")] public HandheldPowerProfile AcProfile { get; set; } = new()
+    {
+        PresetId = "performance",
+        SplW = 25,
+        SpptW = 30,
+        FpptW = 35,
+        ThermalProfile = "performance",
+        CpuBoost = true,
+        CpuEpp = "performance",
+        FanPreset = "balanced"
+    };
+}
+
+public sealed class HandheldSettings
+{
+    [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 1;
+    [JsonPropertyName("acAutoSwitch")] public bool AcAutoSwitch { get; set; } = true;
+    [JsonPropertyName("chargeLimitPct")] public int ChargeLimitPct { get; set; } = 80;
+    [JsonPropertyName("bootSound")] public bool BootSound { get; set; } = true;
+    [JsonPropertyName("mcuPowersave")] public bool McuPowersave { get; set; } = true;
+    [JsonPropertyName("batteryProfile")] public HandheldPowerProfile BatteryProfile { get; set; } = new()
+    {
+        PresetId = "balanced",
+        SplW = 17,
+        SpptW = 22,
+        FpptW = 25,
+        ThermalProfile = "balanced",
+        CpuBoost = true,
+        CpuEpp = "balance_power",
+        FanPreset = "auto"
+    };
+    [JsonPropertyName("acProfile")] public HandheldPowerProfile AcProfile { get; set; } = new()
+    {
+        PresetId = "performance",
+        SplW = 25,
+        SpptW = 35,
+        FpptW = 45,
+        ThermalProfile = "performance",
+        CpuBoost = true,
+        CpuEpp = "balance_performance",
+        FanPreset = "auto"
+    };
+    [JsonPropertyName("fanCurve")] public HandheldFanCurveConfig FanCurve { get; set; } = new();
+    [JsonPropertyName("perGameProfiles")] public Dictionary<string, HandheldGameProfile> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class HandheldPresetDefinition
+{
+    public string Id { get; init; } = "balanced";
+    public string Name { get; init; } = "Balanced";
+    public string Tagline { get; init; } = "";
+    public int SplW { get; init; } = 17;
+    public int SpptW { get; init; } = 22;
+    public int FpptW { get; init; } = 25;
+    public string ThermalProfile { get; init; } = "balanced";
+    public bool CpuBoost { get; init; } = true;
+    public string CpuEpp { get; init; } = "balance_performance";
+    public string FanPreset { get; init; } = "auto";
+    public string AccentHex { get; init; } = "#34D399";
+}
+
+public sealed class HandheldEfficiencySlot
+{
+    public string Label { get; set; } = "";
+    public int TargetSplW { get; set; }
+    public double AvgApuW { get; set; }
+    public double AvgSystemW { get; set; }
+    public double AvgCpuTempC { get; set; }
+    public double AvgGpuTempC { get; set; }
+    public int EstBatteryMinutes { get; set; }
+    public int Samples { get; set; }
+}
+
+public sealed class HandheldTelemetrySnapshot
+{
+    public bool IsHandheld { get; init; }
+    public string DeviceName { get; init; } = "";
+    public string Backend { get; init; } = "None"; // ASUS Armoury | ASUS WMI | Steam Deck | RyzenAdj | None
+    public bool SupportsTdpControl { get; init; }
+
+    public int SplW { get; init; }
+    public int SpptW { get; init; }
+    public int FpptW { get; init; }
+    public int SplMinW { get; init; } = 7;
+    public int SplMaxW { get; init; } = 35;
+    public int SpptMinW { get; init; } = 14;
+    public int SpptMaxW { get; init; } = 45;
+    public int FpptMinW { get; init; } = 19;
+    public int FpptMaxW { get; init; } = 55;
+
+    public string ThermalProfile { get; init; } = "balanced";
+    public List<string> AvailableThermalProfiles { get; init; } = new();
+
+    public bool HasBattery { get; init; }
+    public bool OnAcPower { get; init; }
+    public int BatteryPct { get; init; }
+    public string BatteryStatus { get; init; } = "Unknown";
+    public double BatteryDrawW { get; init; }
+    public double ApuPowerW { get; init; }
+    public double BatteryHealthPct { get; init; }
+    public double EnergyNowWh { get; init; }
+    public double EnergyFullWh { get; init; }
+    public double EnergyDesignWh { get; init; }
+    public int EstimatedMinutesRemaining { get; init; }
+
+    public bool SupportsChargeLimit { get; init; }
+    public int ChargeLimitPct { get; init; } = 100;
+    public bool SupportsBootSound { get; init; }
+    public bool BootSound { get; init; } = true;
+    public bool SupportsMcuPowersave { get; init; }
+    public bool McuPowersave { get; init; } = true;
+
+    public string CpuDriver { get; init; } = "";
+    public bool CpuBoostEnabled { get; init; } = true;
+    public string CpuEpp { get; init; } = "";
+    public List<string> AvailableCpuEpps { get; init; } = new();
+
+    public int GpuClockMinRangeMhz { get; init; } = 600;
+    public int GpuClockMaxRangeMhz { get; init; } = 2900;
+    public int GpuClockLockedMinMhz { get; init; }
+    public int GpuClockLockedMaxMhz { get; init; }
+    public string GpuClockMode { get; init; } = "auto"; // auto | manual
+
+    public int Fan1Rpm { get; init; }
+    public int Fan2Rpm { get; init; }
+    public string Fan1Label { get; init; } = "CPU Fan";
+    public string Fan2Label { get; init; } = "GPU Fan";
+    public bool SupportsHardwareFanCurve { get; init; }
+    public bool HardwareFanCurveEnabled { get; init; }
+    public List<HandheldFanPoint> ActiveFan1Curve { get; init; } = new();
+    public List<HandheldFanPoint> ActiveFan2Curve { get; init; } = new();
 }

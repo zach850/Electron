@@ -10,6 +10,7 @@ public partial class App : Application
 {
     public LinuxSettingsStore Store { get; private set; } = null!;
     public LinuxCpuSensorService CpuSensors { get; private set; } = null!;
+    public LinuxHandheldService Handheld { get; private set; } = null!;
     public LinuxGpuService Gpu { get; private set; } = null!;
     public LinuxHwmonFanService PcFans { get; private set; } = null!;
     public LinuxMangoHudService MangoHud { get; private set; } = null!;
@@ -27,11 +28,12 @@ public partial class App : Application
     {
         Store = new LinuxSettingsStore();
         CpuSensors = new LinuxCpuSensorService();
-        Gpu = new LinuxGpuService(CpuSensors);
+        Handheld = new LinuxHandheldService();
+        Gpu = new LinuxGpuService(CpuSensors, handheld: Handheld);
         PcFans = new LinuxHwmonFanService();
         MangoHud = new LinuxMangoHudService();
         GameScanner = new LinuxGameScannerService();
-        HealthAudit = new LinuxHealthAuditService(Gpu);
+        HealthAudit = new LinuxHealthAuditService(Gpu, Handheld);
         HardwareSpecs = new LinuxHardwareSpecsService();
         PerGameProfiles = new LinuxPerGameProfileService(Gpu, Store, appliedId =>
         {
@@ -78,5 +80,6 @@ public partial class App : Application
         try { Gpu?.RestoreGpuBiosFan(); } catch { }
         try { Gpu?.Dispose(); } catch { }
         try { PcFans?.Dispose(); } catch { }
+        try { Handheld?.Dispose(); } catch { }
     }
 }

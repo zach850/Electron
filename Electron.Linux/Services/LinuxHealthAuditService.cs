@@ -14,10 +14,12 @@ namespace ElectronLinux.Services;
 public sealed class LinuxHealthAuditService
 {
     private readonly LinuxGpuService _gpu;
+    private readonly LinuxHandheldService? _handheld;
 
-    public LinuxHealthAuditService(LinuxGpuService gpu)
+    public LinuxHealthAuditService(LinuxGpuService gpu, LinuxHandheldService? handheld = null)
     {
         _gpu = gpu;
+        _handheld = handheld;
     }
 
     public LinuxHealthReport RunAudit()
@@ -40,32 +42,42 @@ public sealed class LinuxHealthAuditService
             CanAutoFix = !mapOk,
         });
 
-        // 2. CPU Frequency Governor
+        // 2. CPU Frequency Governor / AMD P-State EPP
+        string drv = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver");
         string gov = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
-        bool govOk = string.IsNullOrEmpty(gov) || gov is "performance" or "schedutil" or "ondemand";
+        string epp = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference");
+        bool isAmdEpp = drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase);
+        bool govOk = isAmdEpp
+            ? (string.IsNullOrEmpty(epp) || epp is "performance" or "balance_performance" or "balance_power" or "default")
+            : (string.IsNullOrEmpty(gov) || gov is "performance" or "schedutil" or "ondemand");
         if (!govOk) score -= 15;
         items.Add(new LinuxHealthItem
         {
             Id = "cpu-governor",
-            Title = "CPU Frequency Governor",
+            Title = isAmdEpp ? "AMD P-State EPP (CPU Energy Preference)" : "CPU Frequency Governor",
             Status = govOk ? "optimal" : "warn",
-            CurrentValue = string.IsNullOrEmpty(gov) ? "Kernel Default" : gov,
-            RecommendedValue = "performance / schedutil",
-            Impact = "Avoids powersave clock down-stepping that causes 1% low frametime stutters in CPU-bound games.",
+            CurrentValue = isAmdEpp ? $"{drv} • {epp}" : (string.IsNullOrEmpty(gov) ? "Kernel Default" : gov),
+            RecommendedValue = isAmdEpp ? "balance_performance / performance" : "performance / schedutil",
+            Impact = isAmdEpp
+                ? "Under amd-pstate-epp, powersave governor is normal — EPP controls boost responsiveness vs handheld battery life."
+                : "Avoids powersave clock down-stepping that causes 1% low frametime stutters in CPU-bound games.",
             CanAutoFix = !govOk,
         });
 
-        // 3. Feral GameMode
+        // 3. Feral GameMode (on handhelds with amd-pstate-epp / Gamescope, GameMode is optional)
         bool hasGameMode = LinuxMangoHudService.CommandExists("gamemoderun");
-        if (!hasGameMode) score -= 10;
+        bool isHandheld = _handheld != null && _handheld.IsHandheld;
+        if (!hasGameMode && !isHandheld) score -= 10;
         items.Add(new LinuxHealthItem
         {
             Id = "gamemode",
             Title = "Feral GameMode (Auto CPU Boost on Game Launch)",
-            Status = hasGameMode ? "optimal" : "warn",
-            CurrentValue = hasGameMode ? "Installed" : "Not installed",
-            RecommendedValue = "Installed (gamemoderun)",
-            Impact = "Automatically switches CPU governor & I/O priority while playing without modifying system defaults permanently.",
+            Status = (hasGameMode || isHandheld) ? "optimal" : "warn",
+            CurrentValue = hasGameMode ? "Installed" : (isHandheld ? "Managed by Handheld EPP / Gamescope" : "Not installed"),
+            RecommendedValue = isHandheld ? "EPP / Gamescope (or gamemoderun)" : "Installed (gamemoderun)",
+            Impact = isHandheld
+                ? "SteamOS / Bazzite Gamescope and Electron's per-game AMD EPP profiles already manage CPU boost automatically."
+                : "Automatically switches CPU governor & I/O priority while playing without modifying system defaults permanently.",
             CanAutoFix = false,
         });
 
@@ -115,6 +127,54 @@ public sealed class LinuxHealthAuditService
             CanAutoFix = cacheBig,
         });
 
+        // 7. Handheld-specific checks (ROG Ally / Ally X / Steam Deck / Legion Go)
+        if (_handheld != null && _handheld.IsHandheld)
+        {
+            var hh = _handheld.Poll();
+            bool tdpOk = hh.SupportsTdpControl;
+            items.Add(new LinuxHealthItem
+            {
+                Id = "handheld-kernel",
+                Title = $"Handheld APU Engine ({hh.DeviceName})",
+                Status = tdpOk ? "optimal" : "warn",
+                CurrentValue = tdpOk
+                    ? $"{hh.Backend} ({hh.SplMinW}–{hh.SplMaxW}W) • {(hh.SupportsHardwareFanCurve ? "8-Pt EC Fans" : "BIOS Fans")}"
+                    : "TDP interface unavailable",
+                RecommendedValue = "ASUS Armoury / Kernel TDP + EC Fan Curves",
+                Impact = "Enables zero-overhead hardware TDP tuning & 0% CPU embedded-controller fan curves.",
+                CanAutoFix = false,
+            });
+
+            if (hh.SupportsChargeLimit)
+            {
+                bool careOk = hh.ChargeLimitPct <= 90;
+                if (!careOk) score -= 5;
+                items.Add(new LinuxHealthItem
+                {
+                    Id = "battery-care",
+                    Title = "Handheld Battery Care (Charge Threshold)",
+                    Status = careOk ? "optimal" : "warn",
+                    CurrentValue = $"{hh.ChargeLimitPct}% max • Health {hh.BatteryHealthPct:F1}% ({hh.EnergyFullWh:F1}/{hh.EnergyDesignWh:F1} Wh)",
+                    RecommendedValue = "80–85% limit (prolongs lithium lifespan)",
+                    Impact = "Capping max charge below 90% drastically slows battery wear when gaming plugged in.",
+                    CanAutoFix = !careOk,
+                });
+            }
+
+            string deckyPluginDir = Path.Combine(LinuxEnvironment.GetUserHome(), "homebrew", "plugins", "Electron");
+            bool deckyInstalled = Directory.Exists(deckyPluginDir);
+            items.Add(new LinuxHealthItem
+            {
+                Id = "decky-integration",
+                Title = "Decky Loader Gaming Mode Plugin (Electron.Decky)",
+                Status = deckyInstalled ? "optimal" : "warn",
+                CurrentValue = deckyInstalled ? "Installed in ~/homebrew/plugins/Electron" : "Not deployed yet",
+                RecommendedValue = "Installed for Quick Access Menu (...) control",
+                Impact = "Gives instant in-game TDP, 8-point EC fans, per-game profiles & A/B efficiency diff inside Steam Gaming Mode.",
+                CanAutoFix = false,
+            });
+        }
+
         return new LinuxHealthReport
         {
             Score = Math.Clamp(score, 0, 100),
@@ -132,9 +192,24 @@ public sealed class LinuxHealthAuditService
         }
         if (id == "cpu-governor")
         {
+            string drv = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver");
+            if (drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunRootShell(
+                    "for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do echo balance_performance > \"$f\"; done",
+                    "Switched AMD P-State EPP on all threads to 'balance_performance'.");
+            }
             return RunRootShell(
                 "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \"$f\"; done",
                 "Switched all CPU cores to the 'performance' governor.");
+        }
+        if (id == "battery-care")
+        {
+            if (_handheld != null && LinuxEnvironment.IsRoot())
+                return _handheld.SetChargeLimit(80);
+            return RunRootShell(
+                "echo 80 > /sys/class/power_supply/BAT0/charge_control_end_threshold",
+                "Enabled 80% Battery Care charge threshold.");
         }
         if (id == "shader-cache")
         {

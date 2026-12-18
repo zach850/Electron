@@ -1,0 +1,1117 @@
+"""
+Native Linux Handheld APU Control Engine for Electron.Decky.
+
+Mirrors Electron.Linux's LinuxHandheldService and shares ~/.config/electron/handheld.json
+so Desktop Mode and Steam Gaming Mode stay 100% synchronized.
+
+Supports:
+  - ROG Ally / Ally X / ROG Xbox Ally X (asus-armoury + asus-nb-wmi + asus_custom_fan_curve)
+  - Steam Deck (amdgpu power1_cap)
+  - Legion Go / generic AMD handhelds (ryzenadj fallback)
+  - AMD P-State EPP & CPU Boost, AMD GPU Clock Pinning (pp_od_clk_voltage)
+  - Per-Game AC vs. Battery auto-profiles + Live A/B Battery-Life Efficiency Diff
+  - MangoHud handheld presets
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+FAN_CURVE_PRESETS: Dict[str, List[Dict[str, int]]] = {
+    "whisper": [
+        {"tempC": 35, "pct": 5},
+        {"tempC": 48, "pct": 12},
+        {"tempC": 58, "pct": 22},
+        {"tempC": 66, "pct": 32},
+        {"tempC": 73, "pct": 44},
+        {"tempC": 80, "pct": 58},
+        {"tempC": 86, "pct": 74},
+        {"tempC": 92, "pct": 92},
+    ],
+    "balanced": [
+        {"tempC": 35, "pct": 10},
+        {"tempC": 46, "pct": 20},
+        {"tempC": 56, "pct": 32},
+        {"tempC": 64, "pct": 44},
+        {"tempC": 72, "pct": 58},
+        {"tempC": 79, "pct": 72},
+        {"tempC": 85, "pct": 86},
+        {"tempC": 90, "pct": 100},
+    ],
+    "cool": [
+        {"tempC": 35, "pct": 18},
+        {"tempC": 45, "pct": 30},
+        {"tempC": 55, "pct": 45},
+        {"tempC": 62, "pct": 58},
+        {"tempC": 70, "pct": 72},
+        {"tempC": 76, "pct": 84},
+        {"tempC": 82, "pct": 94},
+        {"tempC": 88, "pct": 100},
+    ],
+    "max": [
+        {"tempC": 35, "pct": 40},
+        {"tempC": 45, "pct": 55},
+        {"tempC": 55, "pct": 70},
+        {"tempC": 62, "pct": 80},
+        {"tempC": 68, "pct": 88},
+        {"tempC": 74, "pct": 95},
+        {"tempC": 80, "pct": 100},
+        {"tempC": 86, "pct": 100},
+    ],
+}
+
+
+def default_settings() -> Dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "acAutoSwitch": True,
+        "chargeLimitPct": 80,
+        "bootSound": True,
+        "mcuPowersave": True,
+        "batteryProfile": {
+            "presetId": "balanced",
+            "splW": 17,
+            "spptW": 22,
+            "fpptW": 25,
+            "thermalProfile": "balanced",
+            "cpuBoost": True,
+            "cpuEpp": "balance_power",
+            "gpuClockMinMhz": 0,
+            "gpuClockMaxMhz": 0,
+            "fanPreset": "auto",
+        },
+        "acProfile": {
+            "presetId": "performance",
+            "splW": 25,
+            "spptW": 35,
+            "fpptW": 45,
+            "thermalProfile": "performance",
+            "cpuBoost": True,
+            "cpuEpp": "balance_performance",
+            "gpuClockMinMhz": 0,
+            "gpuClockMaxMhz": 0,
+            "fanPreset": "auto",
+        },
+        "fanCurve": {
+            "enabled": False,
+            "preset": "auto",
+            "linked": True,
+            "fan1Points": copy.deepcopy(FAN_CURVE_PRESETS["balanced"]),
+            "fan2Points": copy.deepcopy(FAN_CURVE_PRESETS["balanced"]),
+        },
+        "perGameProfiles": {},
+    }
+
+
+def sanitize_8pt_curve(points: Optional[List[Dict[str, int]]]) -> List[Dict[str, int]]:
+    """Enforce strictly monotonic temps (30..95°C) and thermal safety floors (>=70% at >=90°C)."""
+    src = points if points and len(points) >= 2 else FAN_CURVE_PRESETS["balanced"]
+    pts: List[Dict[str, int]] = []
+    for i in range(8):
+        p = src[i] if i < len(src) else src[-1]
+        pts.append({"tempC": int(p.get("tempC", 50)), "pct": int(p.get("pct", 30))})
+
+    prev_t = 30
+    prev_p = 0
+    for p in pts:
+        t = max(max(30, prev_t), min(95, p["tempC"]))
+        pct = max(prev_p, min(100, p["pct"]))
+        if t >= 90 and pct < 70:
+            pct = 70
+        elif t >= 80 and pct < 45:
+            pct = 45
+        p["tempC"] = t
+        p["pct"] = pct
+        prev_t = t
+        prev_p = pct
+    return pts
+
+
+class HandheldEngine:
+    def __init__(
+        self,
+        sys_root: str = "/sys",
+        config_dir: Optional[str] = None,
+        mangohud_conf: Optional[str] = None,
+    ) -> None:
+        self.sys_root = Path(sys_root)
+        self.user_home = self._resolve_user_home()
+        self.config_dir = Path(config_dir) if config_dir else (self.user_home / ".config" / "electron")
+        self.config_path = self.config_dir / "handheld.json"
+        self.mangohud_conf = (
+            Path(mangohud_conf)
+            if mangohud_conf
+            else (self.user_home / ".config" / "MangoHud" / "MangoHud.conf")
+        )
+        self._last_mtime: float = 0.0
+
+        self.armoury_dir: Optional[Path] = None
+        self.asus_wmi_dir: Optional[Path] = None
+        self.asus_fan_hwmon: Optional[Path] = None
+        self.asus_curve_hwmon: Optional[Path] = None
+        self.k10temp_hwmon: Optional[Path] = None
+        self.battery_dir: Optional[Path] = None
+        self.ac_dir: Optional[Path] = None
+        self.drm_dev: Optional[Path] = None
+        self.drm_hwmon: Optional[Path] = None
+        self.platform_profile_file: Optional[Path] = None
+        self.platform_profile_choices: Optional[Path] = None
+
+        self.device_name: str = ""
+        self.backend: str = "None"
+        self.is_handheld: bool = False
+        self.supports_tdp: bool = False
+
+        self.spl_min, self.spl_max = 7, 35
+        self.sppt_min, self.sppt_max = 14, 45
+        self.fppt_min, self.fppt_max = 19, 55
+        self.gpu_min_mhz, self.gpu_max_mhz = 600, 2900
+        self._gpu_locked_min = 0
+        self._gpu_locked_max = 0
+
+        self.active_game_id: Optional[str] = None
+        self.active_game_name: str = ""
+        self._applied_per_game_profile: bool = False
+        self._last_ac_state: Optional[bool] = None
+
+        # A/B efficiency comparison slots
+        self.slot_a: Optional[Dict[str, Any]] = None
+        self.slot_b: Optional[Dict[str, Any]] = None
+        self.recording_slot: Optional[str] = None
+
+        self._discover_hardware()
+        self.settings = self._load_settings()
+
+    @staticmethod
+    def _resolve_user_home() -> Path:
+        for env_key in ("DECKY_USER_HOME",):
+            val = os.environ.get(env_key)
+            if val and os.path.isdir(val):
+                return Path(val)
+        sudo_user = os.environ.get("SUDO_USER") or os.environ.get("DECKY_USER")
+        if sudo_user and sudo_user != "root":
+            cand = Path("/home") / sudo_user
+            if cand.is_dir():
+                return cand
+        return Path.home()
+
+    # ==================== HARDWARE DISCOVERY ====================
+
+    def _discover_hardware(self) -> None:
+        dmi = self.sys_root / "devices" / "virtual" / "dmi" / "id"
+        self.device_name = self._read_str(dmi / "product_name") or self._read_str(dmi / "sys_vendor")
+
+        armoury = self.sys_root / "class" / "firmware-attributes" / "asus-armoury" / "attributes"
+        if (armoury / "ppt_pl1_spl").is_dir():
+            self.armoury_dir = armoury
+
+        asus_wmi = self.sys_root / "devices" / "platform" / "asus-nb-wmi"
+        if asus_wmi.is_dir():
+            self.asus_wmi_dir = asus_wmi
+
+        # hwmon scan
+        hw_root = self.sys_root / "class" / "hwmon"
+        if hw_root.is_dir():
+            for d in sorted(hw_root.iterdir()):
+                name = self._read_str(d / "name").lower()
+                if name == "asus" and ((d / "fan1_input").exists() or (d / "fan2_input").exists()):
+                    self.asus_fan_hwmon = d
+                elif name == "asus_custom_fan_curve" and (d / "pwm1_auto_point1_temp").exists():
+                    self.asus_curve_hwmon = d
+                elif name in ("k10temp", "coretemp", "zenpower"):
+                    self.k10temp_hwmon = d
+
+        # power_supply scan
+        psy_root = self.sys_root / "class" / "power_supply"
+        if psy_root.is_dir():
+            for d in sorted(psy_root.iterdir()):
+                bn = d.name.upper()
+                ptype = self._read_str(d / "type").lower()
+                if self.battery_dir is None and (bn.startswith("BAT") or ptype == "battery"):
+                    self.battery_dir = d
+                elif self.ac_dir is None and (bn.startswith("AC") or bn.startswith("ADP") or ptype == "mains"):
+                    self.ac_dir = d
+
+        # platform-profile scan
+        pp_root = self.sys_root / "class" / "platform-profile"
+        if pp_root.is_dir():
+            dirs = sorted(pp_root.iterdir())
+            pref = next((d for d in dirs if "asus" in self._read_str(d / "name").lower()), dirs[0] if dirs else None)
+            if pref and (pref / "profile").exists():
+                self.platform_profile_file = pref / "profile"
+                if (pref / "choices").exists():
+                    self.platform_profile_choices = pref / "choices"
+        if self.platform_profile_file is None:
+            legacy = self.sys_root / "firmware" / "acpi" / "platform_profile"
+            if legacy.exists():
+                self.platform_profile_file = legacy
+                ch = self.sys_root / "firmware" / "acpi" / "platform_profile_choices"
+                if ch.exists():
+                    self.platform_profile_choices = ch
+
+        # AMD DRM scan
+        drm_root = self.sys_root / "class" / "drm"
+        if drm_root.is_dir():
+            for card in sorted(drm_root.glob("card*")):
+                if "-" in card.name:
+                    continue
+                dev = card / "device"
+                if self._read_str(dev / "vendor").lower() != "0x1002":
+                    continue
+                self.drm_dev = dev
+                hw_dir = dev / "hwmon"
+                if hw_dir.is_dir():
+                    subs = sorted(hw_dir.iterdir())
+                    if subs:
+                        self.drm_hwmon = subs[0]
+                self._parse_od_range(dev / "pp_od_clk_voltage")
+                break
+
+        # Determine TDP backend and bounds
+        if self.armoury_dir:
+            self.backend = "ASUS Armoury"
+            self.supports_tdp = True
+            self.spl_min, self.spl_max = self._read_armoury_bounds("ppt_pl1_spl", 7, 35)
+            self.sppt_min, self.sppt_max = self._read_armoury_bounds("ppt_pl2_sppt", 14, 45)
+            self.fppt_min, self.fppt_max = self._read_armoury_bounds("ppt_pl3_fppt", 19, 55)
+        elif self.asus_wmi_dir and (self.asus_wmi_dir / "ppt_pl1_spl").exists():
+            self.backend = "ASUS WMI"
+            self.supports_tdp = True
+            self.spl_min, self.spl_max = 7, 30
+            self.sppt_min, self.sppt_max = 10, 43
+            self.fppt_min, self.fppt_max = 15, 53
+        elif self.drm_hwmon and (self.drm_hwmon / "power1_cap").exists():
+            self.backend = "Steam Deck"
+            self.supports_tdp = True
+            self.spl_min, self.spl_max = 3, 15
+            self.sppt_min, self.sppt_max = 3, 15
+            self.fppt_min, self.fppt_max = 3, 15
+        elif shutil.which("ryzenadj"):
+            self.backend = "RyzenAdj"
+            self.supports_tdp = True
+            self.spl_min, self.spl_max = 5, 35
+            self.sppt_min, self.sppt_max = 8, 45
+            self.fppt_min, self.fppt_max = 10, 54
+
+        low = self.device_name.lower()
+        self.is_handheld = any(
+            k in low for k in ("ally", "rc71", "rc72", "rc73", "jupiter", "galileo", "steam deck", "legion go", "ayaneo", "gpd", "claw")
+        ) or self.armoury_dir is not None or self.asus_curve_hwmon is not None
+
+    def _read_armoury_bounds(self, attr: str, fb_min: int, fb_max: int) -> Tuple[int, int]:
+        assert self.armoury_dir is not None
+        lo = self._read_int(self.armoury_dir / attr / "min_value", fb_min)
+        hi = self._read_int(self.armoury_dir / attr / "max_value", fb_max)
+        return (lo, hi) if lo > 0 and hi >= lo else (fb_min, fb_max)
+
+    def _parse_od_range(self, od_file: Path) -> None:
+        text = self._read_str(od_file)
+        m = re.search(r"SCLK:\s*(\d+)\s*Mhz\s+(\d+)\s*Mhz", text, re.IGNORECASE)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            if hi > lo:
+                self.gpu_min_mhz, self.gpu_max_mhz = lo, hi
+
+    # ==================== TELEMETRY & STATE ====================
+
+    def get_presets(self) -> List[Dict[str, Any]]:
+        def cl(v: int, lo: int, hi: int) -> int:
+            return max(lo, min(hi, v))
+
+        return [
+            {
+                "id": "silent",
+                "name": "Silent",
+                "splW": cl(10, self.spl_min, self.spl_max),
+                "spptW": cl(14, self.sppt_min, self.sppt_max),
+                "fpptW": cl(19, self.fppt_min, self.fppt_max),
+                "thermalProfile": "quiet",
+                "cpuBoost": False,
+                "cpuEpp": "power",
+                "fanPreset": "whisper",
+            },
+            {
+                "id": "balanced",
+                "name": "Balanced",
+                "splW": cl(17, self.spl_min, self.spl_max),
+                "spptW": cl(22, self.sppt_min, self.sppt_max),
+                "fpptW": cl(25, self.fppt_min, self.fppt_max),
+                "thermalProfile": "balanced",
+                "cpuBoost": True,
+                "cpuEpp": "balance_power",
+                "fanPreset": "balanced",
+            },
+            {
+                "id": "performance",
+                "name": "Perf",
+                "splW": cl(25, self.spl_min, self.spl_max),
+                "spptW": cl(35, self.sppt_min, self.sppt_max),
+                "fpptW": cl(45, self.fppt_min, self.fppt_max),
+                "thermalProfile": "performance",
+                "cpuBoost": True,
+                "cpuEpp": "balance_performance",
+                "fanPreset": "cool",
+            },
+            {
+                "id": "turbo",
+                "name": "Turbo",
+                "splW": self.spl_max,
+                "spptW": self.sppt_max,
+                "fpptW": self.fppt_max,
+                "thermalProfile": "performance",
+                "cpuBoost": True,
+                "cpuEpp": "performance",
+                "fanPreset": "cool",
+            },
+        ]
+
+    def get_state(self) -> Dict[str, Any]:
+        self._reload_if_changed()
+
+        spl, sppt, fppt = self.spl_max, self.sppt_max, self.fppt_max
+        if self.armoury_dir:
+            spl = self._read_int(self.armoury_dir / "ppt_pl1_spl" / "current_value", self.spl_max)
+            sppt = self._read_int(self.armoury_dir / "ppt_pl2_sppt" / "current_value", self.sppt_max)
+            fppt = self._read_int(self.armoury_dir / "ppt_pl3_fppt" / "current_value", self.fppt_max)
+        elif self.asus_wmi_dir:
+            spl = self._read_int(self.asus_wmi_dir / "ppt_pl1_spl", self.spl_max)
+            sppt = self._read_int(self.asus_wmi_dir / "ppt_pl2_sppt", self.sppt_max)
+            fppt = self._read_int(self.asus_wmi_dir / "ppt_fppt", self.fppt_max)
+        elif self.drm_hwmon and (self.drm_hwmon / "power1_cap").exists():
+            cap = self._read_int(self.drm_hwmon / "power1_cap", 15_000_000)
+            spl = sppt = fppt = round(cap / 1_000_000)
+
+        on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+
+        bat_pct, bat_status, bat_draw_w = 0, "Unknown", 0.0
+        e_now_wh, e_full_wh, e_des_wh, bat_health = 0.0, 0.0, 0.0, 100.0
+        charge_lim, supports_charge_lim = 100, False
+        if self.battery_dir:
+            bat_pct = self._read_int(self.battery_dir / "capacity", 0)
+            bat_status = self._read_str(self.battery_dir / "status") or "Unknown"
+            p_now = self._read_int(self.battery_dir / "power_now", 0)
+            if p_now > 0:
+                bat_draw_w = round(p_now / 1_000_000.0, 1)
+            e_now_wh = round(self._read_int(self.battery_dir / "energy_now", 0) / 1_000_000.0, 2)
+            e_full_wh = round(self._read_int(self.battery_dir / "energy_full", 0) / 1_000_000.0, 2)
+            e_des_wh = round(self._read_int(self.battery_dir / "energy_full_design", 0) / 1_000_000.0, 2)
+            if e_full_wh > 0 and e_des_wh > 0:
+                bat_health = round(min(100.0, e_full_wh * 100.0 / e_des_wh), 1)
+            t_file = self.battery_dir / "charge_control_end_threshold"
+            if t_file.exists():
+                supports_charge_lim = True
+                charge_lim = self._read_int(t_file, 100)
+
+        apu_w, gpu_temp, gpu_busy, gpu_clk = 0.0, 0, 0, 0
+        if self.drm_hwmon:
+            p_avg = self._read_int(self.drm_hwmon / "power1_average", 0) or self._read_int(self.drm_hwmon / "power1_input", 0)
+            if p_avg > 0:
+                apu_w = round(p_avg / 1_000_000.0, 1)
+            t_raw = self._read_int(self.drm_hwmon / "temp1_input", 0)
+            if t_raw > 0:
+                gpu_temp = round(t_raw / 1000.0)
+            f_raw = self._read_int(self.drm_hwmon / "freq1_input", 0)
+            if f_raw > 0:
+                gpu_clk = round(f_raw / 1_000_000.0)
+        if self.drm_dev:
+            gpu_busy = self._read_int(self.drm_dev / "gpu_busy_percent", 0)
+
+        cpu_temp = 0
+        if self.k10temp_hwmon:
+            ct = self._read_int(self.k10temp_hwmon / "temp1_input", 0)
+            if ct > 0:
+                cpu_temp = round(ct / 1000.0)
+
+        est_minutes = 0
+        if e_now_wh > 0:
+            eff_draw = bat_draw_w if (not on_ac and bat_draw_w >= 1.5) else max(6.0, apu_w + 5.5)
+            est_minutes = max(0, min(999, round((e_now_wh / eff_draw) * 60.0)))
+
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        cpu_boost = self._read_int(cpu_root / "cpufreq" / "boost", 1) == 1
+        cpu_epp = self._read_str(cpu_root / "cpu0" / "cpufreq" / "energy_performance_preference") or "balance_performance"
+        gpu_mode = self._read_str(self.drm_dev / "power_dpm_force_performance_level") if self.drm_dev else "auto"
+
+        f1_rpm = self._read_int(self.asus_fan_hwmon / "fan1_input", 0) if self.asus_fan_hwmon else 0
+        f2_rpm = self._read_int(self.asus_fan_hwmon / "fan2_input", 0) if self.asus_fan_hwmon else 0
+        ec_curve_on = bool(self.asus_curve_hwmon and self._read_int(self.asus_curve_hwmon / "pwm1_enable", 2) == 1)
+
+        supports_boot = bool(self.armoury_dir and (self.armoury_dir / "boot_sound" / "current_value").exists())
+        boot_sound = self._read_int(self.armoury_dir / "boot_sound" / "current_value", 1) == 1 if supports_boot and self.armoury_dir else True
+        supports_mcu = bool(self.armoury_dir and (self.armoury_dir / "mcu_powersave" / "current_value").exists())
+        mcu_save = self._read_int(self.armoury_dir / "mcu_powersave" / "current_value", 1) == 1 if supports_mcu and self.armoury_dir else True
+
+        per_game_enabled = False
+        if self.active_game_id:
+            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
+            per_game_enabled = bool(gp and gp.get("enabled"))
+
+        # Sample active A/B slot if recording
+        if self.recording_slot:
+            self._record_eff_sample(apu_w, bat_draw_w, on_ac, cpu_temp or gpu_temp, gpu_temp, e_full_wh or 80.0)
+
+        return {
+            "isHandheld": self.is_handheld,
+            "deviceName": self.device_name or "Linux Handheld",
+            "backend": self.backend,
+            "supportsTdp": self.supports_tdp,
+            "splW": spl,
+            "spptW": sppt,
+            "fpptW": fppt,
+            "splMinW": self.spl_min,
+            "splMaxW": self.spl_max,
+            "spptMinW": self.sppt_min,
+            "spptMaxW": self.sppt_max,
+            "fpptMinW": self.fppt_min,
+            "fpptMaxW": self.fppt_max,
+            "thermalProfile": self._read_str(self.platform_profile_file) if self.platform_profile_file else "balanced",
+            "onAcPower": on_ac,
+            "batteryPct": bat_pct,
+            "batteryStatus": bat_status,
+            "batteryDrawW": bat_draw_w,
+            "batteryHealthPct": bat_health,
+            "estimatedMinutes": est_minutes,
+            "apuPowerW": apu_w,
+            "cpuTempC": cpu_temp,
+            "gpuTempC": gpu_temp,
+            "gpuBusyPct": gpu_busy,
+            "gpuClockMhz": gpu_clk,
+            "gpuMinRangeMhz": self.gpu_min_mhz,
+            "gpuMaxRangeMhz": self.gpu_max_mhz,
+            "gpuClockMode": gpu_mode or "auto",
+            "gpuLockedMaxMhz": self._gpu_locked_max,
+            "cpuBoost": cpu_boost,
+            "cpuEpp": cpu_epp,
+            "fan1Rpm": f1_rpm,
+            "fan2Rpm": f2_rpm,
+            "supportsEcFans": self.asus_curve_hwmon is not None,
+            "ecFansEnabled": ec_curve_on,
+            "fanPreset": self.settings["fanCurve"]["preset"] if ec_curve_on else "auto",
+            "supportsChargeLimit": supports_charge_lim,
+            "chargeLimitPct": charge_lim,
+            "supportsBootSound": supports_boot,
+            "bootSound": boot_sound,
+            "supportsMcuPowersave": supports_mcu,
+            "mcuPowersave": mcu_save,
+            "acAutoSwitch": bool(self.settings.get("acAutoSwitch", True)),
+            "activeGameId": self.active_game_id,
+            "activeGameName": self.active_game_name,
+            "perGameEnabled": per_game_enabled,
+            "presets": self.get_presets(),
+            "efficiency": {
+                "recordingSlot": self.recording_slot,
+                "slotA": self.slot_a,
+                "slotB": self.slot_b,
+                "diffSummary": self.get_efficiency_diff(),
+            },
+        }
+
+    # ==================== WRITE CONTROLS ====================
+
+    def apply_preset(self, preset_id: str) -> Dict[str, Any]:
+        preset = next((p for p in self.get_presets() if p["id"] == preset_id), None)
+        if not preset:
+            return {"ok": False, "message": f"Unknown preset '{preset_id}'"}
+        prof = {
+            "presetId": preset["id"],
+            "splW": preset["splW"],
+            "spptW": preset["spptW"],
+            "fpptW": preset["fpptW"],
+            "thermalProfile": preset["thermalProfile"],
+            "cpuBoost": preset["cpuBoost"],
+            "cpuEpp": preset["cpuEpp"],
+            "gpuClockMinMhz": 0,
+            "gpuClockMaxMhz": 0,
+            "fanPreset": preset["fanPreset"],
+        }
+        return self.apply_profile(prof, save=True)
+
+    def apply_profile(self, prof: Dict[str, Any], save: bool = True) -> Dict[str, Any]:
+        if prof.get("thermalProfile"):
+            self.set_thermal_profile(str(prof["thermalProfile"]))
+        tdp_res = self.set_tdp(int(prof["splW"]), int(prof.get("spptW", prof["splW"] + 5)), int(prof.get("fpptW", prof["splW"] + 10)), save=False)
+        if not tdp_res["ok"]:
+            return tdp_res
+        self.set_cpu_boost(bool(prof.get("cpuBoost", True)), save=False)
+        if prof.get("cpuEpp"):
+            self.set_cpu_epp(str(prof["cpuEpp"]), save=False)
+        self.set_gpu_clock(int(prof.get("gpuClockMinMhz", 0)), int(prof.get("gpuClockMaxMhz", 0)), save=False)
+        if self.asus_curve_hwmon and prof.get("fanPreset"):
+            self.set_fan_preset(str(prof["fanPreset"]), save=False)
+
+        if save:
+            self._save_active_slot(prof)
+        return {"ok": True, "message": f"{prof.get('presetId', 'Custom').title()} active • {prof['splW']}W SPL"}
+
+    def _read_current_spl(self) -> int:
+        if self.armoury_dir:
+            return self._read_int(self.armoury_dir / "ppt_pl1_spl" / "current_value", self.spl_max)
+        if self.asus_wmi_dir:
+            return self._read_int(self.asus_wmi_dir / "ppt_pl1_spl", self.spl_max)
+        if self.drm_hwmon and (self.drm_hwmon / "power1_cap").exists():
+            return round(self._read_int(self.drm_hwmon / "power1_cap", self.spl_max * 1_000_000) / 1_000_000)
+        return self.spl_max
+
+    def set_tdp(self, spl: int, sppt: Optional[int] = None, fppt: Optional[int] = None, save: bool = True) -> Dict[str, Any]:
+        cur_spl = self._read_current_spl()
+        c_spl = max(self.spl_min, min(self.spl_max, int(spl)))
+        sppt_lo = min(max(self.sppt_min, c_spl), self.sppt_max)
+        c_sppt = max(sppt_lo, min(self.sppt_max, int(sppt if sppt is not None else c_spl + 5)))
+        fppt_lo = min(max(self.fppt_min, c_sppt), self.fppt_max)
+        c_fppt = max(fppt_lo, min(self.fppt_max, int(fppt if fppt is not None else c_spl + 10)))
+        raising = c_spl >= cur_spl
+
+        try:
+            if self.armoury_dir:
+                f_spl = self.armoury_dir / "ppt_pl1_spl" / "current_value"
+                f_sppt = self.armoury_dir / "ppt_pl2_sppt" / "current_value"
+                f_fppt = self.armoury_dir / "ppt_pl3_fppt" / "current_value"
+                if raising:
+                    self._write_str(f_fppt, str(c_fppt))
+                    self._write_str(f_sppt, str(c_sppt))
+                    self._write_str(f_spl, str(c_spl))
+                else:
+                    self._write_str(f_spl, str(c_spl))
+                    self._write_str(f_sppt, str(c_sppt))
+                    self._write_str(f_fppt, str(c_fppt))
+            elif self.asus_wmi_dir and (self.asus_wmi_dir / "ppt_pl1_spl").exists():
+                f_spl = self.asus_wmi_dir / "ppt_pl1_spl"
+                f_sppt = self.asus_wmi_dir / "ppt_pl2_sppt"
+                f_fppt = self.asus_wmi_dir / "ppt_fppt"
+                if raising:
+                    if f_fppt.exists():
+                        self._write_str(f_fppt, str(c_fppt))
+                    if f_sppt.exists():
+                        self._write_str(f_sppt, str(c_sppt))
+                    self._write_str(f_spl, str(c_spl))
+                else:
+                    self._write_str(f_spl, str(c_spl))
+                    if f_sppt.exists():
+                        self._write_str(f_sppt, str(c_sppt))
+                    if f_fppt.exists():
+                        self._write_str(f_fppt, str(c_fppt))
+            elif self.drm_hwmon and (self.drm_hwmon / "power1_cap").exists():
+                self._write_str(self.drm_hwmon / "power1_cap", str(c_spl * 1_000_000))
+            elif shutil.which("ryzenadj"):
+                subprocess.run(
+                    ["ryzenadj", f"--stapm-limit={c_spl * 1000}", f"--slow-limit={c_sppt * 1000}", f"--fast-limit={c_fppt * 1000}"],
+                    check=True,
+                    capture_output=True,
+                    timeout=3,
+                )
+            else:
+                return {"ok": False, "message": "No supported handheld TDP interface detected."}
+
+            if save:
+                slot = self._get_active_profile_slot()
+                slot["presetId"] = "custom"
+                slot["splW"] = c_spl
+                slot["spptW"] = c_sppt
+                slot["fpptW"] = c_fppt
+                self._save_settings()
+            return {"ok": True, "message": f"TDP {c_spl}W / {c_sppt}W / {c_fppt}W"}
+        except Exception as exc:
+            return {"ok": False, "message": f"TDP write failed: {exc}"}
+
+    def set_thermal_profile(self, profile: str) -> Dict[str, Any]:
+        if not self.platform_profile_file:
+            return {"ok": False, "message": "Platform profile unsupported."}
+        target = profile.strip().lower()
+        choices = self._read_str(self.platform_profile_choices).split() if self.platform_profile_choices else []
+        if choices and target not in choices:
+            if target == "quiet" and "low-power" in choices:
+                target = "low-power"
+            else:
+                target = "balanced" if "balanced" in choices else choices[0]
+        try:
+            self._write_str(self.platform_profile_file, target)
+            return {"ok": True, "message": f"Thermal profile → {target}"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_fan_preset(self, preset: str, save: bool = True) -> Dict[str, Any]:
+        if not self.asus_curve_hwmon:
+            return {"ok": False, "message": "asus_custom_fan_curve not available."}
+        key = preset.strip().lower()
+        try:
+            if key == "auto":
+                for idx in (1, 2):
+                    ef = self.asus_curve_hwmon / f"pwm{idx}_enable"
+                    if ef.exists():
+                        self._write_str(ef, "2")
+                if save:
+                    self.settings["fanCurve"]["enabled"] = False
+                    self.settings["fanCurve"]["preset"] = "auto"
+                    self._get_active_profile_slot()["fanPreset"] = "auto"
+                    self._save_settings()
+                return {"ok": True, "message": "Dual fans restored to Factory EC Auto"}
+
+            pts = sanitize_8pt_curve(FAN_CURVE_PRESETS.get(key, FAN_CURVE_PRESETS["balanced"]))
+            for idx in (1, 2):
+                ef = self.asus_curve_hwmon / f"pwm{idx}_enable"
+                if not ef.exists():
+                    continue
+                for pt_i, pt in enumerate(pts, start=1):
+                    pwm255 = max(0, min(255, round(pt["pct"] * 255 / 100)))
+                    self._write_str(self.asus_curve_hwmon / f"pwm{idx}_auto_point{pt_i}_temp", str(pt["tempC"]))
+                    self._write_str(self.asus_curve_hwmon / f"pwm{idx}_auto_point{pt_i}_pwm", str(pwm255))
+                self._write_str(ef, "1")
+            if save:
+                self.settings["fanCurve"]["enabled"] = True
+                self.settings["fanCurve"]["preset"] = key
+                self.settings["fanCurve"]["fan1Points"] = pts
+                self.settings["fanCurve"]["fan2Points"] = copy.deepcopy(pts)
+                self._get_active_profile_slot()["fanPreset"] = key
+                self._save_settings()
+            return {"ok": True, "message": f"8-pt EC fan curve active ({key}, 0% CPU)"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_cpu_boost(self, enabled: bool, save: bool = True) -> Dict[str, Any]:
+        val = "1" if enabled else "0"
+        f = self.sys_root / "devices" / "system" / "cpu" / "cpufreq" / "boost"
+        try:
+            if f.exists():
+                self._write_str(f, val)
+            else:
+                cpu_root = self.sys_root / "devices" / "system" / "cpu"
+                updated = 0
+                for d in cpu_root.glob("cpu*"):
+                    if not d.name[3:].isdigit():
+                        continue
+                    bf = d / "cpufreq" / "boost"
+                    if bf.exists():
+                        self._write_str(bf, val)
+                        updated += 1
+                if updated == 0:
+                    return {"ok": False, "message": "CPU boost control unavailable."}
+            if save:
+                self._get_active_profile_slot()["cpuBoost"] = bool(enabled)
+                self._save_settings()
+            return {"ok": True, "message": f"CPU Boost {'ON' if enabled else 'OFF'}"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_cpu_epp(self, epp: str, save: bool = True) -> Dict[str, Any]:
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        updated = 0
+        try:
+            for d in cpu_root.glob("cpu*"):
+                if not d.name[3:].isdigit():
+                    continue
+                ef = d / "cpufreq" / "energy_performance_preference"
+                if ef.exists():
+                    self._write_str(ef, epp.strip())
+                    updated += 1
+            if save and updated > 0:
+                self._get_active_profile_slot()["cpuEpp"] = epp.strip()
+                self._save_settings()
+            return {"ok": updated > 0, "message": f"AMD EPP → {epp} ({updated} threads)"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_gpu_clock(self, min_mhz: int, max_mhz: int, save: bool = True) -> Dict[str, Any]:
+        if not self.drm_dev:
+            return {"ok": False, "message": "No AMD DRM GPU found."}
+        perf = self.drm_dev / "power_dpm_force_performance_level"
+        od = self.drm_dev / "pp_od_clk_voltage"
+        if not perf.exists() or not od.exists():
+            return {"ok": False, "message": "AMD pp_od_clk_voltage unavailable."}
+        try:
+            if min_mhz <= 0 and max_mhz <= 0:
+                try:
+                    self._write_str(od, "r\n")
+                    self._write_str(od, "c\n")
+                except Exception:
+                    pass
+                self._write_str(perf, "auto")
+                self._gpu_locked_min = 0
+                self._gpu_locked_max = 0
+                msg = "GPU Clock → Dynamic Auto"
+            else:
+                lo = max(self.gpu_min_mhz, min(self.gpu_max_mhz, int(min_mhz or self.gpu_min_mhz)))
+                hi = max(lo, min(self.gpu_max_mhz, int(max_mhz or lo)))
+                self._write_str(perf, "manual")
+                self._write_str(od, f"s 0 {lo}\n")
+                self._write_str(od, f"s 1 {hi}\n")
+                self._write_str(od, "c\n")
+                self._gpu_locked_min = lo
+                self._gpu_locked_max = hi
+                msg = f"GPU Clock pinned → {hi} MHz" if lo == hi else f"GPU Clock → {lo}-{hi} MHz"
+
+            if save:
+                slot = self._get_active_profile_slot()
+                slot["gpuClockMinMhz"] = self._gpu_locked_min
+                slot["gpuClockMaxMhz"] = self._gpu_locked_max
+                self._save_settings()
+            return {"ok": True, "message": msg}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_charge_limit(self, pct: int) -> Dict[str, Any]:
+        if not self.battery_dir:
+            return {"ok": False, "message": "No battery detected."}
+        f = self.battery_dir / "charge_control_end_threshold"
+        if not f.exists():
+            return {"ok": False, "message": "Charge threshold unsupported."}
+        clamped = max(60, min(100, int(pct)))
+        try:
+            self._write_str(f, str(clamped))
+            self.settings["chargeLimitPct"] = clamped
+            self._save_settings()
+            return {"ok": True, "message": f"Charge limit → {clamped}%"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_asus_toggle(self, attr: str, enabled: bool) -> Dict[str, Any]:
+        if not self.armoury_dir or attr not in ("boot_sound", "mcu_powersave"):
+            return {"ok": False, "message": f"{attr} unavailable."}
+        f = self.armoury_dir / attr / "current_value"
+        if not f.exists():
+            return {"ok": False, "message": f"{attr} unavailable."}
+        try:
+            self._write_str(f, "1" if enabled else "0")
+            key = "bootSound" if attr == "boot_sound" else "mcuPowersave"
+            self.settings[key] = bool(enabled)
+            self._save_settings()
+            return {"ok": True, "message": f"{attr} → {'ON' if enabled else 'OFF'}"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_ac_auto_switch(self, enabled: bool) -> Dict[str, Any]:
+        self.settings["acAutoSwitch"] = bool(enabled)
+        self._save_settings()
+        return {"ok": True, "message": f"AC/Battery Auto-Switch {'ON' if enabled else 'OFF'}"}
+
+    # ==================== PER-GAME & AC AUTO-SWITCH ====================
+
+    def set_active_game(self, app_id: Optional[str], name: str = "") -> Dict[str, Any]:
+        norm_id = str(app_id).strip() if app_id else None
+        if norm_id == self.active_game_id:
+            return {"ok": True, "switched": False}
+        self.active_game_id = norm_id
+        self.active_game_name = name.strip()
+
+        on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+        if norm_id:
+            gp = self.settings.get("perGameProfiles", {}).get(norm_id)
+            if isinstance(gp, dict) and gp.get("enabled"):
+                prof = gp["acProfile"] if on_ac else gp["batteryProfile"]
+                r = self.apply_profile(prof, save=False)
+                self._applied_per_game_profile = True
+                return {"ok": r["ok"], "switched": True, "message": f"{self.active_game_name}: {r['message']}"}
+        # Only restore global profile if we previously applied a per-game override!
+        if self._applied_per_game_profile:
+            self._applied_per_game_profile = False
+            global_prof = self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
+            r = self.apply_profile(global_prof, save=False)
+            return {"ok": r["ok"], "switched": True, "message": f"Default profile: {r['message']}"}
+        return {"ok": True, "switched": False}
+
+    def set_per_game_enabled(self, app_id: str, name: str, enabled: bool) -> Dict[str, Any]:
+        aid = str(app_id).strip()
+        if not aid:
+            return {"ok": False, "message": "No running game detected."}
+        pg = self.settings.setdefault("perGameProfiles", {})
+        if aid not in pg:
+            pg[aid] = {
+                "appId": aid,
+                "name": name or f"App {aid}",
+                "enabled": bool(enabled),
+                "batteryProfile": copy.deepcopy(self.settings["batteryProfile"]),
+                "acProfile": copy.deepcopy(self.settings["acProfile"]),
+            }
+        else:
+            pg[aid]["enabled"] = bool(enabled)
+            if name:
+                pg[aid]["name"] = name
+        self._save_settings()
+        self.active_game_id = aid
+        self.active_game_name = pg[aid]["name"]
+        if enabled:
+            on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            prof = pg[aid]["acProfile"] if on_ac else pg[aid]["batteryProfile"]
+            self.apply_profile(prof, save=False)
+            self._applied_per_game_profile = True
+            return {"ok": True, "message": f"Per-game profile enabled for {pg[aid]['name']}"}
+        else:
+            self._applied_per_game_profile = False
+            on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+            return {"ok": True, "message": f"Using global profile for {pg[aid]['name']}"}
+
+    def tick_ac_watcher(self) -> Optional[str]:
+        if not self.ac_dir:
+            return None
+        on_ac = self._read_int(self.ac_dir / "online", 0) == 1
+        if self._last_ac_state is None:
+            self._last_ac_state = on_ac
+            return None
+        if on_ac == self._last_ac_state:
+            return None
+        self._last_ac_state = on_ac
+        if not self.settings.get("acAutoSwitch", True):
+            return None
+
+        prof = self._get_active_profile_slot(on_ac_override=on_ac)
+        res = self.apply_profile(prof, save=False)
+        if res["ok"]:
+            return f"{'AC Plugged In' if on_ac else 'On Battery'} → {prof['splW']}W"
+        return None
+
+    # ==================== A/B EFFICIENCY DIFF ====================
+
+    def start_efficiency_slot(self, slot: str, label: str = "") -> Dict[str, Any]:
+        s = slot.upper()
+        if s not in ("A", "B"):
+            return {"ok": False, "message": "Slot must be A or B"}
+        self.recording_slot = None
+        st = self.get_state()
+        rec = {
+            "label": label or f"{st['splW']}W",
+            "avgApuW": 0.0,
+            "avgSystemW": 0.0,
+            "avgTempC": 0.0,
+            "estBatteryMinutes": 0,
+            "samples": 0,
+        }
+        if s == "A":
+            self.slot_a = rec
+        else:
+            self.slot_b = rec
+        self.recording_slot = s
+        return {"ok": True, "message": f"Recording Slot {s} ({rec['label']})"}
+
+    def stop_efficiency_slot(self) -> Dict[str, Any]:
+        self.recording_slot = None
+        return {"ok": True, "message": "Efficiency recording stopped"}
+
+    def _record_eff_sample(
+        self, apu_w: float, bat_draw_w: float, on_ac: bool, cpu_t: int, gpu_t: int, full_wh: float
+    ) -> None:
+        slot = self.slot_a if self.recording_slot == "A" else self.slot_b
+        if not slot:
+            return
+        sys_w = bat_draw_w if (not on_ac and bat_draw_w >= 1.5) else max(6.0, apu_w + 5.5)
+        n = slot["samples"]
+        slot["avgApuW"] = round((slot["avgApuW"] * n + apu_w) / (n + 1), 1)
+        slot["avgSystemW"] = round((slot["avgSystemW"] * n + sys_w) / (n + 1), 1)
+        slot["avgTempC"] = round((slot["avgTempC"] * n + max(cpu_t, gpu_t)) / (n + 1), 1)
+        slot["estBatteryMinutes"] = round((full_wh / max(5.0, slot["avgSystemW"])) * 60.0)
+        slot["samples"] = n + 1
+
+    def get_efficiency_diff(self) -> str:
+        if not self.slot_a or not self.slot_b or self.slot_a["samples"] == 0 or self.slot_b["samples"] == 0:
+            return "Record Slot A & Slot B to compare real wattage, temps & battery runtime."
+        dw = round(self.slot_b["avgSystemW"] - self.slot_a["avgSystemW"], 1)
+        dt = round(self.slot_b["avgTempC"] - self.slot_a["avgTempC"], 1)
+        dm = self.slot_b["estBatteryMinutes"] - self.slot_a["estBatteryMinutes"]
+        return f"{self.slot_b['label']} vs {self.slot_a['label']}: {dw:+.1f}W · {dt:+.1f}°C · {dm:+d} min battery"
+
+    # ==================== MANGOHUD HANDHELD PRESETS ====================
+
+    def apply_mangohud_preset(self, preset: str) -> Dict[str, Any]:
+        key = preset.strip().lower()
+        try:
+            self.mangohud_conf.parent.mkdir(parents=True, exist_ok=True)
+            backup = self.mangohud_conf.with_suffix(".conf.electron.bak")
+            if self.mangohud_conf.exists() and not backup.exists():
+                shutil.copy2(self.mangohud_conf, backup)
+
+            if key == "minimal":
+                lines = [
+                    "# Generated by Electron Handheld (Minimal Bar)",
+                    "legacy_layout=0",
+                    "horizontal",
+                    "position=top-left",
+                    "background_alpha=0.65",
+                    "round_corners=8",
+                    "fps",
+                    "fps_metrics=avg,0.01",
+                    "gpu_temp",
+                    "battery",
+                    "battery_watt",
+                    "battery_time",
+                ]
+            elif key == "compact":
+                lines = [
+                    "# Generated by Electron Handheld (Compact Card)",
+                    "legacy_layout=0",
+                    "position=top-left",
+                    "background_alpha=0.75",
+                    "round_corners=10",
+                    "fps",
+                    "fps_metrics=avg,0.01,0.001",
+                    "frametime",
+                    "gpu_stats",
+                    "gpu_temp",
+                    "gpu_power",
+                    "cpu_stats",
+                    "cpu_temp",
+                    "battery",
+                    "battery_watt",
+                    "battery_time",
+                    "fan",
+                ]
+            else:
+                lines = [
+                    "# Generated by Electron Handheld (Full Frametime)",
+                    "legacy_layout=0",
+                    "position=top-left",
+                    "background_alpha=0.82",
+                    "round_corners=10",
+                    "fps",
+                    "fps_metrics=avg,0.01,0.001",
+                    "frame_timing=1",
+                    "present_mode",
+                    "gpu_stats",
+                    "gpu_temp",
+                    "gpu_core_clock",
+                    "gpu_power",
+                    "cpu_stats",
+                    "cpu_temp",
+                    "ram",
+                    "vram",
+                    "battery",
+                    "battery_watt",
+                    "battery_time",
+                    "fan",
+                ]
+            self.mangohud_conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self._chown_to_user(self.mangohud_conf.parent)
+            self._chown_to_user(self.mangohud_conf)
+            if backup.exists():
+                self._chown_to_user(backup)
+            return {"ok": True, "message": f"MangoHud preset '{key}' applied"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    # ==================== SHARED PERSISTENCE ====================
+
+    def _get_active_profile_slot(self, on_ac_override: Optional[bool] = None) -> Dict[str, Any]:
+        on_ac = on_ac_override if on_ac_override is not None else bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+        if self.active_game_id:
+            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
+            if gp and gp.get("enabled"):
+                return gp["acProfile"] if on_ac else gp["batteryProfile"]
+        return self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
+
+    def _save_active_slot(self, prof: Dict[str, Any]) -> None:
+        slot = self._get_active_profile_slot()
+        slot.update(prof)
+        self._save_settings()
+
+    @staticmethod
+    def _merge_settings(raw: Any) -> Dict[str, Any]:
+        base = default_settings()
+        if not isinstance(raw, dict):
+            return base
+        for k in ("schemaVersion", "acAutoSwitch", "chargeLimitPct", "bootSound", "mcuPowersave"):
+            if k in raw and raw[k] is not None:
+                base[k] = raw[k]
+        for pk in ("batteryProfile", "acProfile"):
+            if isinstance(raw.get(pk), dict):
+                merged = copy.deepcopy(base[pk])
+                for fk, fv in raw[pk].items():
+                    if fv is not None:
+                        merged[fk] = fv
+                base[pk] = merged
+        if isinstance(raw.get("fanCurve"), dict):
+            fc = copy.deepcopy(base["fanCurve"])
+            for fk, fv in raw["fanCurve"].items():
+                if fv is not None:
+                    fc[fk] = fv
+            fc["fan1Points"] = sanitize_8pt_curve(fc.get("fan1Points"))
+            fc["fan2Points"] = sanitize_8pt_curve(fc.get("fan2Points"))
+            base["fanCurve"] = fc
+        if isinstance(raw.get("perGameProfiles"), dict):
+            pg: Dict[str, Any] = {}
+            for gid, gval in raw["perGameProfiles"].items():
+                if not isinstance(gval, dict):
+                    continue
+                bp = copy.deepcopy(base["batteryProfile"])
+                ap = copy.deepcopy(base["acProfile"])
+                if isinstance(gval.get("batteryProfile"), dict):
+                    bp.update({k: v for k, v in gval["batteryProfile"].items() if v is not None})
+                if isinstance(gval.get("acProfile"), dict):
+                    ap.update({k: v for k, v in gval["acProfile"].items() if v is not None})
+                pg[str(gid)] = {
+                    "appId": str(gval.get("appId") or gid),
+                    "name": str(gval.get("name") or f"App {gid}"),
+                    "enabled": bool(gval.get("enabled", False)),
+                    "batteryProfile": bp,
+                    "acProfile": ap,
+                }
+            base["perGameProfiles"] = pg
+        return base
+
+    def _chown_to_user(self, path: Path) -> None:
+        try:
+            if hasattr(os, "geteuid") and os.geteuid() == 0 and self.user_home.exists():
+                st = self.user_home.stat()
+                if st.st_uid != 0:
+                    os.chown(path, st.st_uid, st.st_gid)
+        except Exception:
+            pass
+
+    def _load_settings(self) -> Dict[str, Any]:
+        try:
+            if self.config_path.exists():
+                self._last_mtime = self.config_path.stat().st_mtime
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                return self._merge_settings(data)
+        except Exception:
+            pass
+        return default_settings()
+
+    def _reload_if_changed(self) -> None:
+        try:
+            if not self.config_path.exists():
+                return
+            mt = self.config_path.stat().st_mtime
+            if mt > self._last_mtime:
+                self._last_mtime = mt
+                data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                self.settings = self._merge_settings(data)
+        except Exception:
+            pass
+
+    def _save_settings(self) -> None:
+        try:
+            self.config_dir.mkdir(parents=True, exist_ok=True)
+            self._chown_to_user(self.config_dir)
+            tmp = self.config_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            self._chown_to_user(tmp)
+            os.replace(tmp, self.config_path)
+            self._chown_to_user(self.config_path)
+            self._last_mtime = self.config_path.stat().st_mtime
+        except Exception:
+            pass
+
+    @staticmethod
+    def _read_str(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8").strip() if path.exists() else ""
+        except Exception:
+            return ""
+
+    @classmethod
+    def _read_int(cls, path: Path, default: int = 0) -> int:
+        s = cls._read_str(path)
+        try:
+            return int(s)
+        except Exception:
+            return default
+
+    @staticmethod
+    def _write_str(path: Path, value: str) -> None:
+        path.write_text(value, encoding="utf-8")

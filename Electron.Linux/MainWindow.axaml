@@ -26,6 +26,9 @@
           <Border Background="#0C2938" BorderBrush="#164E63" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
             <TextBlock Text="LINUX" FontSize="9.5" FontWeight="Bold" Foreground="#38BDF8"/>
           </Border>
+          <Border x:Name="TopHandheldBadge" IsVisible="False" Background="#1E1438" BorderBrush="#6D28D9" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
+            <TextBlock Text="HANDHELD" FontSize="9.5" FontWeight="Bold" Foreground="#C4B5FD"/>
+          </Border>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -48,6 +51,7 @@
 
           <StackPanel DockPanel.Dock="Top">
             <Button x:Name="NavOverview" Content="Overview" Classes="nav" Click="NavOverview_Click"/>
+            <Button x:Name="NavHandheld" Content="Handheld" Classes="nav" Click="NavHandheld_Click"/>
             <Button x:Name="NavTuning" Content="Tuning &amp; Fan" Classes="nav" Click="NavTuning_Click"/>
             <Button x:Name="NavOverlay" Content="Overlay" Classes="nav" Click="NavOverlay_Click"/>
             <Button x:Name="NavGames" Content="Games" Classes="nav" Click="NavGames_Click"/>
@@ -151,6 +155,196 @@
                   <TextBlock Text="Undervolting" FontSize="14.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                 </DockPanel>
                 <WrapPanel x:Name="ProfilesGrid"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== TAB 1B: HANDHELD ==================== -->
+        <ScrollViewer x:Name="TabHandheld" IsVisible="False" Padding="28,24">
+          <StackPanel MaxWidth="920" Spacing="16">
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
+                <Border Background="#121F33" BorderBrush="#1E3A5F" BorderThickness="1" CornerRadius="16" Padding="11,5">
+                  <TextBlock x:Name="TxtHhBackendPill" Text="Detecting Handheld..." FontSize="11.5" FontWeight="SemiBold" Foreground="#38BDF8"/>
+                </Border>
+                <Button Content="Factory Auto" Classes="ghost" Padding="10,5" FontSize="11.5" Click="BtnHhFactoryAuto_Click"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock x:Name="TxtHhDeviceTitle" Text="Handheld Control Center" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock x:Name="TxtHhDeviceSub" Text="Synced with Electron.Decky (~/.config/electron/handheld.json) • Zero-CPU EC fan curves &amp; AC/Battery auto-profiles." FontSize="12.5" Foreground="#94A3B8" Margin="0,3,0,0"/>
+              </StackPanel>
+            </DockPanel>
+
+            <!-- 4 Handheld KPI Tiles -->
+            <UniformGrid Columns="4">
+              <Border Classes="card" Margin="0,0,10,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Battery &amp; Runtime" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="HhKpiBattery" Text="--%" FontSize="26" FontWeight="SemiBold" Foreground="#34D399"/>
+                  <TextBlock x:Name="HhKpiRuntime" Text="Health --%" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="5,0,5,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="APU / System Power" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="HhKpiPower" Text="0.0 W" FontSize="26" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                  <TextBlock x:Name="HhKpiTdp" Text="SPL --W / SPPT --W" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="5,0,5,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Dual EC Fans" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="HhKpiFans" Text="0 / 0" FontSize="26" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                  <TextBlock x:Name="HhKpiFansSub" Text="RPM • Auto BIOS" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+              <Border Classes="card" Margin="10,0,0,0">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Power Source" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="HhKpiSource" Text="AC Power" FontSize="22" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <TextBlock x:Name="HhKpiEpp" Text="EPP • Care 80%" FontSize="11.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+              </Border>
+            </UniformGrid>
+
+            <!-- 1-Click Handheld Power Presets -->
+            <Border Classes="card">
+              <StackPanel Spacing="10">
+                <DockPanel>
+                  <ToggleSwitch x:Name="ChkHhAcAuto" DockPanel.Dock="Right" OnContent="AC/Battery Auto-Switch ON" OffContent="AC/Battery Auto-Switch OFF" IsCheckedChanged="ChkHhAcAuto_Changed"/>
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Handheld Power Profiles" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                    <TextBlock Text="1-click SPL / SPPT / FPPT wattage, thermal policy, CPU boost, EPP &amp; EC fan curve." FontSize="11.5" Foreground="#94A3B8"/>
+                  </StackPanel>
+                </DockPanel>
+                <WrapPanel x:Name="HhPresetsGrid"/>
+              </StackPanel>
+            </Border>
+
+            <!-- TDP Sliders + CPU/GPU Efficiency Grid -->
+            <Grid ColumnDefinitions="*,16,*">
+              <!-- Left: Custom TDP Limits -->
+              <Border Grid.Column="0" Classes="card" BorderBrush="#1A3A4F">
+                <StackPanel Spacing="9">
+                  <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Apply TDP" Classes="primary" Padding="10,4" FontSize="11.5" Click="BtnHhApplyTdp_Click"/>
+                    <TextBlock Text="Custom APU TDP (Watts)" FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <DockPanel>
+                    <TextBlock x:Name="LblHhSpl" DockPanel.Dock="Right" Text="17 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE"/>
+                    <TextBlock Text="SPL — Sustained TDP" FontSize="12" Foreground="#CBD5E1"/>
+                  </DockPanel>
+                  <Slider x:Name="SliderHhSpl" Minimum="7" Maximum="35" Value="17" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="HhTdpSlider_Changed"/>
+
+                  <DockPanel>
+                    <TextBlock x:Name="LblHhSppt" DockPanel.Dock="Right" Text="22 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#38BDF8"/>
+                    <TextBlock Text="SPPT — 2-Min Boost" FontSize="12" Foreground="#CBD5E1"/>
+                  </DockPanel>
+                  <Slider x:Name="SliderHhSppt" Minimum="14" Maximum="45" Value="22" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="HhTdpSlider_Changed"/>
+
+                  <DockPanel>
+                    <TextBlock x:Name="LblHhFppt" DockPanel.Dock="Right" Text="25 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                    <TextBlock Text="FPPT — 10-Sec Peak Boost" FontSize="12" Foreground="#CBD5E1"/>
+                  </DockPanel>
+                  <Slider x:Name="SliderHhFppt" Minimum="19" Maximum="55" Value="25" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="HhTdpSlider_Changed"/>
+                </StackPanel>
+              </Border>
+
+              <!-- Right: CPU Boost, AMD EPP & GPU Clock Pin -->
+              <Border Grid.Column="2" Classes="card" BorderBrush="#184238">
+                <StackPanel Spacing="9">
+                  <TextBlock Text="CPU Efficiency &amp; GPU Clock Pin" FontSize="15" FontWeight="SemiBold" Foreground="#34D399"/>
+                  <ToggleSwitch x:Name="ChkHhCpuBoost" OnContent="CPU Turbo Boost ON" OffContent="CPU Turbo Boost OFF (Cooler)" IsCheckedChanged="ChkHhCpuBoost_Changed"/>
+                  <TextBlock Text="AMD P-State EPP" FontSize="12" Foreground="#CBD5E1"/>
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <Button x:Name="BtnEppPower" Content="Power" Classes="ghost" Padding="8,4" FontSize="11" Tag="power" Click="BtnHhEpp_Click"/>
+                    <Button x:Name="BtnEppBalPower" Content="Bal-Power" Classes="ghost" Padding="8,4" FontSize="11" Tag="balance_power" Click="BtnHhEpp_Click"/>
+                    <Button x:Name="BtnEppBalPerf" Content="Bal-Perf" Classes="ghost" Padding="8,4" FontSize="11" Tag="balance_performance" Click="BtnHhEpp_Click"/>
+                    <Button x:Name="BtnEppPerf" Content="Perf" Classes="ghost" Padding="8,4" FontSize="11" Tag="performance" Click="BtnHhEpp_Click"/>
+                  </StackPanel>
+                  <DockPanel Margin="0,4,0,0">
+                    <TextBlock x:Name="LblHhGpuClock" DockPanel.Dock="Right" Text="Auto" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA"/>
+                    <TextBlock Text="Manual GPU Clock Pin" FontSize="12" Foreground="#CBD5E1"/>
+                  </DockPanel>
+                  <Slider x:Name="SliderHhGpuClock" Minimum="600" Maximum="2900" Value="1600" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="HhGpuClockSlider_Changed"/>
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Content="Pin GPU Clock" Classes="primary" Padding="10,4" FontSize="11.5" Click="BtnHhPinGpuClock_Click"/>
+                    <Button Content="Dynamic Auto" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnHhAutoGpuClock_Click"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <!-- Hardware 8-Point EC Fan Curve + Battery/Hardware Care -->
+            <Grid ColumnDefinitions="*,16,*">
+              <Border Grid.Column="0" Classes="card" BorderBrush="#2A204A">
+                <StackPanel Spacing="9">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="8-Point EC Dual Fan Curve" FontSize="15" FontWeight="SemiBold" Foreground="#C4B5FD"/>
+                    <Border Background="#1E1438" BorderBrush="#6D28D9" BorderThickness="1" CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
+                      <TextBlock Text="0% CPU" FontSize="9" FontWeight="Bold" Foreground="#C4B5FD"/>
+                    </Border>
+                  </StackPanel>
+                  <TextBlock x:Name="TxtHhFanCurveStatus" Text="Factory EC Auto" FontSize="11.5" Foreground="#94A3B8"/>
+                  <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="9" Height="92" Padding="8,6">
+                    <Grid>
+                      <Canvas x:Name="HhFanCurveCanvas" ClipToBounds="True">
+                        <Polyline x:Name="HhFanCurveLine" Stroke="#C4B5FD" StrokeThickness="2.2" StrokeJoin="Round"/>
+                        <Ellipse x:Name="HhFanLiveDot" Width="9" Height="9" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
+                      </Canvas>
+                      <TextBlock Text="100%" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Left"/>
+                      <TextBlock Text="30°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
+                      <TextBlock Text="62°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
+                      <TextBlock Text="95°C" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                    </Grid>
+                  </Border>
+                  <StackPanel Orientation="Horizontal" Spacing="5">
+                    <Button x:Name="BtnHhFanAuto" Content="Auto" Classes="ghost" Padding="8,4" FontSize="11" Tag="auto" Click="BtnHhFanPreset_Click"/>
+                    <Button x:Name="BtnHhFanWhisper" Content="Whisper" Classes="ghost" Padding="8,4" FontSize="11" Tag="whisper" Click="BtnHhFanPreset_Click"/>
+                    <Button x:Name="BtnHhFanBalanced" Content="Balanced" Classes="ghost" Padding="8,4" FontSize="11" Tag="balanced" Click="BtnHhFanPreset_Click"/>
+                    <Button x:Name="BtnHhFanCool" Content="Cool" Classes="ghost" Padding="8,4" FontSize="11" Tag="cool" Click="BtnHhFanPreset_Click"/>
+                    <Button x:Name="BtnHhFanMax" Content="Max" Classes="ghost" Padding="8,4" FontSize="11" Tag="max" Click="BtnHhFanPreset_Click"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Grid.Column="2" Classes="card">
+                <StackPanel Spacing="10">
+                  <TextBlock Text="Battery &amp; Hardware Care" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="5">
+                      <Button x:Name="BtnHhCare80" Content="80% Care" Classes="ghost" Padding="9,4" FontSize="11" Tag="80" Click="BtnHhChargeLimit_Click"/>
+                      <Button x:Name="BtnHhCare100" Content="100% Full" Classes="ghost" Padding="9,4" FontSize="11" Tag="100" Click="BtnHhChargeLimit_Click"/>
+                    </StackPanel>
+                    <TextBlock Text="Charge Threshold" FontSize="12.5" Foreground="#CBD5E1" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <ToggleSwitch x:Name="ChkHhMcuSave" OnContent="MCU Power Save ON" OffContent="MCU Power Save OFF" IsCheckedChanged="ChkHhMcuSave_Changed"/>
+                  <ToggleSwitch x:Name="ChkHhBootSound" OnContent="Boot POST Sound ON" OffContent="Boot POST Sound OFF" IsCheckedChanged="ChkHhBootSound_Changed"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <!-- Live A/B Battery & Efficiency Diff -->
+            <Border Classes="card" BorderBrush="#1A3A4F">
+              <StackPanel Spacing="9">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+                    <Button x:Name="BtnHhCapA" Content="Record Slot A" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnHhCapA_Click"/>
+                    <Button x:Name="BtnHhCapB" Content="Record Slot B" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnHhCapB_Click"/>
+                    <Button x:Name="BtnHhCapStop" Content="Stop" Classes="ghost" Padding="9,4" FontSize="11" IsVisible="False" Click="BtnHhCapStop_Click"/>
+                  </StackPanel>
+                  <TextBlock Text="A/B Efficiency &amp; Battery-Life Diff" FontSize="15" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtHhDiffSummary" Text="Capture Profile A (e.g. 15W) and Profile B (e.g. 25W) to compare real wattage, temps &amp; battery runtime." FontSize="12.5" Foreground="#E2E8F0" TextWrapping="Wrap"/>
+                <Grid ColumnDefinitions="*,12,*">
+                  <Border Grid.Column="0" Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                    <TextBlock x:Name="TxtHhSlotA" Text="Slot A: Not recorded" FontSize="11.5" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                  </Border>
+                  <Border Grid.Column="2" Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="8" Padding="10,8">
+                    <TextBlock x:Name="TxtHhSlotB" Text="Slot B: Not recorded" FontSize="11.5" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                  </Border>
+                </Grid>
               </StackPanel>
             </Border>
           </StackPanel>
