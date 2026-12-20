@@ -2001,8 +2001,7 @@ public partial class MainWindow : Window
             else
             {
                 var headDock = new DockPanel { LastChildFill = true };
-                var goalStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 2) };
-                goalStrip.Children.Add(new TextBlock { Text = "Goal:", FontSize = 10.5, Foreground = BrushHex("#64748B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0) });
+                var goalStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
                 var goalModes = new (string Id, string Label, string Hex)[]
                 {
                     ("whisper", "Whisper", "#38BDF8"),
@@ -2029,55 +2028,29 @@ public partial class MainWindow : Window
                 DockPanel.SetDock(goalStrip, Dock.Right);
                 headDock.Children.Add(goalStrip);
 
-                var headRow = new WrapPanel();
-                headRow.Children.Add(new TextBlock { Text = rec.Headline, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC"), Margin = new Thickness(0, 0, 8, 2) });
-                headRow.Children.Add(MakePill(rec.ConfidenceBadge, rec.ParetoOptimalAchieved ? "#34D399" : "#22D3EE", rec.ParetoOptimalAchieved ? "#0E2E27" : "#0E2A38"));
-                headDock.Children.Add(headRow);
-                recStack.Children.Add(headDock);
+                var headRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                headRow.Children.Add(new TextBlock { Text = rec.Headline, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
 
-                recStack.Children.Add(new TextBlock { Text = rec.HardwareProof, FontSize = 11.5, Foreground = BrushHex("#CBD5E1"), TextWrapping = TextWrapping.Wrap });
-
+                var badgePill = MakePill(rec.ConfidenceBadge, rec.ParetoOptimalAchieved ? "#34D399" : "#22D3EE", rec.ParetoOptimalAchieved ? "#0E2E27" : "#0E2A38");
+                var tipParts = new List<string>();
                 if (rec.MeasuredKnee != null)
                 {
                     var k = rec.MeasuredKnee;
                     string kLbl = k.VoltageBacked ? $"~{k.KneeVoltageMv} mV ({k.KneeWatts:F0}W)" : $"~{k.KneeWatts:F0}W";
-                    recStack.Children.Add(new TextBlock
-                    {
-                        Text = $"Empirical V/F Knee ({k.PopulatedBins} bins): {kLbl} — marginal cost jumps from {k.PreKneeWattsPer15Mhz:F1}W to {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz.",
-                        FontSize = 11,
-                        Foreground = BrushHex("#38BDF8"),
-                        TextWrapping = TextWrapping.Wrap,
-                    });
+                    tipParts.Add($"Empirical V/F Knee ({k.PopulatedBins} bins): {kLbl} — {k.PreKneeWattsPer15Mhz:F1}W → {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz");
                 }
-
                 if (!string.IsNullOrEmpty(rec.StatisticalNote))
-                    recStack.Children.Add(new TextBlock { Text = rec.StatisticalNote, FontSize = 11, Foreground = BrushHex("#94A3B8"), TextWrapping = TextWrapping.Wrap });
+                    tipParts.Add(rec.StatisticalNote);
+                if (tipParts.Count > 0)
+                    ToolTip.SetTip(badgePill, string.Join("\n", tipParts));
+                headRow.Children.Add(badgePill);
 
-                if (!string.IsNullOrEmpty(rec.StutterRootCause))
-                    recStack.Children.Add(new TextBlock { Text = rec.StutterRootCause, FontSize = 11.2, FontWeight = FontWeight.Medium, Foreground = BrushHex("#FBBF24"), TextWrapping = TextWrapping.Wrap });
-
-                if (!string.IsNullOrEmpty(rec.InputLatencyNote))
-                    recStack.Children.Add(new TextBlock { Text = rec.InputLatencyNote, FontSize = 11.2, FontWeight = FontWeight.Medium, Foreground = BrushHex("#38BDF8"), TextWrapping = TextWrapping.Wrap });
-
-                foreach (var prop in rec.CustomProposals)
-                {
-                    string tierHex = prop.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (prop.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
-                    string fcPart = !string.IsNullOrWhiteSpace(prop.PhysicsForecast) ? $" [{prop.PhysicsForecast}]" : "";
-                    recStack.Children.Add(new TextBlock
-                    {
-                        Text = $"{prop.Tier} ({prop.Name}): {prop.SummaryBadge}{fcPart} — {prop.Reason}",
-                        FontSize = 11.2,
-                        Foreground = BrushHex(tierHex),
-                        TextWrapping = TextWrapping.Wrap,
-                    });
-                }
-
-                var actionRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
                 var matchedGame = _games.FirstOrDefault(g => g.Name.Equals(game, StringComparison.OrdinalIgnoreCase));
                 if (matchedGame != null)
                 {
-                    var assignBtn = new Button { Content = $"Assign {rec.WinnerProfileLabel} to {game}", Padding = new Thickness(11, 5), FontSize = 11.5, Margin = new Thickness(0, 0, 8, 4) };
+                    var assignBtn = new Button { Content = $"Use {rec.WinnerProfileLabel}", Padding = new Thickness(9, 2), FontSize = 10.5, Margin = new Thickness(6, 0, 0, 0) };
                     assignBtn.Classes.Add("primary");
+                    ToolTip.SetTip(assignBtn, $"Assign {rec.WinnerProfileLabel} to {game}");
                     string winId = rec.WinnerProfileId;
                     string winLbl = rec.WinnerProfileLabel;
                     assignBtn.Click += (_, _) =>
@@ -2087,29 +2060,93 @@ public partial class MainWindow : Window
                         RefreshGamesFocusBanner();
                         ShowToast($"{matchedGame.Name} → {winLbl} (auto-applies on launch).");
                     };
-                    actionRow.Children.Add(assignBtn);
+                    headRow.Children.Add(assignBtn);
                 }
 
-                foreach (var prop in rec.CustomProposals)
+                headDock.Children.Add(headRow);
+                recStack.Children.Add(headDock);
+
+                recStack.Children.Add(new TextBlock { Text = rec.HardwareProof, FontSize = 11.5, Foreground = BrushHex("#BAC8DA"), TextWrapping = TextWrapping.Wrap });
+
+                if (!string.IsNullOrEmpty(rec.StutterRootCause))
+                    recStack.Children.Add(new TextBlock { Text = $"⚡ {rec.StutterRootCause}", FontSize = 11, Foreground = BrushHex("#FBBF24"), TextWrapping = TextWrapping.Wrap });
+
+                if (!string.IsNullOrEmpty(rec.InputLatencyNote))
+                    recStack.Children.Add(new TextBlock { Text = $"🎯 {rec.InputLatencyNote}", FontSize = 11, Foreground = BrushHex("#38BDF8"), TextWrapping = TextWrapping.Wrap });
+
+                if (rec.CustomProposals.Count > 0)
                 {
-                    var capP = prop;
-                    string hex = capP.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (capP.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
-                    var createBtn = new Button
-                    {
-                        Content = $"Create '{capP.Name}' ({capP.SummaryBadge})",
-                        Padding = new Thickness(11, 5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 8, 4),
-                        BorderBrush = BrushHex(hex),
-                        Foreground = BrushHex(hex),
-                    };
-                    createBtn.Classes.Add("ghost");
-                    createBtn.Click += (_, _) => CreateAndTryLinuxCustomProfile(game, capP);
-                    actionRow.Children.Add(createBtn);
-                }
+                    var propGrid = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+                    int cols = rec.CustomProposals.Count == 1 ? 1 : 2;
+                    for (int c = 0; c < cols; c++)
+                        propGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
 
-                if (actionRow.Children.Count > 0)
-                    recStack.Children.Add(actionRow);
+                    for (int i = 0; i < rec.CustomProposals.Count; i++)
+                    {
+                        var capP = rec.CustomProposals[i];
+                        string hex = capP.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (capP.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
+
+                        var cardStack = new StackPanel { Spacing = 3 };
+                        var topLine = new DockPanel { LastChildFill = true };
+                        var createBtn = new Button
+                        {
+                            Content = "Create",
+                            Padding = new Thickness(10, 2),
+                            FontSize = 10.5,
+                            BorderBrush = BrushHex(hex),
+                            Foreground = BrushHex(hex),
+                        };
+                        createBtn.Classes.Add("ghost");
+                        ToolTip.SetTip(createBtn, $"Create '{capP.Name}' for {game} only");
+                        createBtn.Click += (_, _) => CreateAndTryLinuxCustomProfile(game, capP);
+                        DockPanel.SetDock(createBtn, Dock.Right);
+                        topLine.Children.Add(createBtn);
+                        topLine.Children.Add(new TextBlock
+                        {
+                            Text = capP.Name,
+                            FontSize = 12,
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = BrushHex(hex),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Margin = new Thickness(0, 0, 8, 0),
+                        });
+                        cardStack.Children.Add(topLine);
+                        cardStack.Children.Add(new TextBlock
+                        {
+                            Text = capP.SummaryBadge,
+                            FontSize = 11,
+                            FontWeight = FontWeight.Medium,
+                            Foreground = BrushHex("#E2E8F0"),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                        });
+                        if (!string.IsNullOrWhiteSpace(capP.PhysicsForecast))
+                        {
+                            cardStack.Children.Add(new TextBlock
+                            {
+                                Text = capP.PhysicsForecast,
+                                FontSize = 10.8,
+                                Foreground = BrushHex("#22D3EE"),
+                                TextTrimming = TextTrimming.CharacterEllipsis,
+                            });
+                        }
+
+                        var tile = new Border
+                        {
+                            Background = BrushHex("#0D1826"),
+                            BorderBrush = BrushHex(hex),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(8),
+                            Padding = new Thickness(11, 8),
+                            Margin = new Thickness(i > 0 ? 8 : 0, 0, 0, 0),
+                            Child = cardStack,
+                        };
+                        ToolTip.SetTip(tile, capP.Reason);
+                        Grid.SetColumn(tile, i % cols);
+                        propGrid.Children.Add(tile);
+                    }
+                    recStack.Children.Add(propGrid);
+                }
             }
 
             ProfileDiffRowsPanel.Children.Add(new Border

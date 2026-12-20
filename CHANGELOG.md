@@ -2,6 +2,10 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.9] — 2026-12-19
+### Improved
+- **Compact Glanceable Smart Profile Advisor UI (Windows & Linux):** Cut ~75% of text clutter — replaced multi-paragraph prose and duplicated button labels with a crisp 1-line summary, compact header (`Use <Preset>` + `Whisper · Balanced · Competitive` pills), 1-line diagnostic alerts, and **2 side-by-side Proposal Tiles** (`Name + Create`, specs, and CMOS physics forecast, with full Kneedle / Welch / Crash Guard explanations on hover tooltip).
+
 ## [v1.5.8] — 2026-12-19
 ### Added
 - **Advisor Goal Mode Presets (`Whisper` · `Balanced` · `Competitive`) (Windows & Linux):** 1-click goal pills right inside the Smart Profile Advisor header that recalculate recommendations and custom proposals in `<1 ms`, auto-defaulting to **Competitive** for esports/FPS titles (Overwatch, Battlefield, CS2, VALORANT, Call of Duty, Apex, Fortnite, R6, THE FINALS, Marvel Rivals, Rocket League, PUBG) and **Balanced** for single-player/AAA titles.

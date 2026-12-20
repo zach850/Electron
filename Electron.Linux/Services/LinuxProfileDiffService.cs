@@ -852,16 +852,16 @@ public sealed class LinuxProfileDiffService
         }
 
         string confidence = paretoConverged
-            ? "Pareto-Optimal Achieved"
+            ? "Pareto Optimal"
             : (isCpuBound
                 ? "CPU-Limited"
                 : (empiricalKnee != null
-                    ? "SOTA V/F Knee Verified"
-                    : (highLoadBacked ? "High Confidence (Load-Matched)" : "Hardware-Verified")));
+                    ? (empiricalKnee.VoltageBacked ? $"V/F Knee ~{empiricalKnee.KneeVoltageMv} mV" : $"Knee ~{empiricalKnee.KneeWatts:F0}W")
+                    : (highLoadBacked ? "Load-Matched" : "Verified")));
 
         string headline = paretoConverged
-            ? $"Pareto-Optimal for {resolvedGame}: {winner.ProfileLabel}"
-            : $"Best for {resolvedGame}: {winner.ProfileLabel}";
+            ? $"Optimal: {winner.ProfileLabel}"
+            : $"Best: {winner.ProfileLabel}";
 
         var (stutterNote, latencyNote) = BuildLinuxFrametimeDiagnostics(ready, winner);
 
@@ -919,29 +919,25 @@ public sealed class LinuxProfileDiffService
         if (isCpuBound || goal == "whisper")
         {
             recId = "quiet-uv"; recLabel = "Quiet";
-            headline = isCpuBound
-                ? $"{gameName} is CPU-Limited — Save Power & Heat"
-                : $"Whisper-Quiet Tuning for {gameName}";
+            headline = isCpuBound ? "CPU-Limited" : "Whisper-Quiet Tuning";
             proof = isCpuBound
-                ? $"Observed {obs.AvgGpuLoadPct}% GPU load on {obs.ProfileLabel} ({obs.AvgWatts:F0}W, {obs.AvgTempC:F1}°C) — Quiet or Whisper UV saves power without losing FPS."
-                : $"Observed {obs.ProfileLabel} at {obs.AvgTempC:F1}°C, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz) — Whisper UV holds cool voltage & silent fans.";
+                ? $"{obs.AvgGpuLoadPct}% GPU · {obs.AvgWatts:F0}W · {obs.AvgTempC:F0}°C — lower voltage saves power with zero FPS loss."
+                : $"{obs.AvgTempC:F0}°C · {obs.AvgWatts:F0}W · {obs.AvgClockMhz} MHz — tighter cap keeps fans silent.";
         }
         else if (warmOrHighV)
         {
             recId = "balanced-uv"; recLabel = "Balanced";
-            headline = $"Undervolt Recommended for {gameName}";
-            proof = $"{obs.ProfileLabel} ran at {obs.AvgTempC:F1}°C and {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz) — Balanced or Sweet Spot lowers heat & voltage while preserving clocks.";
+            headline = "Undervolt Recommended";
+            proof = $"Running warm at {obs.AvgTempC:F0}°C · {obs.AvgWatts:F0}W — undervolting cuts heat cleanly.";
         }
         else
         {
             bool onQuiet = obs.ProfileId.Equals("quiet-uv", StringComparison.OrdinalIgnoreCase);
             recId = goal == "competitive" ? "balanced-uv" : (onQuiet ? "balanced-uv" : obs.ProfileId);
             recLabel = goal == "competitive" ? "Balanced" : (onQuiet ? "Balanced" : obs.ProfileLabel);
-            headline = goal == "competitive"
-                ? $"Competitive Tuning Ideas for {gameName}"
-                : $"Tuning Ideas for {gameName} (from {obs.ProfileLabel} telemetry)";
-            string hPart = headroomW >= 25 ? $" with ~{headroomW:F0}W headroom" : "";
-            proof = $"{obs.ProfileLabel} runs cool at {obs.AvgTempC:F1}°C, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz){hPart} — plenty of headroom to step up clocks while staying cool.";
+            headline = goal == "competitive" ? "Competitive Tuning" : "Smart Tuning";
+            string hPart = headroomW >= 25 ? $" · {headroomW:F0}W headroom" : "";
+            proof = $"Cool at {obs.AvgTempC:F0}°C · {obs.AvgWatts:F0}W{hPart} — room for higher clocks.";
         }
 
         var proposals = supportsTuning && powerMaxW > 0
@@ -955,12 +951,12 @@ public sealed class LinuxProfileDiffService
             GameName = gameName,
             ActiveGoal = goal,
             IsReady = true,
-            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Single-Profile Physics",
+            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Physics Est.",
             WinnerProfileId = recId,
             WinnerProfileLabel = recLabel,
             Headline = headline,
             HardwareProof = proof,
-            StatisticalNote = "Tip: Create a custom profile below or test a 2nd preset to unlock full A/B Kneedle V/F knee & Welch's t-test proof.",
+            StatisticalNote = null,
             StutterRootCause = stutterNote,
             InputLatencyNote = latencyNote,
             IsCpuBound = isCpuBound,
@@ -978,13 +974,13 @@ public sealed class LinuxProfileDiffService
 
         string? stutter = null;
         if (vramTicks >= 8 && peakVram >= 90)
-            stutter = $"VRAM Pressure Guard: Hit {peakVram}% VRAM ({vramTicks}s ≥ 90%) — drop Textures 1 step to avoid PCIe paging stutters.";
+            stutter = $"VRAM Pressure: {peakVram}% peak ({vramTicks}s) — drop Textures 1 step";
         else if (clkDrops >= 5)
-            stutter = $"Clock-Drop Hitch Guard: Detected {clkDrops} sudden ≥150 MHz clock dips under load — undervolting with Balanced/Sweet Spot flattens frametimes.";
+            stutter = $"Clock Dips: {clkDrops}× ≥150 MHz drops — undervolt to flatten";
 
         string? latency = null;
         if (primary.QueueSaturatedPct >= 60)
-            latency = $"Render-Queue Latency Guard: GPU pegged at 96–100% load {primary.QueueSaturatedPct}% of active time — capping FPS slightly via MangoHud/Gamescope cuts input latency & flattens 1% lows.";
+            latency = $"Input Latency: GPU at 96–100% ({primary.QueueSaturatedPct}%) — cap FPS slightly";
 
         return (stutter, latency);
     }
@@ -1004,7 +1000,7 @@ public sealed class LinuxProfileDiffService
         int f2 = targetCapMhz > 0 ? targetCapMhz : f1 + (isAmd ? 0 : Math.Max(0, targetVf - anchorVfFallback));
         double fRatio = f2 / (double)f1;
         double clkPct = ((f2 - f1) / (double)f1) * 100.0;
-        string clkPart = Math.Abs(clkPct) >= 1.0 ? $" ({clkPct:+0.0;-0.0}% MHz)" : "";
+        string clkPart = Math.Abs(clkPct) >= 1.0 ? $" ({clkPct:+0.0;-0.0}%)" : "";
 
         if (anchor.AvgVoltageMv >= 700)
         {
@@ -1027,7 +1023,7 @@ public sealed class LinuxProfileDiffService
             double t2 = Math.Clamp(anchor.AvgTempC + ((p2 - anchor.AvgWatts) * 0.11), 35, 92);
             double wDiff = Math.Round(p2 - anchor.AvgWatts, 0);
             string wPart = Math.Abs(wDiff) >= 3 ? $" ({wDiff:+0;-0}W)" : "";
-            return $"Est. ~{v2} mV · ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
+            return $"~{v2} mV · ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
         }
         else
         {
@@ -1039,7 +1035,7 @@ public sealed class LinuxProfileDiffService
             double t2 = Math.Clamp(anchor.AvgTempC + ((p2 - anchor.AvgWatts) * 0.11), 35, 92);
             double wDiff = Math.Round(p2 - anchor.AvgWatts, 0);
             string wPart = Math.Abs(wDiff) >= 3 ? $" ({wDiff:+0;-0}W)" : "";
-            return $"Est. ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
+            return $"~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
         }
     }
 
@@ -1089,8 +1085,8 @@ public sealed class LinuxProfileDiffService
 
         string FormatBadge(int vf, int cap, int pow)
         {
-            string capStr = cap > 0 ? $"{cap} MHz Cap" : "Uncapped";
-            return $"{vf:+#;-#;0} {unit} • {capStr} • {pow}W";
+            string capStr = cap > 0 ? $"{cap} MHz" : "Uncapped";
+            return $"{vf:+#;-#;0} {unit} · {capStr} · {pow}W";
         }
 
         var uvRow = candidates.FirstOrDefault(r => r.ProfileId.Equals("balanced-uv", StringComparison.OrdinalIgnoreCase))

@@ -629,16 +629,8 @@ public partial class MainWindow : Window
                 {
                     Orientation = Orientation.Horizontal,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 0, 2),
+                    Margin = new Thickness(8, 0, 0, 0),
                 };
-                goalStrip.Children.Add(new TextBlock
-                {
-                    Text = "Goal:",
-                    FontSize = 10.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 5, 0),
-                });
                 var goalModes = new (string Id, string Label, Color Accent)[]
                 {
                     ("whisper", "Whisper", Color.FromRgb(56, 189, 248)),
@@ -654,7 +646,7 @@ public partial class MainWindow : Window
                         Style = (Style)FindResource("GhostButton"),
                         Padding = new Thickness(8, 2, 8, 2),
                         FontSize = 10.5,
-                        Margin = new Thickness(0, 0, 4, 0),
+                        Margin = new Thickness(4, 0, 0, 0),
                         BorderBrush = new SolidColorBrush(activeGoal ? gm.Accent : Color.FromRgb(35, 48, 71)),
                         Background = new SolidColorBrush(activeGoal ? Color.FromArgb(42, gm.Accent.R, gm.Accent.G, gm.Accent.B) : Color.FromRgb(16, 24, 40)),
                         Foreground = new SolidColorBrush(activeGoal ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
@@ -677,12 +669,41 @@ public partial class MainWindow : Window
                     FontSize = 13,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
-                    Margin = new Thickness(0, 0, 8, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0),
                 });
-                headRow.Children.Add(MakePill(
+
+                var badgePill = MakePill(
                     rec.ConfidenceBadge,
                     rec.ParetoOptimalAchieved ? Color.FromRgb(52, 211, 153) : Color.FromRgb(34, 211, 238),
-                    rec.ParetoOptimalAchieved ? Color.FromRgb(14, 46, 39) : Color.FromRgb(14, 42, 56)));
+                    rec.ParetoOptimalAchieved ? Color.FromRgb(14, 46, 39) : Color.FromRgb(14, 42, 56));
+                var tipParts = new List<string>();
+                if (rec.MeasuredKnee != null)
+                {
+                    var k = rec.MeasuredKnee;
+                    tipParts.Add($"Empirical V/F Knee ({k.PopulatedBins} bins): ~{k.KneeVoltageMv} mV ({k.KneeWatts:F0}W) — {k.PreKneeWattsPer15Mhz:F1}W → {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz");
+                }
+                if (!string.IsNullOrEmpty(rec.StatisticalNote))
+                    tipParts.Add(rec.StatisticalNote);
+                if (tipParts.Count > 0)
+                    badgePill.ToolTip = string.Join("\n", tipParts);
+                headRow.Children.Add(badgePill);
+
+                string winId = rec.WinnerProfileId;
+                string winLabel = rec.WinnerProfileLabel;
+                string targetGameName = game;
+                var assignBtn = new Button
+                {
+                    Content = $"Use {winLabel}",
+                    Style = (Style)FindResource("PrimaryButton"),
+                    Padding = new Thickness(9, 2, 9, 2),
+                    FontSize = 10.5,
+                    Margin = new Thickness(4, 0, 0, 0),
+                    ToolTip = $"Assign {winLabel} to {game} (auto-applies on launch)",
+                };
+                assignBtn.Click += (_, _) => AssignProfileToGameByTitle(targetGameName, winId, winLabel);
+                headRow.Children.Add(assignBtn);
+
                 headDock.Children.Add(headRow);
                 recStack.Children.Add(headDock);
 
@@ -690,55 +711,18 @@ public partial class MainWindow : Window
                 {
                     Text = rec.HardwareProof,
                     FontSize = 11.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                    Foreground = new SolidColorBrush(Color.FromRgb(186, 200, 218)),
                     TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 4, 0, 0),
+                    Margin = new Thickness(0, 5, 0, 0),
                 });
 
-                if (rec.MeasuredKnee != null)
-                {
-                    var k = rec.MeasuredKnee;
-                    recStack.Children.Add(new TextBlock
-                    {
-                        Text = $"Empirical V/F Knee ({k.PopulatedBins} voltage bins): ~{k.KneeVoltageMv} mV ({k.KneeWatts:F0}W) — marginal cost jumps from {k.PreKneeWattsPer15Mhz:F1}W to {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz.",
-                        FontSize = 11,
-                        Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 3, 0, 0),
-                    });
-                }
-
-                if (!string.IsNullOrEmpty(rec.StatisticalNote))
-                {
-                    recStack.Children.Add(new TextBlock
-                    {
-                        Text = rec.StatisticalNote,
-                        FontSize = 11,
-                        Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 2, 0, 0),
-                    });
-                }
-
-                if (!string.IsNullOrEmpty(rec.ThrottleDiagnosis))
-                {
-                    recStack.Children.Add(new TextBlock
-                    {
-                        Text = $"Throttle Analysis: {rec.ThrottleDiagnosis}",
-                        FontSize = 11.2,
-                        FontWeight = FontWeights.Medium,
-                        Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11)),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 4, 0, 0),
-                    });
-                }
-
+                // Compact single-line diagnostic alerts (only rendered when triggered)
                 if (!string.IsNullOrEmpty(rec.EccRegressionWarning))
                 {
                     recStack.Children.Add(new TextBlock
                     {
                         Text = $"⚠ {rec.EccRegressionWarning}",
-                        FontSize = 11.2,
+                        FontSize = 11,
                         FontWeight = FontWeights.SemiBold,
                         Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133)),
                         TextWrapping = TextWrapping.Wrap,
@@ -746,132 +730,152 @@ public partial class MainWindow : Window
                     });
                 }
 
+                if (!string.IsNullOrEmpty(rec.ThrottleDiagnosis))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = $"⚡ {rec.ThrottleDiagnosis}",
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 3, 0, 0),
+                    });
+                }
+
                 if (!string.IsNullOrEmpty(rec.StutterRootCause))
                 {
                     recStack.Children.Add(new TextBlock
                     {
-                        Text = rec.StutterRootCause,
-                        FontSize = 11.2,
-                        FontWeight = FontWeights.Medium,
+                        Text = $"⚡ {rec.StutterRootCause}",
+                        FontSize = 11,
                         Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36)),
                         TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 4, 0, 0),
+                        Margin = new Thickness(0, 3, 0, 0),
                     });
                 }
 
                 if (!string.IsNullOrEmpty(rec.InputLatencyNote))
                 {
-                    recStack.Children.Add(new TextBlock
+                    var latRow = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+                    if (rec.SuggestEnableLowLatency && drsStatus.Available)
                     {
-                        Text = rec.InputLatencyNote,
-                        FontSize = 11.2,
-                        FontWeight = FontWeights.Medium,
-                        Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 4, 0, 0),
-                    });
-                }
-
-                foreach (var proposal in rec.CustomProposals)
-                {
-                    var tierColor = proposal.Tier switch
-                    {
-                        "Aggressive" or "Comp Push" => Color.FromRgb(167, 139, 250),
-                        "Ultra Cool" or "Whisper UV" => Color.FromRgb(56, 189, 248),
-                        _ => Color.FromRgb(52, 211, 153),
-                    };
-                    var propLine = new TextBlock
-                    {
-                        FontSize = 11.2,
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 4, 0, 0),
-                    };
-                    propLine.Inlines.Add(new System.Windows.Documents.Run($"{proposal.Tier} ")
-                    {
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(tierColor),
-                    });
-                    propLine.Inlines.Add(new System.Windows.Documents.Run($"({proposal.Name}): {proposal.SummaryBadge}")
-                    {
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
-                    });
-                    if (!string.IsNullOrWhiteSpace(proposal.PhysicsForecast))
-                    {
-                        propLine.Inlines.Add(new System.Windows.Documents.Run($"  [{proposal.PhysicsForecast}]")
+                        var llBtn = new Button
                         {
-                            FontWeight = FontWeights.Medium,
-                            Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238)),
-                        });
+                            Content = "Enable Low Latency",
+                            Style = (Style)FindResource("GhostButton"),
+                            Padding = new Thickness(8, 2, 8, 2),
+                            FontSize = 10.5,
+                            Margin = new Thickness(8, 0, 0, 0),
+                            BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                            Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                        };
+                        llBtn.Click += (_, _) =>
+                        {
+                            var r = _app.NvidiaDrs.SetLowLatencyDriverMode(true);
+                            ShowToast(r.Message, !r.Ok);
+                            RefreshNvidiaDrsUi();
+                            RenderProfileDiffCard(force: true);
+                        };
+                        DockPanel.SetDock(llBtn, Dock.Right);
+                        latRow.Children.Add(llBtn);
                     }
-                    propLine.Inlines.Add(new System.Windows.Documents.Run($" — {proposal.Reason}")
+                    latRow.Children.Add(new TextBlock
                     {
-                        Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                    });
-                    recStack.Children.Add(propLine);
-                }
-
-                var actionRow = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) };
-                var assignBtn = new Button
-                {
-                    Content = $"Assign {rec.WinnerProfileLabel} to {game}",
-                    Style = (Style)FindResource("PrimaryButton"),
-                    Padding = new Thickness(11, 5, 11, 5),
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 8, 4),
-                };
-                string winId = rec.WinnerProfileId;
-                string winLabel = rec.WinnerProfileLabel;
-                string targetGameName = game;
-                assignBtn.Click += (_, _) => AssignProfileToGameByTitle(targetGameName, winId, winLabel);
-                actionRow.Children.Add(assignBtn);
-
-                foreach (var proposal in rec.CustomProposals)
-                {
-                    var captured = proposal;
-                    var accent = captured.Tier switch
-                    {
-                        "Aggressive" or "Comp Push" => Color.FromRgb(167, 139, 250),
-                        "Ultra Cool" or "Whisper UV" => Color.FromRgb(56, 189, 248),
-                        _ => Color.FromRgb(52, 211, 153),
-                    };
-                    var createBtn = new Button
-                    {
-                        Content = $"Create '{captured.Name}' ({captured.SummaryBadge})",
-                        Style = (Style)FindResource("GhostButton"),
-                        Padding = new Thickness(11, 5, 11, 5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 8, 4),
-                        BorderBrush = new SolidColorBrush(accent),
-                        Foreground = new SolidColorBrush(accent),
-                    };
-                    createBtn.Click += (_, _) => CreateAndTrySweetSpotProfile(targetGameName, captured);
-                    actionRow.Children.Add(createBtn);
-                }
-
-                if (rec.SuggestEnableLowLatency && drsStatus.Available)
-                {
-                    var llBtn = new Button
-                    {
-                        Content = "Enable Low Latency Mode",
-                        Style = (Style)FindResource("GhostButton"),
-                        Padding = new Thickness(11, 5, 11, 5),
-                        FontSize = 11.5,
-                        Margin = new Thickness(0, 0, 8, 4),
-                        BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                        Text = $"🎯 {rec.InputLatencyNote}",
+                        FontSize = 11,
                         Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
-                    };
-                    llBtn.Click += (_, _) =>
-                    {
-                        var r = _app.NvidiaDrs.SetLowLatencyDriverMode(true);
-                        ShowToast(r.Message, !r.Ok);
-                        RefreshNvidiaDrsUi();
-                        RenderProfileDiffCard(force: true);
-                    };
-                    actionRow.Children.Add(llBtn);
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                    recStack.Children.Add(latRow);
                 }
 
-                recStack.Children.Add(actionRow);
+                // Side-by-side compact proposal tiles (zero prose wall, zero duplicated button text!)
+                if (rec.CustomProposals.Count > 0)
+                {
+                    var grid = new System.Windows.Controls.Primitives.UniformGrid
+                    {
+                        Columns = rec.CustomProposals.Count == 1 ? 1 : 2,
+                        Margin = new Thickness(0, 8, 0, 0),
+                    };
+
+                    for (int i = 0; i < rec.CustomProposals.Count; i++)
+                    {
+                        var captured = rec.CustomProposals[i];
+                        var accent = captured.Tier switch
+                        {
+                            "Aggressive" or "Comp Push" => Color.FromRgb(167, 139, 250),
+                            "Ultra Cool" or "Whisper UV" => Color.FromRgb(56, 189, 248),
+                            _ => Color.FromRgb(52, 211, 153),
+                        };
+
+                        var card = new Border
+                        {
+                            Background = new SolidColorBrush(Color.FromRgb(13, 24, 38)),
+                            BorderBrush = new SolidColorBrush(Color.FromArgb(115, accent.R, accent.G, accent.B)),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(8),
+                            Padding = new Thickness(11, 8, 10, 8),
+                            Margin = new Thickness(i > 0 ? 6 : 0, 0, 0, 0),
+                            ToolTip = captured.Reason,
+                        };
+
+                        var cardStack = new StackPanel();
+                        var topLine = new DockPanel { LastChildFill = true };
+                        var createBtn = new Button
+                        {
+                            Content = "Create",
+                            Style = (Style)FindResource("GhostButton"),
+                            Padding = new Thickness(10, 2, 10, 2),
+                            FontSize = 10.5,
+                            BorderBrush = new SolidColorBrush(accent),
+                            Foreground = new SolidColorBrush(accent),
+                            ToolTip = $"Create '{captured.Name}' for {game} only",
+                        };
+                        createBtn.Click += (_, _) => CreateAndTrySweetSpotProfile(targetGameName, captured);
+                        DockPanel.SetDock(createBtn, Dock.Right);
+                        topLine.Children.Add(createBtn);
+
+                        topLine.Children.Add(new TextBlock
+                        {
+                            Text = captured.Name,
+                            FontSize = 12,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = new SolidColorBrush(accent),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            Margin = new Thickness(0, 0, 8, 0),
+                        });
+                        cardStack.Children.Add(topLine);
+
+                        cardStack.Children.Add(new TextBlock
+                        {
+                            Text = captured.SummaryBadge,
+                            FontSize = 11,
+                            FontWeight = FontWeights.Medium,
+                            Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                            Margin = new Thickness(0, 4, 0, 0),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                        });
+
+                        if (!string.IsNullOrWhiteSpace(captured.PhysicsForecast))
+                        {
+                            cardStack.Children.Add(new TextBlock
+                            {
+                                Text = captured.PhysicsForecast,
+                                FontSize = 10.8,
+                                Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238)),
+                                Margin = new Thickness(0, 2, 0, 0),
+                                TextTrimming = TextTrimming.CharacterEllipsis,
+                            });
+                        }
+
+                        card.Child = cardStack;
+                        grid.Children.Add(card);
+                    }
+
+                    recStack.Children.Add(grid);
+                }
             }
 
             recBox.Child = recStack;

@@ -923,12 +923,12 @@ public sealed class ProfileDiffService
         // SOTA #3B: GDDR6/6X ECC Memory Regression Guard
         string? eccWarning = DetectGddrEccRegression(activeCandidates, existingCustomProfiles);
 
-        // Plain-English hardware proof
+        // Plain-English hardware proof (concise 1-liner)
         string proof;
         if (isCpuBound)
         {
             int avgLoad = (int)Math.Round(withLoad.Average(r => r.AvgGpuLoadPct));
-            proof = $"{winner.ProfileLabel} matches performance while CPU-limited (~{avgLoad}% GPU load) at {winner.AvgWatts:F0}W and {winner.AvgTempC:F1}°C — extra GPU voltage won't raise FPS.";
+            proof = $"CPU-limited (~{avgLoad}% GPU) · {winner.AvgWatts:F0}W · {winner.AvgTempC:F1}°C — extra voltage won't raise FPS.";
         }
         else if (compareTo != null && !ReferenceEquals(winner, fastest))
         {
@@ -942,24 +942,20 @@ public sealed class ProfileDiffService
             if (wSave >= 5) bits.Add($"-{wSave:F0}W");
             if (mvSave >= 20) bits.Add($"-{mvSave} mV");
             if (tSave >= 1.0) bits.Add($"-{tSave:F1}°C");
-            string savings = bits.Count > 0 ? $" while saving {string.Join(", ", bits)}" : "";
+            string savings = bits.Count > 0 ? $" · {string.Join(" · ", bits)}" : "";
             string fpsPart = loadMatched && fpsPct >= 90 && fpsPct <= 110 ? $" & {fpsPct}% FPS" : "";
-            string lowsPart = winner.AvgZeroPointOnePct > 0 && fastest.AvgZeroPointOnePct > 0 &&
-                              winner.AvgZeroPointOnePct >= fastest.AvgZeroPointOnePct
-                ? $" (0.1% lows {winner.AvgZeroPointOnePct:F1} vs {fastest.AvgZeroPointOnePct:F1})"
-                : "";
 
-            proof = $"{winner.ProfileLabel} holds {clkPct}% of {fastest.ProfileLabel}'s clock ({winner.AvgClockMhz} vs {fastest.AvgClockMhz} MHz){fpsPart}{lowsPart}{savings}.";
+            proof = $"Holds {clkPct}% clock ({winner.AvgClockMhz} MHz){fpsPart}{savings} vs {fastest.ProfileLabel}.";
         }
         else if (compareTo != null)
         {
             int clkGain = winner.AvgClockMhz - compareTo.AvgClockMhz;
             double wDiff = Math.Round(winner.AvgWatts - compareTo.AvgWatts, 0);
-            proof = $"{winner.ProfileLabel} sustains {winner.AvgClockMhz} MHz ({clkGain:+0;-0;0} MHz vs {compareTo.ProfileLabel}) at {winner.AvgWatts:F0}W ({wDiff:+0;-0;0}W) and {winner.AvgTempC:F1}°C.";
+            proof = $"{winner.AvgClockMhz} MHz ({clkGain:+0;-0;0} MHz) · {winner.AvgWatts:F0}W ({wDiff:+0;-0;0}W) · {winner.AvgTempC:F1}°C vs {compareTo.ProfileLabel}.";
         }
         else
         {
-            proof = $"{winner.ProfileLabel} led at {winner.AvgClockMhz} MHz, {winner.AvgWatts:F0}W, {winner.AvgTempC:F1}°C.";
+            proof = $"{winner.AvgClockMhz} MHz · {winner.AvgWatts:F0}W · {winner.AvgTempC:F1}°C.";
         }
 
         // SOTA #3C: Closed-Loop Pareto Convergence — check if user already tested a winning custom profile!
@@ -977,16 +973,16 @@ public sealed class ProfileDiffService
         }
 
         string confidence = paretoConverged
-            ? "Pareto-Optimal Achieved"
+            ? "Pareto Optimal"
             : (isCpuBound
                 ? "CPU-Limited"
                 : (empiricalKnee != null
-                    ? "SOTA V/F Knee Verified"
-                    : (highLoadBacked ? "High Confidence (Load-Matched)" : "Hardware-Verified")));
+                    ? $"V/F Knee ~{empiricalKnee.KneeVoltageMv} mV"
+                    : (highLoadBacked ? "Load-Matched" : "Verified")));
 
         string headline = paretoConverged
-            ? $"Pareto-Optimal for {resolvedGame}: {winner.ProfileLabel}"
-            : $"Best for {resolvedGame}: {winner.ProfileLabel}";
+            ? $"Optimal: {winner.ProfileLabel}"
+            : $"Best: {winner.ProfileLabel}";
 
         string? stutterNote = BuildStutterRootCauseNote(ready);
         var (latencyNote, suggestLl, suggestedCap) = BuildInputLatencyGuard(winner, lowLatencyEnabled, drsFrameLimitFps, monitorMaxHz);
@@ -1059,45 +1055,39 @@ public sealed class ProfileDiffService
         {
             recPresetId = "quiet-uv";
             recPresetLabel = "Quiet";
-            headline = isCpuBound
-                ? $"{gameName} is CPU-Limited — Save Power & Heat"
-                : $"Whisper-Quiet Tuning for {gameName}";
+            headline = isCpuBound ? "CPU-Limited" : "Whisper-Quiet Tuning";
             proof = isCpuBound
-                ? $"Observed {obs.AvgGpuLoadPct}% GPU load on {obs.ProfileLabel} ({obs.AvgWatts:F0}W, {obs.AvgTempC:F1}°C). Extra GPU voltage won't raise FPS — Quiet or Whisper UV maximizes efficiency."
-                : $"Observed {obs.ProfileLabel} at {obs.AvgTempC:F1}°C, {obs.AvgVoltageMv} mV, {obs.AvgWatts:F0}W — Whisper UV shifts the curve steeper at a low voltage cap for silent fans.";
+                ? $"{obs.AvgGpuLoadPct}% GPU · {obs.AvgWatts:F0}W · {obs.AvgTempC:F0}°C — lower voltage saves power with zero FPS loss."
+                : $"{obs.AvgTempC:F0}°C · {obs.AvgVoltageMv} mV · {obs.AvgWatts:F0}W — tighter cap keeps fans silent.";
         }
         else if (thermalThrottled)
         {
             recPresetId = "balanced-uv";
             recPresetLabel = "Balanced";
-            headline = $"Undervolt Recommended for {gameName}";
-            string hsPart = obs.AvgHotspotC > 0 ? $" (Hotspot {obs.AvgHotspotC:F0}°C)" : "";
-            proof = $"{obs.ProfileLabel} ran warm at {obs.AvgTempC:F1}°C{hsPart} and {obs.AvgWatts:F0}W — undervolting with Balanced cuts heat & voltage without losing sustained clocks.";
+            headline = "Undervolt Recommended";
+            string hsPart = obs.AvgHotspotC > 0 ? $" (HS {obs.AvgHotspotC:F0}°C)" : "";
+            proof = $"Running warm at {obs.AvgTempC:F0}°C{hsPart} · {obs.AvgWatts:F0}W — undervolting cuts heat cleanly.";
             if (obs.ThermalThrottlePct >= 10)
-                throttleDiag = $"{obs.ProfileLabel} hit Thermal Throttling {obs.ThermalThrottlePct}% of active time — aggressive OC suppressed.";
+                throttleDiag = $"Thermal throttle {obs.ThermalThrottlePct}% — aggressive OC suppressed.";
         }
         else if (powerThrottled || highVoltage)
         {
             recPresetId = "balanced-uv";
             recPresetLabel = "Balanced";
-            headline = $"Undervolt Recommended for {gameName}";
-            string vPart = obs.AvgVoltageMv > 0 ? $" at {obs.AvgVoltageMv} mV" : "";
-            proof = $"{obs.ProfileLabel} ran{vPart} ({obs.AvgWatts:F0}W, {obs.AvgClockMhz} MHz) — Balanced or Sweet Spot cuts voltage/watts while holding higher efficiency.";
+            headline = "Undervolt Recommended";
+            string vPart = obs.AvgVoltageMv > 0 ? $" · {obs.AvgVoltageMv} mV" : "";
+            proof = $"{obs.AvgClockMhz} MHz{vPart} · {obs.AvgWatts:F0}W — undervolting trims power & raises efficiency.";
             if (powerThrottled)
-                throttleDiag = $"{obs.ProfileLabel} hit Power-Limit Throttling {obs.PowerThrottlePct}% of active time — undervolting with full {powerMaxW}W BIOS headroom directly raises clocks.";
+                throttleDiag = $"Power-limit throttle {obs.PowerThrottlePct}% — undervolt unlocks clocks.";
         }
         else
         {
             bool onQuiet = obs.ProfileId.Equals("quiet-uv", StringComparison.OrdinalIgnoreCase);
             recPresetId = goal == "competitive" ? "balanced-uv" : (onQuiet ? "balanced-uv" : obs.ProfileId);
             recPresetLabel = goal == "competitive" ? "Balanced" : (onQuiet ? "Balanced" : obs.ProfileLabel);
-            headline = goal == "competitive"
-                ? $"Competitive Tuning Ideas for {gameName}"
-                : $"Tuning Ideas for {gameName} (from {obs.ProfileLabel} telemetry)";
-            string hsPart = obs.AvgHotspotC > 0 ? $" (Hotspot {obs.AvgHotspotC:F0}°C)" : "";
-            string vPart = obs.AvgVoltageMv > 0 ? $", {obs.AvgVoltageMv} mV" : "";
-            string hPart = powerHeadroomW >= 25 ? $" with ~{powerHeadroomW:F0}W BIOS headroom" : "";
-            proof = $"{obs.ProfileLabel} runs cool at {obs.AvgTempC:F1}°C{hsPart}{vPart}, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz){hPart} — plenty of headroom to push higher flat clocks while staying cool.";
+            headline = goal == "competitive" ? "Competitive Tuning" : "Smart Tuning";
+            string hPart = powerHeadroomW >= 25 ? $" · {powerHeadroomW:F0}W headroom" : "";
+            proof = $"Cool at {obs.AvgTempC:F0}°C · {obs.AvgWatts:F0}W{hPart} — room for higher flat clocks.";
         }
 
         var proposals = new List<ProposedCustomProfile>();
@@ -1125,12 +1115,12 @@ public sealed class ProfileDiffService
             GameName = gameName,
             ActiveGoal = goal,
             IsReady = true,
-            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Single-Profile Physics",
+            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Physics Est.",
             WinnerProfileId = recPresetId,
             WinnerProfileLabel = recPresetLabel,
             Headline = headline,
             HardwareProof = proof,
-            StatisticalNote = "Tip: Create a custom profile below or test a 2nd preset to unlock full A/B Kneedle V/F knee & Welch's t-test proof.",
+            StatisticalNote = null,
             ThrottleDiagnosis = throttleDiag,
             StutterRootCause = stutterNote,
             InputLatencyNote = latencyNote,
@@ -1160,12 +1150,12 @@ public sealed class ProfileDiffService
         int gpuPct = Math.Max(0, 100 - vramPct - throtPct - cpuPct);
 
         if (vramPct >= 40)
-            return $"Stutter Root Cause ({total} hitches{worstPart}): {vramPct}% VRAM spillover (peak {peakVram}% VRAM) — drop Textures 1 step to eliminate PCIe paging stutters.";
+            return $"Stutters: {vramPct}% VRAM ({peakVram}% peak · {total} hitches) — drop Textures 1 step";
         if (throtPct >= 35)
-            return $"Stutter Root Cause ({total} hitches{worstPart}): {throtPct}% Power/Thermal clock-drop hitches — undervolting with Balanced or Sweet Spot flattens frametimes.";
+            return $"Stutters: {throtPct}% Clock-drop ({total} hitches{worstPart}) — undervolt to flatten";
         if (cpuPct >= 50)
-            return $"Stutter Root Cause ({total} hitches{worstPart}): {cpuPct}% CPU/shader-compile hitches ({gpuPct}% GPU) — raising GPU voltage won't fix these; trim View Distance / Crowds.";
-        return $"Stutter Root Cause ({total} hitches{worstPart}): {gpuPct}% GPU-burst hitches ({cpuPct}% CPU) — lower Volumetrics/Shadows or raise DLSS 1 step for smoother 0.1% lows.";
+            return $"Stutters: {cpuPct}% CPU/Shader ({total} hitches{worstPart}) — trim View Distance / Crowds";
+        return $"Stutters: {gpuPct}% GPU bursts ({total} hitches{worstPart}) — lower Shadows or raise DLSS";
     }
 
     private static (string? Note, bool SuggestLowLatency, int SuggestedCapFps) BuildInputLatencyGuard(
@@ -1186,7 +1176,7 @@ public sealed class ProfileDiffService
             rawCap = Math.Min(rawCap, monitorMaxHz - 3);
         int cap = Math.Max(60, rawCap);
 
-        string note = $"Render-Queue Latency Guard: GPU pegged at 96–100% load {primary.QueueSaturatedPct}% of active time ({primary.AvgFps:F0} FPS avg) without Low Latency Mode — DX12 queue buildup can add +15–30 ms input lag. Enable Low Latency Mode or cap at ~{cap} FPS for snappier aim & flatter 1% lows.";
+        string note = $"Input Latency: GPU at 96–100% ({primary.QueueSaturatedPct}% of match) — enable Low Latency or cap ~{cap} FPS";
         return (note, true, cap);
     }
 
@@ -1261,9 +1251,9 @@ public sealed class ProfileDiffService
         double clkPct = ((f2 - f1) / (double)f1) * 100.0;
         double wDiff = Math.Round(p2 - anchor.AvgWatts, 0);
 
-        string clkPart = Math.Abs(clkPct) >= 1.0 ? $" ({clkPct:+0.0;-0.0}% MHz)" : "";
+        string clkPart = Math.Abs(clkPct) >= 1.0 ? $" ({clkPct:+0.0;-0.0}%)" : "";
         string wPart = Math.Abs(wDiff) >= 3 ? $" ({wDiff:+0;-0}W)" : "";
-        return $"Est. ~{v2} mV · ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
+        return $"~{v2} mV · ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
     }
 
     private static List<ProposedCustomProfile> BuildCustomProposals(
@@ -1310,9 +1300,9 @@ public sealed class ProfileDiffService
 
         static string FormatBadge(int vf, int cap, int pow, int mem)
         {
-            string capStr = cap > 0 ? $"{cap} MHz Cap" : "Uncapped";
-            string memStr = mem > 0 ? $" • +{mem} VRAM" : "";
-            return $"+{vf} MHz V/F • {capStr} • {pow}W{memStr}";
+            string capStr = cap > 0 ? $"{cap} MHz" : "Uncapped";
+            string memStr = mem > 0 ? $" · +{mem} VRAM" : "";
+            return $"+{vf} V/F · {capStr} · {pow}W{memStr}";
         }
 
         int maxPushVf = learnedSafeMaxVfOffsetMhz > 0
