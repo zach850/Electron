@@ -2,6 +2,11 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.4] — 2026-12-19
+### Improved
+- **Update Confirmation Dialog:** Clicking **Check for Updates** or the top-bar **`Update vX.Y.Z`** button now opens a dark confirmation dialog (`Not Now` / `Update to vX.Y.Z`) showing your current vs. latest version before downloading or restarting.
+- **Instant Games Tab Custom Profile Sync:** Creating, editing, or deleting a custom profile (including 1-click proposals from the Smart Profile Advisor) immediately refreshes the amber profile pills across all game rows without switching tabs.
+
 ## [v1.5.3] — 2026-12-19
 ### Added
 - **SOTA Hardware-Grounded Smart Profile Advisor (`ProfileDiffService`):**
