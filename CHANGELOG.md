@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.1] — 2026-12-19
+### Added
+- **1-Click In-App Self-Updater (Windows):** Clicking **`Update vX.Y.Z`** or **`Check for Updates`** now downloads the matching Windows release package (`Portable-win-x64.zip` or `Standalone-win-x64.exe`), validates it in `%TEMP%`, swaps the binaries in-place after exit, and automatically relaunches Electron instead of redirecting to GitHub Releases.
+
+### Improved
+- **GPU-Vendor Upscaler Filtering:** Games tab upscaler upgrade rows now filter by detected GPU vendor — NVIDIA RTX shows DLSS only (hiding AMD FSR / Intel XeSS clutter), non-RTX GTX hides unsupported DLSS, AMD prefers FSR, and Intel prefers XeSS, while always keeping any existing `.electron-backup` visible to restore.
+
 ## [v1.5.0] — 2026-12-19
 ### Added
 - **Linux Handheld APU Engine (`Electron.Linux`):** Native ROG Ally / Ally X / ROG Xbox Ally X (`asus-armoury` SPL/SPPT/FPPT TDP + `asus_custom_fan_curve` 0%-CPU 8-point EC dual fan curves + `BAT0` battery health & runtime + 80% Battery Care + `amd-pstate-epp` + `amdgpu` dynamic `pp_od_clk_voltage` clock pin), with fallbacks for Steam Deck, Legion Go, and `ryzenadj`.
