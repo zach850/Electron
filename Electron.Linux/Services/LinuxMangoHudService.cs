@@ -82,7 +82,9 @@ public sealed class LinuxMangoHudService
                     sb.AppendLine("frame_timing=1");
             }
 
-            File.WriteAllText(ConfigPath, sb.ToString());
+            string tmp = ConfigPath + ".tmp";
+            File.WriteAllText(tmp, sb.ToString());
+            File.Move(tmp, ConfigPath, overwrite: true);
             RefreshStatus();
             return (true, $"Saved MangoHud config ({(cfg.ExpandedCard ? "Expanded Card" : "Subtle 1-Line Bar")}, {cfg.Position}, {cfg.ToggleKey}).");
         }
@@ -98,7 +100,9 @@ public sealed class LinuxMangoHudService
         {
             if (!File.Exists(BackupPath))
                 return (false, "No MangoHud backup found.");
-            File.Copy(BackupPath, ConfigPath, overwrite: true);
+            string tmp = ConfigPath + ".tmp";
+            File.Copy(BackupPath, tmp, overwrite: true);
+            File.Move(tmp, ConfigPath, overwrite: true);
             return (true, "Restored your original MangoHud.conf backup.");
         }
         catch (Exception ex)

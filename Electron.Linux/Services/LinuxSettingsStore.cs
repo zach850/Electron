@@ -58,7 +58,9 @@ public sealed class LinuxSettingsStore
         {
             Directory.CreateDirectory(ConfigDirectory);
             string json = JsonSerializer.Serialize(Settings, JsonOpts);
-            File.WriteAllText(SettingsPath, json);
+            string tmp = SettingsPath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, SettingsPath, overwrite: true);
         }
         catch { }
     }
