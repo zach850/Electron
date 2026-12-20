@@ -583,9 +583,20 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 8, 0),
             });
             if (isWinner)
-                titleLine.Children.Add(MakePill(rec is { ParetoOptimalAchieved: true } ? "PARETO OPTIMAL" : "BEST", Color.FromRgb(52, 211, 153), Color.FromRgb(14, 46, 39)));
+            {
+                bool optimal = rec is { ParetoOptimalAchieved: true };
+                var pill = MakePill(optimal ? "OPTIMAL" : "BEST", Color.FromRgb(52, 211, 153), Color.FromRgb(14, 46, 39));
+                pill.ToolTip = optimal
+                    ? "Top custom tune — best speed-to-power efficiency with zero throttling."
+                    : "Best overall profile for your selected goal.";
+                titleLine.Children.Add(pill);
+            }
             else if (r.IsParetoOptimal && rows.Count >= 3)
-                titleLine.Children.Add(MakePill("PARETO", Color.FromRgb(56, 189, 248), Color.FromRgb(14, 38, 56)));
+            {
+                var pill = MakePill("EFFICIENT", Color.FromRgb(56, 189, 248), Color.FromRgb(14, 38, 56));
+                pill.ToolTip = "Best speed-per-watt trade-off — no other tested profile beat it on both clocks and power.";
+                titleLine.Children.Add(pill);
+            }
             if (r.ThermalThrottlePct >= 10)
                 titleLine.Children.Add(MakePill($"THERMAL {r.ThermalThrottlePct}%", Color.FromRgb(251, 113, 133), Color.FromRgb(54, 15, 25)));
             else if (r.PowerThrottlePct >= 25)

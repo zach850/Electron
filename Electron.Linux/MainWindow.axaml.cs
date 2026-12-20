@@ -2046,9 +2046,20 @@ public partial class MainWindow : Window
             string secLabel = r.HighLoadSeconds >= 20 ? $"{r.HighLoadSeconds}s load" : $"{r.SampleSeconds}s";
             head.Children.Add(new TextBlock { Text = $"{r.ProfileLabel}   ({secLabel})", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
             if (isWinner)
-                head.Children.Add(MakePill(rec is { ParetoOptimalAchieved: true } ? "PARETO OPTIMAL" : "BEST", "#34D399", "#0E2E27"));
+            {
+                bool optimal = rec is { ParetoOptimalAchieved: true };
+                var pill = MakePill(optimal ? "OPTIMAL" : "BEST", "#34D399", "#0E2E27");
+                ToolTip.SetTip(pill, optimal
+                    ? "Top custom tune — best speed-to-power efficiency with zero throttling."
+                    : "Best overall profile for your selected goal.");
+                head.Children.Add(pill);
+            }
             else if (r.IsParetoOptimal && rows.Count >= 3)
-                head.Children.Add(MakePill("PARETO", "#38BDF8", "#0E2638"));
+            {
+                var pill = MakePill("EFFICIENT", "#38BDF8", "#0E2638");
+                ToolTip.SetTip(pill, "Best speed-per-watt trade-off — no other tested profile beat it on both clocks and power.");
+                head.Children.Add(pill);
+            }
             left.Children.Add(head);
 
             string fpsPart = r.AvgFps > 0 ? $"{r.AvgFps:F1} FPS  •  " : "";

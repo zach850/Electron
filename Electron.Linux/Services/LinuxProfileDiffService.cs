@@ -1019,11 +1019,11 @@ public sealed class LinuxProfileDiffService
         }
 
         string confidence = paretoConverged
-            ? "Pareto Optimal"
+            ? "Optimal Tune"
             : (isCpuBound
                 ? "CPU-Limited"
                 : (empiricalKnee != null
-                    ? (empiricalKnee.VoltageBacked ? $"V/F Knee ~{empiricalKnee.KneeVoltageMv} mV" : $"Knee ~{empiricalKnee.KneeWatts:F0}W")
+                    ? (empiricalKnee.VoltageBacked ? $"Sweet Spot ~{empiricalKnee.KneeVoltageMv} mV" : $"Sweet Spot ~{empiricalKnee.KneeWatts:F0}W")
                     : (highLoadBacked ? "Load-Matched" : "Verified")));
 
         string headline = paretoConverged
@@ -1305,7 +1305,7 @@ public sealed class LinuxProfileDiffService
                 : Snap15(empiricalKnee.KneeBaseClockMhz + sweetVf);
             sweetCap = Snap15(Math.Clamp(kneeTarget, baseUvClock + 15, Math.Max(baseUvClock + 30, observedPeak - 15)));
             string kneeLabel = empiricalKnee.VoltageBacked ? $"{empiricalKnee.KneeVoltageMv} mV" : $"{empiricalKnee.KneeWatts:F0}W";
-            kneeBasis = $"pinned to your measured {kneeLabel} Pareto knee ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
+            kneeBasis = $"pinned to your measured {kneeLabel} efficiency sweet spot ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
         }
         else
         {

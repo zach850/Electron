@@ -1136,11 +1136,11 @@ public sealed class ProfileDiffService
         }
 
         string confidence = paretoConverged
-            ? "Pareto Optimal"
+            ? "Optimal Tune"
             : (isCpuBound
                 ? "CPU-Limited"
                 : (empiricalKnee != null
-                    ? $"V/F Knee ~{empiricalKnee.KneeVoltageMv} mV"
+                    ? $"Sweet Spot ~{empiricalKnee.KneeVoltageMv} mV"
                     : (highLoadBacked ? "Load-Matched" : "Verified")));
 
         string headline = paretoConverged
@@ -1524,7 +1524,7 @@ public sealed class ProfileDiffService
         {
             int kneeTarget = Snap15(empiricalKnee.KneeBaseClockMhz + sweetVf);
             sweetCap = Snap15(Math.Clamp(kneeTarget, baseUvClock + 15, Math.Max(baseUvClock + 30, observedPeakClock - 15)));
-            kneeBasis = $"pinned to your measured {empiricalKnee.KneeVoltageMv} mV Pareto knee ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
+            kneeBasis = $"pinned to your measured {empiricalKnee.KneeVoltageMv} mV efficiency sweet spot ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
         }
         else
         {
