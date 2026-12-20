@@ -92,7 +92,8 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 
 - **Crash-Safe Undervolting:** 1-click **Stock · Quiet · Balanced · Max Power** + named Custom Profiles across NVIDIA (`NVML`/`NVAPI`), AMD (`ADL2`/`drm`), and Intel. Includes stepped mid-game transitions, **30s Boot Watchdog**, and **Self-Healing Crash Guard** (`-15 MHz` auto-backoff on TDR/driver reset).
 - **GPU & Case Fan Curves:** Side-by-side visual curve editors with `Auto · Silent · Balanced · Cool` pills, per-header rename/override (`PUMP?` protection), 4-second **Identify** spin-up, and automatic BIOS restore on exit.
-- **In-House Kernel ETW FPS & MPO Overlay:** Single-process Windows Kernel ETW engine (`DXGI` + `DxgKrnl` + `D3D9`, kernel Event-ID filtered, lock-free 1,024-frame rings) feeding a pure native Win32 rounded Hardware-MPO HUD (`F9`) and `Alt+E` panel with `1%`/`0.1%` Lows, `HW Flip` / Frame Gen detection, and live per-frame **Frametime Stability** graph. *(Native **MangoHud** preset manager on Linux.)*
+- **Handheld Gaming & Decky Loader (`Electron.Linux` + `Electron.Decky`):** Native ROG Ally / Ally X / Steam Deck / Legion Go APU engine (`asus-armoury` SPL/SPPT/FPPT TDP, 0%-CPU 8-point EC dual fan curves, **AutoTDP** target-FPS governor via Gamescope `stats.pipe`, real **`FPS / Watt`** A/B diff, per-game AC vs. Battery profiles, and **TDP Guard** against `powerstation` / `hhd`).
+- **In-House Overlays:** Windows Kernel ETW + Win32 Hardware-MPO HUD (`F9` / `Alt+E` with `1%`/`0.1%` Lows, Frame Gen & live Frametime Stability graph), plus Linux **Floating Desktop Mini-HUD** and native **MangoHud** preset manager.
 - **Unified Games Tab:** Auto-detects Steam, Epic, Xbox, Riot & Heroic titles (all default to **Stock**), switches GPU profiles automatically on launch/exit, logs match benchmarks & stutter reports (CSV export), and includes a built-in **NVIDIA Driver Engine** (`DLSS 4 Preset K · Auto VRR Cap · Low Latency Mode`) + Authenticode-verified Upscaler Vault.
 - **System Health & Hardware Inspector:** Checks real OS & hardware bottlenecks (Win11 Windowed Flip Model, SMBIOS RAM XMP/EXPO, GPU PCIe `x16`, Display Hz, HVCI/VBS, Linux `vm.max_map_count` & CPU governor) with 1-click fixes + `Revert All`, plus a `<1 ms` SMBIOS/DMI & live GPU sensor inspector with **Copy Specs**.
 
@@ -105,8 +106,8 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 | **NVIDIA** | NVML + NVAPI (`mV`, Hotspot, V/F, Cap, Power, Fan) | `libnvidia-ml.so.1` (V/F, Cap, Power, Fan) |
 | **AMD / Intel** | ADL2 / IGCL (`-mV`, Cap, Power, Fan) | `/sys/class/drm` + `hwmon` (`power1_cap`, `pp_od_clk_voltage`) |
 | **CPU & Case Fans** | Driverless default + opt-in WHQL **PawnIO** + USB AIO HID | Native `/sys/class/hwmon` (`coretemp`, `k10temp`, `nct6775`, `nzxt-kraken3`) |
-| **FPS & Overlay** | Built-in Kernel ETW + Win32 MPO HUD (`F9`) & Panel (`Alt+E`) | Native **MangoHud** (`1%`/`0.1%` Low, `present_mode`) |
-| **Games & Health** | Per-Game Profiles, NVAPI DRS, Upscaler Vault, 11-point Win11 Health | Per-Game Profiles (native + Proton), Hardware Inspector, Linux Health |
+| **FPS & Overlay** | Built-in Kernel ETW + Win32 MPO HUD (`F9`) & Panel (`Alt+E`) | Floating Desktop Mini-HUD + **MangoHud** + Gamescope `stats.pipe` |
+| **Handheld & Daemon** | Per-Game Profiles, NVAPI DRS, Upscaler Vault, 11-point Win11 Health | Headless `electron-daemon` (zero-password), **Handheld** tab, **Decky Loader** plugin |
 </details>
 
 ---
@@ -129,7 +130,7 @@ dotnet build ElectronNative.csproj -c Release
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
-./dist/linux/Electron --selftest   # 29 automated hardware & config checks
+./dist/linux/Electron --selftest   # 61 automated hardware, handheld & daemon checks
 ./dist/linux/Electron
 ```
 </details>
@@ -157,7 +158,7 @@ Run `.\sign-local.ps1` once to create a local trusted `CN=Electron` certificate 
 <details>
 <summary><strong>Linux: Root tuning, AMD OverDrive, or missing motherboard fans?</strong></summary>
 
-- **Tuning:** Reading sensors needs no privileges; writing clocks/power/PWM needs root — click **Unlock Tuning (Root)** (`pkexec`) or run `sudo -E electron`.
+- **Tuning:** Reading sensors needs no privileges; click **Enable Tuning** once inside Electron (or run `electron --install-daemon`) to install the lightweight `electron-daemon` background service (`/run/electron/electrond.sock`) for zero-password tuning on every launch across Wayland & X11 (compatible with Secure Boot ON).
 - **AMD Voltage/Clocks:** Add `amdgpu.ppfeaturemask=0xffffffff` to your bootloader kernel parameters and reboot.
 - **Motherboard Fans:** Run `sudo sensors-detect` once and load your Super I/O driver (`nct6775` / `it87`).
 </details>

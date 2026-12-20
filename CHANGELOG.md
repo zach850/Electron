@@ -2,6 +2,20 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.0] — 2026-12-19
+### Added
+- **Linux Handheld APU Engine (`Electron.Linux`):** Native ROG Ally / Ally X / ROG Xbox Ally X (`asus-armoury` SPL/SPPT/FPPT TDP + `asus_custom_fan_curve` 0%-CPU 8-point EC dual fan curves + `BAT0` battery health & runtime + 80% Battery Care + `amd-pstate-epp` + `amdgpu` dynamic `pp_od_clk_voltage` clock pin), with fallbacks for Steam Deck, Legion Go, and `ryzenadj`.
+- **Steam Gaming Mode Decky Loader Plugin (`Electron.Decky`):** Controller-first Quick Access Menu (`...`) plugin synced via `~/.config/electron/handheld.json` with Desktop Mode — featuring 1-click presets, debounced TDP sliders, 8-point EC fan curves, per-game separate Battery & AC profiles, and MangoHud handheld presets.
+- **AutoTDP Target-FPS Governor & Real `FPS / Watt` A/B Efficiency Diff:** Zero-injection Gamescope `stats.pipe` frametime reader (plus GPU-load fallback) driving an asymmetric anti-stutter AutoTDP governor (`30–120 FPS`) and side-by-side `FPS / 1% Low / FPS-per-Watt / Battery Runtime` A/B comparisons.
+- **Zero-Conflict Power Daemon Monitor & TDP Guard:** Detects competing Linux TDP daemons (`powerstation.service`, `hhd`, `tuned`, `SimpleDeckyTDP`, `PowerTools`), warns on external overwrites, and optionally enforces Electron's wattage with rate-limited TDP Guard.
+- **Headless `electron-daemon` Background Tuning Service (Linux):** Replaces root GUI relaunch with a `0660` group-protected Unix socket daemon (`/run/electron/electrond.sock`) + 1-click **`Enable Tuning`** setup (`/usr/local/bin/electron-daemon` with SELinux `bin_t` + `udev` rules) — zero Wayland root-GUI crashes, zero password prompts after 1-time setup, works with Secure Boot ON.
+- **In-House Linux Floating Mini-HUD & Handheld MangoHud Toggles:** Borderless, draggable, always-on-top Desktop Mini-HUD (`1-Line Bar` or `Expanded Card`, 0% extra sensor reads) plus `Battery %, Watts & Runtime` and `Fan RPM` MangoHud toggles.
+
+### Fixed & Improved
+- Fixed Linux Games tab duplicate entries on symlinked Steam libraries (`/home` → `/var/home`, `~/.steam/steam`) using native `realpath` canonicalization and `AppId` deduplication.
+- Fixed Avalonia 11 `ScrollViewer` bottom clipping on scaled/handheld screens, cleaned verbose `lspci` AMD GPU names (`AMD Radeon 880M / 890M`), fixed Linux app menu & taskbar icon (`WM_CLASS` + absolute icon path), fixed `amd-pstate-epp` false warning in Health Audit, and switched `MangoHud.conf` & `settings.json` to atomic writes.
+- Expanded automated tests to **61 Linux C# `--selftest` checks** + **8 Python Decky unit/fuzz/FIFO suites**.
+
 ## [v1.4.0] — 2026-12-15
 ### Added
 - **Live Per-Frame Frametime Stability Graph (`Alt+E` Overlay):** Plots real per-frame 100 ns frametimes straight from the lock-free ETW ring buffer with a live 16.67 ms reference line and peak frame spike readout at 0% extra CPU when closed.

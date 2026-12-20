@@ -74,9 +74,42 @@ jobs:
           name: Electron-Linux-x64
           path: dist/Electron-Linux-x64.tar.gz
 
+  build-decky:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: Electron.Decky/package-lock.json
+
+      - name: Build, Test & Package Electron.Decky Plugin
+        run: |
+          cd Electron.Decky
+          npm ci
+          npm run typecheck
+          npm run build
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          mkdir -p ../dist/decky/Electron/dist ../dist/decky/Electron/py_modules
+          cp plugin.json package.json main.py ../dist/decky/Electron/
+          cp dist/index.js ../dist/decky/Electron/dist/
+          cp py_modules/__init__.py py_modules/handheld_engine.py py_modules/frametime_monitor.py ../dist/decky/Electron/py_modules/
+          cd ../dist/decky
+          zip -r ../Electron-Decky-Plugin.zip Electron
+
+      - name: Upload Decky Plugin Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Electron-Decky-Plugin
+          path: dist/Electron-Decky-Plugin.zip
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ build-windows, build-linux ]
+    needs: [ build-windows, build-linux, build-decky ]
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows Artifacts
@@ -89,6 +122,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Electron-Linux-x64
+          path: release-assets
+
+      - name: Download Decky Plugin Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Electron-Decky-Plugin
           path: release-assets
 
       - name: Create GitHub Release
