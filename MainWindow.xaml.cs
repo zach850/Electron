@@ -2108,6 +2108,10 @@ public partial class MainWindow : Window
         AddRow(HwGpuLivePanel, "PCIe Throughput", $"TX {deep.PcieTxMbPerSec:F1}  •  RX {deep.PcieRxMbPerSec:F1} MB/s");
 
         HwGpuSpecsPanel.Children.Clear();
+        if (deep.BoardPartner != "—")
+            AddRow(HwGpuSpecsPanel, "Board Partner", deep.BoardPartner);
+        if (deep.PciIds != "—")
+            AddRow(HwGpuSpecsPanel, "PCI Device / Subsys", deep.PciIds);
         AddRow(HwGpuSpecsPanel, "VBIOS Version", deep.VbiosVersion);
         AddRow(HwGpuSpecsPanel, "Driver / CUDA", $"{deep.DriverVersion}  •  {deep.CudaVersion}");
         AddRow(HwGpuSpecsPanel, "Bus Interface", deep.PcieMax != "—" ? $"{deep.PcieCurrent}  (Max {deep.PcieMax})" : deep.PcieCurrent);
@@ -2146,7 +2150,8 @@ public partial class MainWindow : Window
         var deep = _app.Nvml.PollDeepGpuTelemetry(t);
         var sys = _app.HardwareSpecs.GetSpecs();
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"GPU: {deep.GpuName} ({deep.Architecture}) | VBIOS {deep.VbiosVersion} | Driver {deep.DriverVersion} | {deep.PcieCurrent}");
+        string idTag = deep.PciIds != "—" ? $" | {deep.BoardPartner} ({deep.PciIds})" : "";
+        sb.AppendLine($"GPU: {deep.GpuName} ({deep.Architecture}){idTag} | VBIOS {deep.VbiosVersion} | Driver {deep.DriverVersion} | {deep.PcieCurrent}");
         sb.AppendLine($"CPU: {sys.CpuName} ({sys.PhysicalCores}C/{sys.LogicalThreads}T, {sys.CpuSocket})");
         sb.AppendLine($"Board: {sys.BoardManufacturer} {sys.BoardProduct} | BIOS {sys.BiosVersion} ({sys.BiosDate})");
         sb.AppendLine($"RAM: {sys.TotalRamGb} GB {sys.RamType} @ {sys.RamSpeedMts} MT/s ({sys.Dimms.Count} DIMMs)");
@@ -4225,8 +4230,9 @@ public partial class MainWindow : Window
     private void BtnCopyHealthReport_Click(object sender, RoutedEventArgs e)
     {
         var specs = _app.HardwareSpecs.GetSpecs();
+        var gpuId = _app.Nvml.GetGpuPciIdentity();
         var report = _lastHealthReport ?? _app.HealthAudit.RunAudit(
-            specs, _app.LatestTelemetry.PcieLink, _app.LatestTelemetry, _app.Nvml.GetBar1TotalMb());
+            specs, _app.LatestTelemetry.PcieLink, _app.LatestTelemetry, _app.Nvml.GetBar1TotalMb(), _app.Nvml.GetVbiosVersion(), gpuId);
         string text = HealthAuditService.FormatPlainTextReport(report, specs);
         try
         {
@@ -4246,11 +4252,14 @@ public partial class MainWindow : Window
     private void RefreshHealthAudit()
     {
         var specs = _app.HardwareSpecs.GetSpecs();
+        var gpuId = _app.Nvml.GetGpuPciIdentity();
         var report = _app.HealthAudit.RunAudit(
             specs,
             _app.LatestTelemetry.PcieLink,
             _app.LatestTelemetry,
-            _app.Nvml.GetBar1TotalMb());
+            _app.Nvml.GetBar1TotalMb(),
+            _app.Nvml.GetVbiosVersion(),
+            gpuId);
         _lastHealthReport = report;
 
         TxtHealthScore.Text = $"{report.Score}";
@@ -4405,6 +4414,38 @@ public partial class MainWindow : Window
                 btn.Click += (_, _) =>
                 {
                     try { Process.Start(new ProcessStartInfo { FileName = "ms-settings:display-advanced", UseShellExecute = true }); } catch { }
+                };
+                right.Children.Add(btn);
+                DockPanel.SetDock(right, Dock.Right);
+                dp.Children.Add(right);
+            }
+            else if (item.Status != "optimal" && (!string.IsNullOrWhiteSpace(item.ActionUrl) || !string.IsNullOrWhiteSpace(item.CopyText)))
+            {
+                var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+                string? url = item.ActionUrl;
+                string? copy = item.CopyText;
+                var btn = new Button
+                {
+                    Content = !string.IsNullOrWhiteSpace(item.ActionLabel) ? item.ActionLabel : "Copy GPU IDs",
+                    Style = (Style)FindResource("PrimaryButton"),
+                    Padding = new Thickness(13, 7, 13, 7),
+                };
+                btn.Click += (_, _) =>
+                {
+                    bool copied = false;
+                    if (!string.IsNullOrWhiteSpace(copy))
+                    {
+                        try { Clipboard.SetText(copy); copied = true; } catch { }
+                    }
+                    if (!string.IsNullOrWhiteSpace(url))
+                    {
+                        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
+                        ShowToast(copied ? "Opened TechPowerUp VBIOS lookup & copied GPU IDs to clipboard." : "Opened TechPowerUp VBIOS lookup.");
+                    }
+                    else if (copied)
+                    {
+                        ShowToast("Copied GPU IDs to clipboard.");
+                    }
                 };
                 right.Children.Add(btn);
                 DockPanel.SetDock(right, Dock.Right);

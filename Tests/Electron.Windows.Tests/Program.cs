@@ -338,6 +338,83 @@ try
            !rebar4096.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
         "ReBAR >=50% VRAM (4096 MB) -> optimal (Enabled)");
 
+    // 4d-ii. Pre-ReBAR RTX 30-series VBIOS detection, EVGA partner guidance, 4-point checklist & VBIOS lookup URL
+    var evga3070Id = new GpuPciIdentity
+    {
+        DeviceId = "10DE:2484",
+        SubsystemId = "3842:3751",
+        BoardPartner = NvmlService.ResolveBoardPartner(0x3842),
+        VbiosVersion = "94.04.25.80.60",
+    };
+    var preRebarReport = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", DriverVersion = "621.24", TempC = 45, HotspotTempC = 57, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 },
+        256, "94.04.25.80.60", evga3070Id, "UEFI");
+    var preRebarItem = preRebarReport.Items.First(i => i.Id == "rebar");
+    Assert(preRebarItem.Status == "warn" &&
+           preRebarItem.CurrentValue.Contains("Pre-ReBAR VBIOS 94.04.25.80.60") &&
+           preRebarItem.Impact.Contains("Boot: UEFI ✓") &&
+           preRebarItem.Impact.Contains("Driver: 621.24 ✓") &&
+           preRebarItem.Impact.Contains("VBIOS: 94.04.25.80.60 ✗") &&
+           preRebarItem.Impact.Contains("Subsys 3842:3751") &&
+           preRebarItem.TransparencyNote.Contains("EVGA Precision X1's ReBAR update servers are offline") &&
+           preRebarItem.TransparencyNote.Contains("10DE:2484") &&
+           preRebarItem.TransparencyNote.Contains("Launch CSM = Disabled") &&
+           preRebarItem.ActionLabel == "VBIOS Lookup" &&
+           (preRebarItem.ActionUrl ?? "").Contains("manufacturer=EVGA") &&
+           (preRebarItem.ActionUrl ?? "").Contains("RTX%203070") &&
+           (preRebarItem.CopyText ?? "").Contains("3842:3751"),
+        "EVGA RTX 3070 pre-ReBAR VBIOS surfaces 4-point checklist, EVGA offline warning, PCI IDs & TechPowerUp lookup");
+
+    var postRebarVbiosReport = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", DriverVersion = "621.24", TempC = 45, HotspotTempC = 57, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 },
+        256, "94.04.3A.40.5D", null, "UEFI");
+    var postRebarVbiosItem = postRebarVbiosReport.Items.First(i => i.Id == "rebar");
+    Assert(!postRebarVbiosItem.CurrentValue.Contains("Pre-ReBAR") &&
+           postRebarVbiosItem.CurrentValue.Contains("VBIOS 94.04.3A.40.5D") &&
+           !HealthAuditService.IsPreRebarRtx30Vbios("NVIDIA GeForce RTX 3080 Ti", "94.02.26.00.01") &&
+           !HealthAuditService.IsPreRebarRtx30Vbios("NVIDIA GeForce RTX 3060", "94.04.25.00.01"),
+        "Post-ReBAR VBIOS (94.04.3A.*) & post-ReBAR SKUs (3080 Ti / 3060) do not false-positive as pre-ReBAR");
+
+    // 4d-iii. Legacy/CSM boot & old NVIDIA driver blockers + board partner resolver
+    var legacyBootReport = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", DriverVersion = "621.24", TempC = 45, HotspotTempC = 57, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 },
+        256, "94.04.3A.40.5D", evga3070Id, "Legacy BIOS");
+    var legacyBootItem = legacyBootReport.Items.First(i => i.Id == "rebar");
+    Assert(legacyBootItem.Status == "warn" &&
+           legacyBootItem.CurrentValue.Contains("Legacy/CSM Boot") &&
+           legacyBootItem.Impact.Contains("Boot: Legacy/CSM ✗") &&
+           legacyBootItem.TransparencyNote.Contains("mbr2gpt"),
+        "Legacy BIOS/CSM boot mode pinpointed as primary ReBAR blocker with UEFI conversion note");
+
+    var oldDriverReport = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", DriverVersion = "461.92", TempC = 45, HotspotTempC = 57, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 },
+        256, "94.04.3A.40.5D", null, "UEFI");
+    var oldDriverItem = oldDriverReport.Items.First(i => i.Id == "rebar");
+    Assert(oldDriverItem.Status == "warn" &&
+           oldDriverItem.CurrentValue.Contains("< 465.89") &&
+           oldDriverItem.TransparencyNote.Contains("465.89+"),
+        "NVIDIA driver < 465.89 flagged cleanly as ReBAR prerequisite blocker");
+
+    Assert(NvmlService.ResolveBoardPartner(0x3842) == "EVGA" &&
+           NvmlService.ResolveBoardPartner(0x1043) == "ASUS" &&
+           NvmlService.ResolveBoardPartner(0x1462) == "MSI" &&
+           NvmlService.ResolveBoardPartner(0x1458) == "Gigabyte" &&
+           NvmlService.ResolveBoardPartner(0x10DE) == "NVIDIA",
+        "PCI Subvendor ID resolver maps EVGA, ASUS, MSI, Gigabyte & NVIDIA FE accurately");
+
+    // 4d-iv. Pre-ReBAR GPU guard: RTX 20 / GTX 10 series must NOT be penalized as 'ReBAR Off'
+    var rtx2080Report = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 2080", DriverVersion = "566.36", TempC = 45, HotspotTempC = 57, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 },
+        256, null, null, "UEFI");
+    var gtx1080Report = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce GTX 1080 Ti", DriverVersion = "566.36", TempC = 45, HotspotTempC = 57, VramTotalMb = 11264, RamUsedGb = 14, RamTotalGb = 32 },
+        256, null, null, "UEFI");
+    Assert(rtx2080Report.Items.First(i => i.Id == "rebar").Status == "optimal" &&
+           rtx2080Report.Items.First(i => i.Id == "rebar").CurrentValue.Contains("Not Supported") &&
+           !rtx2080Report.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off") &&
+           gtx1080Report.Items.First(i => i.Id == "rebar").Status == "optimal",
+        "Pre-ReBAR GPUs (RTX 2080 / GTX 1080 Ti) report 'Not Supported' as optimal without penalizing Health Score");
+
     // 4e. SMBIOS DIMM Topology & XMP/EXPO JEDEC detection + PCIe degraded link width
     var oneDimm = new SystemHardwareSpecs { CpuName = "CPU", TotalRamGb = 16, RamType = "DDR5", RamSpeedMts = 4800,
         Dimms = new() { new() { Slot = "A2", SizeGb = 16, SpeedMts = 4800, MemoryType = "DDR5" } } };

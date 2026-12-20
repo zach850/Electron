@@ -58,6 +58,20 @@ public sealed class NvmlService : IDisposable
         public ulong ToUInt64() => ((ulong)High << 32) | Low;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    private struct NvmlPciInfo
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)]
+        public string busIdLegacy;
+        public uint domain;
+        public uint bus;
+        public uint device;
+        public uint pciDeviceId;
+        public uint pciSubSystemId;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string busId;
+    }
+
     [DllImport("nvml.dll", EntryPoint = "nvmlInit_v2")]
     private static extern int nvmlInit_v2();
 
@@ -99,6 +113,9 @@ public sealed class NvmlService : IDisposable
 
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetBAR1MemoryInfo")]
     private static extern int nvmlDeviceGetBAR1MemoryInfo(IntPtr device, out NvmlMemory bar1);
+
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPciInfo_v3")]
+    private static extern int nvmlDeviceGetPciInfo_v3(IntPtr device, out NvmlPciInfo pci);
 
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPowerUsage")]
     private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMw);
@@ -253,6 +270,90 @@ public sealed class NvmlService : IDisposable
         catch { }
         return 0;
     }
+
+    public string? GetVbiosVersion()
+    {
+        if (!_nvmlReady || _device == IntPtr.Zero) return null;
+        if (_cachedVbios == null)
+        {
+            try
+            {
+                var vb = new StringBuilder(64);
+                _cachedVbios = nvmlDeviceGetVbiosVersion(_device, vb, (uint)vb.Capacity) == NVML_SUCCESS
+                    ? vb.ToString().Trim()
+                    : "—";
+            }
+            catch
+            {
+                _cachedVbios = "—";
+            }
+        }
+        return (!string.IsNullOrWhiteSpace(_cachedVbios) && _cachedVbios != "—") ? _cachedVbios : null;
+    }
+
+    private GpuPciIdentity? _cachedPciIdentity;
+
+    public GpuPciIdentity? GetGpuPciIdentity()
+    {
+        if (!_nvmlReady || _device == IntPtr.Zero) return null;
+        if (_cachedPciIdentity != null) return _cachedPciIdentity;
+
+        string vbios = GetVbiosVersion() ?? "";
+        string devId = "";
+        string subId = "";
+        string partner = "";
+        try
+        {
+            if (nvmlDeviceGetPciInfo_v3(_device, out var pci) == NVML_SUCCESS)
+            {
+                if (pci.pciDeviceId != 0)
+                {
+                    ushort vid = (ushort)(pci.pciDeviceId & 0xFFFF);
+                    ushort did = (ushort)(pci.pciDeviceId >> 16);
+                    devId = $"{vid:X4}:{did:X4}";
+                }
+                if (pci.pciSubSystemId != 0)
+                {
+                    ushort svid = (ushort)(pci.pciSubSystemId & 0xFFFF);
+                    ushort sdid = (ushort)(pci.pciSubSystemId >> 16);
+                    subId = $"{svid:X4}:{sdid:X4}";
+                    partner = ResolveBoardPartner(svid);
+                }
+            }
+        }
+        catch { }
+
+        _cachedPciIdentity = new GpuPciIdentity
+        {
+            DeviceId = devId,
+            SubsystemId = subId,
+            BoardPartner = partner,
+            VbiosVersion = vbios,
+        };
+        return _cachedPciIdentity;
+    }
+
+    public static string ResolveBoardPartner(ushort subVendorId) => subVendorId switch
+    {
+        0x3842 => "EVGA",
+        0x1043 => "ASUS",
+        0x1462 => "MSI",
+        0x1458 => "Gigabyte",
+        0x19DA => "ZOTAC",
+        0x196E => "PNY",
+        0x10DE => "NVIDIA",
+        0x1569 => "Palit",
+        0x10B0 => "Gainward",
+        0x1B4C => "GALAX",
+        0x7377 => "Colorful",
+        0x1028 => "Dell",
+        0x103C => "HP",
+        0x17AA => "Lenovo",
+        0x1682 => "XFX",
+        0x148C => "PowerColor",
+        0x1DA2 => "Sapphire",
+        _ => "",
+    };
 
     public bool IsDirectNvmlReady => _nvmlReady || (_fallbackBackend?.IsReady ?? false);
     public bool IsNvidia => _nvmlReady;
@@ -785,9 +886,11 @@ public sealed class NvmlService : IDisposable
 
         if (_cachedVbios == null)
         {
-            var vb = new StringBuilder(64);
-            _cachedVbios = nvmlDeviceGetVbiosVersion(_device, vb, (uint)vb.Capacity) == NVML_SUCCESS ? vb.ToString().Trim() : "—";
+            _ = GetVbiosVersion();
+        }
 
+        if (_cachedCuda == null)
+        {
             _cachedCuda = nvmlSystemGetCudaDriverVersion_v2(out int cudaVer) == NVML_SUCCESS && cudaVer > 0
                 ? $"CUDA {cudaVer / 1000}.{(cudaVer % 1000) / 10}"
                 : "—";
@@ -831,11 +934,21 @@ public sealed class NvmlService : IDisposable
 
         var (perfCap, sev) = DecodePerfCap(reasons, latest.GpuLoadPercent);
 
+        var pciId = GetGpuPciIdentity();
+        string pciLabel = (pciId != null && !string.IsNullOrWhiteSpace(pciId.DeviceId))
+            ? (!string.IsNullOrWhiteSpace(pciId.SubsystemId) ? $"{pciId.DeviceId}  •  Subsys {pciId.SubsystemId}" : pciId.DeviceId)
+            : "—";
+        string partnerLabel = (pciId != null && !string.IsNullOrWhiteSpace(pciId.BoardPartner))
+            ? (pciId.BoardPartner == "NVIDIA" ? "NVIDIA (Founders Edition)" : pciId.BoardPartner)
+            : "—";
+
         return new DeepGpuTelemetry
         {
             GpuName = latest.GpuName,
             Architecture = rec.Architecture,
-            VbiosVersion = _cachedVbios,
+            BoardPartner = partnerLabel,
+            PciIds = pciLabel,
+            VbiosVersion = _cachedVbios ?? "—",
             DriverVersion = latest.DriverVersion,
             CudaVersion = _cachedCuda ?? "—",
             PcieCurrent = string.IsNullOrEmpty(latest.PcieLink) ? "—" : latest.PcieLink,

@@ -77,6 +77,38 @@ public sealed class HealthAuditService
     [DllImport("wevtapi.dll", SetLastError = true)]
     private static extern bool EvtClose(IntPtr handle);
 
+    private enum FIRMWARE_TYPE
+    {
+        Unknown = 0,
+        Bios = 1,
+        Uefi = 2,
+        Max = 3,
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFirmwareType(out FIRMWARE_TYPE firmwareType);
+
+    public static string DetectFirmwareMode()
+    {
+        try
+        {
+            if (GetFirmwareType(out var ft))
+            {
+                if (ft == FIRMWARE_TYPE.Uefi) return "UEFI";
+                if (ft == FIRMWARE_TYPE.Bios) return "Legacy BIOS";
+            }
+        }
+        catch { }
+
+        string? envFw = Environment.GetEnvironmentVariable("firmware_type");
+        if (!string.IsNullOrWhiteSpace(envFw))
+        {
+            if (envFw.Contains("UEFI", StringComparison.OrdinalIgnoreCase)) return "UEFI";
+            if (envFw.Contains("Legacy", StringComparison.OrdinalIgnoreCase) || envFw.Equals("BIOS", StringComparison.OrdinalIgnoreCase)) return "Legacy BIOS";
+        }
+        return "Unknown";
+    }
+
     private sealed class CachedStabilitySnapshot
     {
         public DateTime ReadUtc { get; init; }
@@ -132,7 +164,10 @@ public sealed class HealthAuditService
         SystemHardwareSpecs? hwSpecs = null,
         string? pcieLink = null,
         TelemetrySnapshot? liveTelemetry = null,
-        int bar1TotalMb = 0)
+        int bar1TotalMb = 0,
+        string? gpuVbiosVersion = null,
+        GpuPciIdentity? gpuIdentity = null,
+        string? firmwareModeOverride = null)
     {
         var items = new List<HealthCheckItem>();
 
@@ -266,29 +301,103 @@ public sealed class HealthAuditService
             });
         }
 
-        // === PILLAR 4: RESIZABLE BAR (Hardware-Exact NVML BAR1 Window) ===
+        // === PILLAR 4: RESIZABLE BAR (Hardware-Exact NVML BAR1 + UEFI/Driver/VBIOS 4-Point Check) ===
         if (bar1TotalMb > 0 && liveTelemetry != null && liveTelemetry.VramTotalMb >= 4096)
         {
             bool rebarOn = bar1TotalMb >= (liveTelemetry.VramTotalMb / 2);
-            items.Add(new HealthCheckItem
+            bool gpuSupportsRebar = IsGpuRebarSupported(liveTelemetry.GpuName);
+            string? rawVbios = !string.IsNullOrWhiteSpace(gpuVbiosVersion) ? gpuVbiosVersion : gpuIdentity?.VbiosVersion;
+            string? cleanVbios = (!string.IsNullOrWhiteSpace(rawVbios) && rawVbios.Trim() != "—")
+                ? rawVbios.Trim()
+                : null;
+            bool isRtx30 = !string.IsNullOrEmpty(liveTelemetry.GpuName) &&
+                           liveTelemetry.GpuName.Contains("RTX 30", StringComparison.OrdinalIgnoreCase);
+
+            if (!rebarOn && !gpuSupportsRebar)
             {
-                Id = "rebar",
-                Title = "Resizable BAR (PCIe BAR1 Memory Window)",
-                Category = "Hardware",
-                Status = rebarOn ? "optimal" : "warn",
-                CurrentValue = rebarOn
+                items.Add(new HealthCheckItem
+                {
+                    Id = "rebar",
+                    Title = "Resizable BAR (PCIe BAR1 Memory Window)",
+                    Category = "Hardware",
+                    Status = "optimal",
+                    CurrentValue = $"Not Supported ({bar1TotalMb} MB BAR1 · Pre-ReBAR GPU)",
+                    RecommendedValue = "Requires RTX 30-series / RX 6000+ / Intel Arc",
+                    Impact = $"{liveTelemetry.GpuName} does not support PCIe Resizable BAR in driver — a {bar1TotalMb} MB BAR1 window is normal for this GPU generation.",
+                    TransparencyNote = "Hardware generation check: NVIDIA Resizable BAR requires GeForce RTX 30-series (Ampere) or newer.",
+                    CanAutoFix = false,
+                    RequiresRestart = false,
+                });
+            }
+            else
+            {
+                string firmwareMode = !string.IsNullOrWhiteSpace(firmwareModeOverride)
+                    ? firmwareModeOverride.Trim()
+                    : DetectFirmwareMode();
+                bool legacyBoot = !rebarOn && firmwareMode.Equals("Legacy BIOS", StringComparison.OrdinalIgnoreCase);
+                bool driverTooOld = !rebarOn && IsNvidiaDriverTooOldForRebar(liveTelemetry.GpuName, liveTelemetry.DriverVersion);
+                bool preRebarVbios = !rebarOn && IsPreRebarRtx30Vbios(liveTelemetry.GpuName, cleanVbios);
+
+                string checklist = !rebarOn
+                    ? BuildRebarChecklist(firmwareMode, liveTelemetry, bar1TotalMb, cleanVbios, preRebarVbios, driverTooOld, gpuIdentity)
+                    : "";
+                string currentVal = rebarOn
                     ? $"Enabled ({bar1TotalMb / 1024.0:F0} GB BAR1)"
-                    : $"Disabled ({bar1TotalMb} MB BAR1 Window)",
-                RecommendedValue = "Enabled in BIOS (Above 4G Decoding + ReBAR)",
-                Impact = rebarOn
+                    : (legacyBoot
+                        ? $"Disabled ({bar1TotalMb} MB BAR1 · Legacy/CSM Boot)"
+                        : (driverTooOld
+                            ? $"Disabled ({bar1TotalMb} MB BAR1 · Driver {liveTelemetry.DriverVersion} < 465.89)"
+                            : (preRebarVbios
+                                ? $"Disabled ({bar1TotalMb} MB BAR1 · Pre-ReBAR VBIOS {cleanVbios})"
+                                : (isRtx30 && cleanVbios != null
+                                    ? $"Disabled ({bar1TotalMb} MB BAR1 · VBIOS {cleanVbios})"
+                                    : $"Disabled ({bar1TotalMb} MB BAR1 Window)"))));
+
+                string recommendedVal = legacyBoot
+                    ? "UEFI Boot (CSM Off) + BIOS ReBAR"
+                    : (driverTooOld
+                        ? "NVIDIA Driver ≥ 465.89 + BIOS ReBAR"
+                        : (preRebarVbios
+                            ? "ReBAR-Enabled GPU VBIOS + BIOS (Above 4G + ReBAR)"
+                            : "Enabled in BIOS (Above 4G Decoding + ReBAR)"));
+
+                string impactText = rebarOn
                     ? $"PCIe BAR1 aperture exposes {bar1TotalMb / 1024.0:F0} GB of GPU VRAM directly to the CPU."
-                    : $"PCIe BAR1 aperture is {bar1TotalMb} MB (legacy window) instead of full {liveTelemetry.VramTotalMb / 1024.0:F0} GB VRAM — enable Above 4G Decoding + Re-Size BAR in BIOS.",
-                TransparencyNote = rebarOn
-                    ? "Verified active via GPU PCIe BAR1 memory aperture."
-                    : BuildRebarGuide(hwSpecs, liveTelemetry),
-                CanAutoFix = false,
-                RequiresRestart = false,
-            });
+                    : (legacyBoot
+                        ? $"Windows is booting in Legacy BIOS/CSM mode — Resizable BAR requires pure UEFI boot (GPT disk + CSM Disabled). [{checklist}]"
+                        : (driverTooOld
+                            ? $"NVIDIA driver {liveTelemetry.DriverVersion} predates RTX 30-series Resizable BAR support (requires 465.89+). [{checklist}]"
+                            : (preRebarVbios
+                                ? $"PCIe BAR1 aperture is {bar1TotalMb} MB (legacy window) instead of full {liveTelemetry.VramTotalMb / 1024.0:F0} GB VRAM — detected pre-ReBAR GPU VBIOS ({cleanVbios}); even with motherboard BIOS ReBAR enabled, the GPU firmware caps BAR1 to 256 MB until updated. [{checklist}]"
+                                : $"PCIe BAR1 aperture is {bar1TotalMb} MB (legacy window) instead of full {liveTelemetry.VramTotalMb / 1024.0:F0} GB VRAM — enable Above 4G Decoding + Re-Size BAR in BIOS. [{checklist}]")));
+
+                bool showVbiosLookup = !rebarOn && (preRebarVbios || (isRtx30 && gpuIdentity != null && !string.IsNullOrWhiteSpace(gpuIdentity.SubsystemId)));
+                string? lookupUrl = showVbiosLookup
+                    ? BuildTechPowerUpVbiosLookupUrl(gpuIdentity?.BoardPartner, liveTelemetry.GpuName)
+                    : null;
+                string? copyText = showVbiosLookup
+                    ? BuildGpuIdentityCopyText(liveTelemetry.GpuName, cleanVbios, gpuIdentity)
+                    : null;
+
+                items.Add(new HealthCheckItem
+                {
+                    Id = "rebar",
+                    Title = "Resizable BAR (PCIe BAR1 Memory Window)",
+                    Category = "Hardware",
+                    Status = rebarOn ? "optimal" : "warn",
+                    CurrentValue = currentVal,
+                    RecommendedValue = recommendedVal,
+                    Impact = impactText,
+                    TransparencyNote = rebarOn
+                        ? "Verified active via GPU PCIe BAR1 memory aperture."
+                        : BuildRebarGuide(hwSpecs, liveTelemetry, cleanVbios, gpuIdentity, firmwareMode),
+                    CanAutoFix = false,
+                    RequiresRestart = false,
+                    ActionLabel = lookupUrl != null ? "VBIOS Lookup" : null,
+                    ActionUrl = lookupUrl,
+                    CopyText = copyText,
+                });
+            }
         }
 
         // === PILLAR 5: RAM DIMM TOPOLOGY & LIVE MEMORY PRESSURE ===
@@ -628,7 +737,172 @@ public sealed class HealthAuditService
         };
     }
 
-    public static string BuildRebarGuide(SystemHardwareSpecs? hw, TelemetrySnapshot? liveTelemetry)
+    public static bool IsGpuRebarSupported(string? gpuName)
+    {
+        if (string.IsNullOrWhiteSpace(gpuName)) return true;
+        string g = gpuName.Trim();
+
+        // Pre-Ampere NVIDIA discrete GPUs never received official NVIDIA ReBAR driver support
+        if (g.Contains("GTX ", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RTX 20", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("GT ", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("TITAN X", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("TITAN V", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("TITAN RTX", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Pre-RDNA AMD GPUs (Polaris / Vega / R9 / R7) do not support Smart Access Memory
+        if (g.Contains("RX 460", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 470", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 480", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 550", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 560", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 570", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 580", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX 590", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Radeon VII", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("RX Vega", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool IsNvidiaDriverTooOldForRebar(string? gpuName, string? driverVersion)
+    {
+        if (string.IsNullOrWhiteSpace(driverVersion) || driverVersion == "N/A" || driverVersion == "—")
+            return false;
+        if (string.IsNullOrWhiteSpace(gpuName) ||
+            !(gpuName.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+              gpuName.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+              gpuName.Contains("RTX ", StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        if (double.TryParse(driverVersion.Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double ver))
+        {
+            return ver > 100.0 && ver < 465.89;
+        }
+        return false;
+    }
+
+    public static bool IsPreRebarRtx30Vbios(string? gpuName, string? vbiosVersion)
+    {
+        if (string.IsNullOrWhiteSpace(gpuName) || string.IsNullOrWhiteSpace(vbiosVersion))
+            return false;
+
+        string v = vbiosVersion.Trim();
+        if (gpuName.Contains("RTX 3070", StringComparison.OrdinalIgnoreCase) &&
+            !gpuName.Contains("3070 Ti", StringComparison.OrdinalIgnoreCase))
+        {
+            return v.StartsWith("94.04.25.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (gpuName.Contains("RTX 3060 Ti", StringComparison.OrdinalIgnoreCase))
+        {
+            return v.StartsWith("94.04.27.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if ((gpuName.Contains("RTX 3080", StringComparison.OrdinalIgnoreCase) &&
+             !gpuName.Contains("3080 Ti", StringComparison.OrdinalIgnoreCase)) ||
+            (gpuName.Contains("RTX 3090", StringComparison.OrdinalIgnoreCase) &&
+             !gpuName.Contains("3090 Ti", StringComparison.OrdinalIgnoreCase)))
+        {
+            return v.StartsWith("94.02.26.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    public static string BuildRebarChecklist(
+        string firmwareMode,
+        TelemetrySnapshot liveTelemetry,
+        int bar1TotalMb,
+        string? cleanVbios,
+        bool preRebarVbios,
+        bool driverTooOld,
+        GpuPciIdentity? gpuIdentity)
+    {
+        var parts = new List<string>();
+        if (firmwareMode.Equals("UEFI", StringComparison.OrdinalIgnoreCase))
+            parts.Add("Boot: UEFI ✓");
+        else if (firmwareMode.Equals("Legacy BIOS", StringComparison.OrdinalIgnoreCase))
+            parts.Add("Boot: Legacy/CSM ✗");
+
+        if (!string.IsNullOrWhiteSpace(liveTelemetry.DriverVersion) &&
+            liveTelemetry.DriverVersion != "N/A" &&
+            liveTelemetry.DriverVersion != "—")
+        {
+            parts.Add(driverTooOld
+                ? $"Driver: {liveTelemetry.DriverVersion} ✗ (<465.89)"
+                : $"Driver: {liveTelemetry.DriverVersion} ✓");
+        }
+
+        if (cleanVbios != null)
+        {
+            parts.Add(preRebarVbios
+                ? $"VBIOS: {cleanVbios} ✗ (Pre-ReBAR)"
+                : $"VBIOS: {cleanVbios} ✓");
+        }
+
+        parts.Add($"BAR1: {bar1TotalMb} MB ✗");
+
+        string idSummary = gpuIdentity?.FormatSummary() ?? "";
+        if (!string.IsNullOrWhiteSpace(idSummary))
+            parts.Add(idSummary);
+
+        return string.Join(" · ", parts);
+    }
+
+    public static string BuildTechPowerUpVbiosLookupUrl(string? boardPartner, string? gpuName)
+    {
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(boardPartner))
+            query.Add($"manufacturer={Uri.EscapeDataString(boardPartner.Trim())}");
+
+        string model = ExtractCleanGpuModel(gpuName);
+        if (!string.IsNullOrWhiteSpace(model))
+            query.Add($"model={Uri.EscapeDataString(model)}");
+
+        return query.Count > 0
+            ? $"https://www.techpowerup.com/vgabios/?{string.Join("&", query)}"
+            : "https://www.techpowerup.com/vgabios/";
+    }
+
+    private static string ExtractCleanGpuModel(string? gpuName)
+    {
+        if (string.IsNullOrWhiteSpace(gpuName)) return "";
+        string s = gpuName.Trim();
+        foreach (string prefix in new[] { "NVIDIA GeForce ", "NVIDIA ", "GeForce ", "AMD Radeon ", "Radeon ", "Intel Arc " })
+        {
+            if (s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                s = s[prefix.Length..].Trim();
+        }
+        return s;
+    }
+
+    public static string BuildGpuIdentityCopyText(string? gpuName, string? vbiosVersion, GpuPciIdentity? gpuIdentity)
+    {
+        var parts = new List<string>();
+        string title = !string.IsNullOrWhiteSpace(gpuIdentity?.BoardPartner)
+            ? $"{gpuIdentity.BoardPartner} {gpuName}".Trim()
+            : (gpuName ?? "GPU").Trim();
+        if (!string.IsNullOrWhiteSpace(title)) parts.Add(title);
+        if (!string.IsNullOrWhiteSpace(gpuIdentity?.DeviceId)) parts.Add($"Device {gpuIdentity.DeviceId}");
+        if (!string.IsNullOrWhiteSpace(gpuIdentity?.SubsystemId)) parts.Add($"Subsystem {gpuIdentity.SubsystemId}");
+        if (!string.IsNullOrWhiteSpace(vbiosVersion)) parts.Add($"VBIOS {vbiosVersion}");
+        return string.Join(" | ", parts);
+    }
+
+    public static string BuildRebarGuide(
+        SystemHardwareSpecs? hw,
+        TelemetrySnapshot? liveTelemetry,
+        string? gpuVbiosVersion = null,
+        GpuPciIdentity? gpuIdentity = null,
+        string? firmwareMode = null)
     {
         string board = $"{hw?.BoardManufacturer} {hw?.BoardProduct}";
         string steps;
@@ -643,10 +917,48 @@ public sealed class HealthAuditService
         else
             steps = "1) Reboot & tap Del/F2 → BIOS. 2) Boot → Disable CSM (UEFI mode). 3) Advanced → PCIe Settings → Enable Above 4G Decoding & Re-Size BAR Support. 4) Press F10 to Save & Exit.";
 
+        if (!string.IsNullOrWhiteSpace(firmwareMode) &&
+            firmwareMode.Equals("Legacy BIOS", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Legacy BIOS/CSM boot detected — Windows must boot in UEFI mode for ReBAR (convert OS disk from MBR to GPT using mbr2gpt /convert /allowFullOS, then disable CSM in BIOS): {steps}";
+        }
+
+        if (liveTelemetry != null && IsNvidiaDriverTooOldForRebar(liveTelemetry.GpuName, liveTelemetry.DriverVersion))
+        {
+            return $"Update NVIDIA Game Ready Driver to 465.89+ first (current: {liveTelemetry.DriverVersion}), then verify BIOS: {steps}";
+        }
+
+        string? rawVbios = !string.IsNullOrWhiteSpace(gpuVbiosVersion) ? gpuVbiosVersion : gpuIdentity?.VbiosVersion;
+        string? cleanVbios = (!string.IsNullOrWhiteSpace(rawVbios) && rawVbios.Trim() != "—")
+            ? rawVbios.Trim()
+            : null;
+        string partner = gpuIdentity?.BoardPartner ?? "";
+        string idSuffix = (gpuIdentity != null && !string.IsNullOrWhiteSpace(gpuIdentity.DeviceId) && !string.IsNullOrWhiteSpace(gpuIdentity.SubsystemId))
+            ? $" matching Device {gpuIdentity.DeviceId} & Subsystem {gpuIdentity.SubsystemId}"
+            : "";
+
+        string vendorUpdaterStep = partner switch
+        {
+            "EVGA" => $"EVGA Precision X1's ReBAR update servers are offline — click 'VBIOS Lookup' to download the verified TechPowerUp ReBAR ROM{idSuffix} and flash via NVFlash (back up first with nvflash64 --save)",
+            "ASUS" => "run ASUS's official ReBAR GPU VBIOS updater from your card's ASUS Support page",
+            "MSI" => "update GPU VBIOS via MSI Center → Live Update → Advanced Scan",
+            "Gigabyte" => "install the official ReBAR VBIOS updater from your card's Gigabyte Support page",
+            "NVIDIA" => "run NVIDIA's official Founders Edition Resizable BAR Firmware Update Tool",
+            _ => $"update GPU firmware via your vendor's official ReBAR updater or TechPowerUp verified ROM{idSuffix} + NVFlash",
+        };
+
+        if (IsPreRebarRtx30Vbios(liveTelemetry?.GpuName, cleanVbios))
+        {
+            return $"GPU VBIOS update required ({cleanVbios} is a pre-ReBAR RTX 30-series VBIOS — motherboard BIOS alone won't enable ReBAR): {vendorUpdaterStep}, then verify motherboard BIOS: {steps}";
+        }
+
         if (!string.IsNullOrEmpty(liveTelemetry?.GpuName) &&
             liveTelemetry.GpuName.Contains("RTX 30", StringComparison.OrdinalIgnoreCase))
         {
-            steps += " (RTX 30-series: if still 256 MB after BIOS change, run your GPU vendor's official ReBAR VBIOS updater.)";
+            string vbiosTag = cleanVbios != null ? $" · VBIOS {cleanVbios}" : "";
+            steps += partner == "EVGA"
+                ? $" (RTX 30-series{vbiosTag}: if still 256 MB after BIOS change, note EVGA Precision X1 ReBAR servers are offline — use TechPowerUp verified ROM{idSuffix} + NVFlash.)"
+                : $" (RTX 30-series{vbiosTag}: if still 256 MB after BIOS change, run your GPU vendor's official ReBAR VBIOS updater.)";
         }
         return steps;
     }

@@ -177,6 +177,9 @@ public sealed class HealthCheckItem
     public string TransparencyNote { get; init; } = "";
     public bool CanAutoFix { get; init; }
     public bool RequiresRestart { get; init; }
+    public string? ActionLabel { get; init; }
+    public string? ActionUrl { get; init; }
+    public string? CopyText { get; init; }
 }
 
 public sealed class HealthPillarSummary
@@ -406,10 +409,30 @@ public sealed class CustomGpuProfile
     }
 }
 
+public sealed class GpuPciIdentity
+{
+    public string DeviceId { get; init; } = "";      // e.g. "10DE:2484"
+    public string SubsystemId { get; init; } = "";   // e.g. "3842:3751"
+    public string BoardPartner { get; init; } = "";  // e.g. "EVGA", "ASUS", "MSI", "Gigabyte", "NVIDIA"
+    public string VbiosVersion { get; init; } = "";  // e.g. "94.04.3A.40.5D"
+
+    public string FormatSummary()
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(BoardPartner)) parts.Add(BoardPartner);
+        if (!string.IsNullOrWhiteSpace(DeviceId)) parts.Add($"Device {DeviceId}");
+        if (!string.IsNullOrWhiteSpace(SubsystemId)) parts.Add($"Subsys {SubsystemId}");
+        if (!string.IsNullOrWhiteSpace(VbiosVersion) && VbiosVersion != "—") parts.Add($"VBIOS {VbiosVersion}");
+        return string.Join(" · ", parts);
+    }
+}
+
 public sealed class DeepGpuTelemetry
 {
     public string GpuName { get; init; } = "Unknown GPU";
     public string Architecture { get; init; } = "";
+    public string BoardPartner { get; init; } = "—";
+    public string PciIds { get; init; } = "—";
     public string VbiosVersion { get; init; } = "—";
     public string DriverVersion { get; init; } = "—";
     public string CudaVersion { get; init; } = "—";
