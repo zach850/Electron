@@ -721,7 +721,7 @@ public sealed class LinuxGpuService : IDisposable
                         if (!string.IsNullOrWhiteSpace(outp))
                         {
                             int colon = outp.IndexOf(": ", StringComparison.Ordinal);
-                            if (colon > 0) return outp[(colon + 2)..].Trim();
+                            if (colon > 0) return CleanLspciGpuName(outp[(colon + 2)..].Trim(), vendor);
                         }
                     }
                 }
@@ -729,6 +729,31 @@ public sealed class LinuxGpuService : IDisposable
         }
         catch { }
         return vendor == "AMD" ? "AMD Radeon GPU" : "Intel GPU";
+    }
+
+    private static string CleanLspciGpuName(string raw, string vendor)
+    {
+        // Clean verbose lspci strings like:
+        // "Advanced Micro Devices, Inc. [AMD/ATI] Strix [Radeon 880M / 890M] (rev c7)" -> "AMD Radeon 880M / 890M"
+        string s = raw;
+        int revIdx = s.IndexOf(" (rev ", StringComparison.OrdinalIgnoreCase);
+        if (revIdx > 0) s = s[..revIdx].Trim();
+
+        int lastOpen = s.LastIndexOf('[');
+        int lastClose = s.LastIndexOf(']');
+        if (lastOpen >= 0 && lastClose > lastOpen + 2)
+        {
+            string inner = s[(lastOpen + 1)..lastClose].Trim();
+            if (!inner.Equals("AMD/ATI", StringComparison.OrdinalIgnoreCase))
+            {
+                if (vendor == "AMD" && !inner.StartsWith("AMD", StringComparison.OrdinalIgnoreCase))
+                    return "AMD " + inner;
+                if (vendor == "Intel" && !inner.StartsWith("Intel", StringComparison.OrdinalIgnoreCase))
+                    return "Intel " + inner;
+                return inner;
+            }
+        }
+        return s.Replace("Advanced Micro Devices, Inc. [AMD/ATI] ", "AMD ", StringComparison.OrdinalIgnoreCase).Trim();
     }
 
     private static string ReadLinuxKernelRelease()

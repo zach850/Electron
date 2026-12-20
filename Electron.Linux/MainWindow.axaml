@@ -3,8 +3,8 @@
         x:Class="ElectronLinux.MainWindow"
         Title="Electron"
         Icon="avares://Electron/Assets/electron.png"
-        Width="1120" Height="710"
-        MinWidth="920" MinHeight="600"
+        Width="1020" Height="620"
+        MinWidth="740" MinHeight="440"
         WindowStartupLocation="CenterScreen"
         Background="#080B12">
 
@@ -71,8 +71,8 @@
         </Border>
 
         <!-- ==================== TAB 1: OVERVIEW ==================== -->
-        <ScrollViewer x:Name="TabOverview" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="18">
+        <ScrollViewer x:Name="TabOverview" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="18" Margin="0,0,0,36">
             <DockPanel>
               <Border x:Name="OverviewStatusPill" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0"
                       Background="#0B221D" BorderBrush="#155E4B" BorderThickness="1" CornerRadius="18" Padding="13,6">
@@ -161,8 +161,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 1B: HANDHELD ==================== -->
-        <ScrollViewer x:Name="TabHandheld" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="16">
+        <ScrollViewer x:Name="TabHandheld" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="16" Margin="0,0,0,40">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
                 <Border Background="#121F33" BorderBrush="#1E3A5F" BorderThickness="1" CornerRadius="16" Padding="11,5">
@@ -354,8 +354,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 2: TUNING & FAN ==================== -->
-        <ScrollViewer x:Name="TabTuning" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="16">
+        <ScrollViewer x:Name="TabTuning" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="16" Margin="0,0,0,40">
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Reset to Stock" Classes="ghost" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnResetStock_Click"/>
               <StackPanel>
@@ -552,8 +552,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 3: OVERLAY (MANGOHUD) ==================== -->
-        <ScrollViewer x:Name="TabOverlay" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="18">
+        <ScrollViewer x:Name="TabOverlay" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="18" Margin="0,0,0,36">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
                 <Button Content="Apply to MangoHud" Classes="primary" Click="BtnApplyMangoHud_Click"/>
@@ -610,8 +610,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 4: GAMES ==================== -->
-        <ScrollViewer x:Name="TabGames" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="16">
+        <ScrollViewer x:Name="TabGames" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="16" Margin="0,0,0,40">
             <StackPanel>
               <TextBlock Text="Games &amp; Profiles" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
               <TextBlock Text="Per-game GPU tuning (defaults to Stock) for Steam, Proton &amp; Heroic titles." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
@@ -644,8 +644,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 5: SYSTEM HEALTH ==================== -->
-        <ScrollViewer x:Name="TabHealth" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="16">
+        <ScrollViewer x:Name="TabHealth" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="16" Margin="0,0,0,40">
             <StackPanel>
               <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
               <TextBlock Text="Proven Linux gaming checks backed by real kernel &amp; system state." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
@@ -666,8 +666,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 6: HARDWARE & SENSORS ==================== -->
-        <ScrollViewer x:Name="TabHardware" IsVisible="False" Padding="28,24">
-          <StackPanel MaxWidth="920" Spacing="16">
+        <ScrollViewer x:Name="TabHardware" IsVisible="False" VerticalScrollBarVisibility="Auto" Padding="24,20">
+          <StackPanel MaxWidth="920" Spacing="16" Margin="0,0,0,40">
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Copy Specs" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyLinuxSpecs_Click"/>
               <StackPanel>

@@ -57,7 +57,11 @@ public partial class MainWindow : Window
         };
 
         Closing += (_, _) => _app.CleanupHardware();
-        Opened += (_, _) => LinuxEnvironment.SignalElevatedReady();
+        Opened += (_, _) =>
+        {
+            FitToWorkingArea();
+            LinuxEnvironment.SignalElevatedReady();
+        };
         _app.PerGameProfiles.ProfileAutoApplied += _ => Dispatcher.UIThread.Post(() =>
         {
             RenderProfilesGrid();
@@ -392,6 +396,23 @@ public partial class MainWindow : Window
     {
         SelectTuningSubTab("fans");
         SelectTab("tuning");
+    }
+
+    private void FitToWorkingArea()
+    {
+        try
+        {
+            var screen = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            if (screen == null) return;
+            double scale = Math.Max(1.0, screen.Scaling);
+            double availW = screen.WorkingArea.Width / scale;
+            double availH = screen.WorkingArea.Height / scale;
+            if (availW > 600 && Width > availW - 24)
+                Width = Math.Max(MinWidth, availW - 24);
+            if (availH > 420 && Height > availH - 36)
+                Height = Math.Max(MinHeight, availH - 36);
+        }
+        catch { }
     }
 
     private void RefreshPrivilegeUi()
@@ -1627,8 +1648,8 @@ public partial class MainWindow : Window
             HighlightButtonPill(BtnEppBalPerf, h.CpuEpp == "balance_performance", "#34D399");
             HighlightButtonPill(BtnEppPerf, h.CpuEpp == "performance", "#34D399");
 
-            HighlightButtonPill(BtnHhCare80, h.ChargeLimitPct <= 85, "#22D3EE");
-            HighlightButtonPill(BtnHhCare100, h.ChargeLimitPct > 85, "#22D3EE");
+            HighlightButtonPill(BtnHhCare80, h.ChargeLimitPct <= 90, "#22D3EE");
+            HighlightButtonPill(BtnHhCare100, h.ChargeLimitPct > 90, "#22D3EE");
 
             string activeFanPreset = h.HardwareFanCurveEnabled ? _app.Handheld.Settings.FanCurve.Preset : "auto";
             HighlightButtonPill(BtnHhFanAuto, activeFanPreset == "auto", "#C4B5FD");
