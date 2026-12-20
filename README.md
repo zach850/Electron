@@ -38,7 +38,7 @@
 1. Open the **[Latest Release](https://github.com/zach850/Electron/releases/latest)** page.
 2. Under **Assets**, download **`Electron-Standalone-win-x64.exe`** *(single file, zero prerequisites — or `Electron-Portable-win-x64.zip` at `2.4 MB` if you already have .NET 9)*.
 3. Double-click to launch *(if Windows SmartScreen appears on an unsigned open-source app, click **More info → Run anyway**)*.
-4. **Updating:** Electron automatically shows an **`Update vX.Y.Z`** button in the top bar when a new version is out (or click **⚙ Settings → Check for Updates**). Download the new file and replace your old one — all profiles, fan curves & settings stay saved automatically.
+4. **Updating:** Click **`Update vX.Y.Z`** in the top bar (or **⚙ Settings → Check for Updates**) — Electron downloads, verifies, installs the update in-place, and restarts automatically with all profiles, fan curves & settings preserved.
 
 <details>
 <summary><strong>Prefer PowerShell? (1-Line Windows Installer / Updater)</strong></summary>
@@ -81,7 +81,7 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 | Built-in Kernel ETW FPS (`1%`, `0.1%`, `HW Flip`, Frame Gen, Frametime) | **✓** | External | Basic | ✕ |
 | GPU undervolting + 30s boot watchdog + crash guard | **✓** | Manual only | ✕ | ✕ |
 | Motherboard Super I/O & USB AIO case fan curves | **✓** | GPU only | GPU only | Vendor-locked |
-| Per-game auto GPU profiles (defaults to Stock) | **✓** | ✕ | ✕ | Basic |
+| Per-game auto GPU profiles + empirical V/F knee & Welch A/B advisor | **✓** | ✕ | ✕ | Basic |
 | Native Windows + Linux · MIT Open Source · No telemetry | **✓** | ✕ | ✕ | ✕ |
 
 > **Measured in-game (Overwatch · RTX 3070 @ 76% load):** Switching from **Stock** (`198 W · 58°C · 58% fan`) to **Quiet** (`143 W · 55.6°C · 0% fan`) cut **55 W (-28%)** mid-match with silent zero-RPM GPU fans.
@@ -90,11 +90,11 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 
 ## Features
 
-- **Crash-Safe Undervolting:** 1-click **Stock · Quiet · Balanced · Max Power** + named Custom Profiles across NVIDIA (`NVML`/`NVAPI`), AMD (`ADL2`/`drm`), and Intel. Includes stepped mid-game transitions, **30s Boot Watchdog**, and **Self-Healing Crash Guard** (`-15 MHz` auto-backoff on TDR/driver reset).
+- **Crash-Safe Undervolting:** 1-click **Stock · Quiet · Balanced · Max Power** + named Custom Profiles (sliders + exact numeric inputs synced across all switchers) for NVIDIA (`NVML`/`NVAPI`), AMD (`ADL2`/`drm`), and Intel. Includes stepped mid-game transitions, **30s Boot Watchdog**, and **Self-Healing Crash Guard** (`-15 MHz` auto-backoff on TDR/driver reset).
 - **GPU & Case Fan Curves:** Side-by-side visual curve editors with `Auto · Silent · Balanced · Cool` pills, per-header rename/override (`PUMP?` protection), 4-second **Identify** spin-up, and automatic BIOS restore on exit.
 - **Handheld Gaming & Decky Loader (`Electron.Linux` + `Electron.Decky`):** Native ROG Ally / Ally X / Steam Deck / Legion Go APU engine (`asus-armoury` SPL/SPPT/FPPT TDP, 0%-CPU 8-point EC dual fan curves, **AutoTDP** target-FPS governor via Gamescope `stats.pipe`, real **`FPS / Watt`** A/B diff, per-game AC vs. Battery profiles, and **TDP Guard** against `powerstation` / `hhd`).
 - **In-House Overlays:** Windows Kernel ETW + Win32 Hardware-MPO HUD (`F9` / `Alt+E` with `1%`/`0.1%` Lows, Frame Gen & live Frametime Stability graph), plus Linux **Floating Desktop Mini-HUD** and native **MangoHud** preset manager.
-- **Unified Games Tab:** Auto-detects Steam, Epic, Xbox, Riot & Heroic titles (all default to **Stock**), switches GPU profiles automatically on launch/exit, logs match benchmarks & stutter reports (CSV export), and includes a built-in **NVIDIA Driver Engine** (`DLSS 4 Preset K · Auto VRR Cap · Low Latency Mode`) + Authenticode-verified Upscaler Vault.
+- **Unified Games Tab & SOTA Profile Advisor:** Auto-detects Steam, Epic, Xbox, Riot & Heroic titles (all default to **Stock**), switches GPU profiles on launch/exit, and runs an active-load-gated **In-Game A/B Profile Diff** powered by a **24-bin empirical V/F Kneedle Pareto-knee solver**, **Welch's t-test** significance, **NVML throttle & GDDR6 ECC regression detection**, and 1-click **Sweet Spot / Max Push / Ultra Cool** custom profile proposals — plus built-in **NVIDIA Driver Engine** (`DLSS 4 Preset K · Auto VRR Cap · Low Latency Mode`) and GPU-vendor-aware Authenticode-verified Upscaler Vault.
 - **System Health & Hardware Inspector:** Checks real OS & hardware bottlenecks (Win11 Windowed Flip Model, SMBIOS RAM XMP/EXPO, GPU PCIe `x16`, Display Hz, HVCI/VBS, Linux `vm.max_map_count` & CPU governor) with 1-click fixes + `Revert All`, plus a `<1 ms` SMBIOS/DMI & live GPU sensor inspector with **Copy Specs**.
 
 <details>
