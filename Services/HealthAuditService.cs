@@ -157,6 +157,15 @@ public sealed class HealthAuditService
                     : (stab.Bsods > 0 || stab.UnexpectedPowerLoss > 0
                         ? "BugCheck 1001 or Kernel-Power 41 events recorded in Windows System Event Log over the past 14 days."
                         : "Verified 14-day Windows System Event Log: 0 BugCheck 1001, 0 Display 4101 TDR, 0 WHEA 18–20, 0 Kernel-Power 41.")));
+        string stabGuide = !stab.QuerySucceeded
+            ? "1) Open Services (services.msc) and verify 'Windows Event Log' is Running. 2) Run Electron as Administrator if restricted by group policy."
+            : (stab.WheaHardwareErrors > 0
+                ? "1) Lower CPU/RAM overclock or disable aggressive CO/undervolt in BIOS. 2) Open Event Viewer → Windows Logs → System → filter 'WHEA-Logger' to see the exact failing core or bus."
+                : (stab.GpuTdrResets > 0
+                    ? "1) Lower your GPU Core V/F or VRAM offset by 15–30 MHz (or test Stock). 2) If TDR resets happen on Stock, clean-install the latest GPU driver."
+                    : (stab.Bsods > 0 || stab.UnexpectedPowerLoss > 0
+                        ? "1) Open Event Viewer → Windows Logs → System → check BugCheck 1001 stop code. 2) Verify PSU GPU/24-pin cables are seated firmly and test at Stock clocks."
+                        : "14-day Windows System Event Log verified clean (BugCheck 1001, Display 4101, WHEA 18–20, Kernel-Power 41).")));
         items.Add(new HealthCheckItem
         {
             Id = "stability-14d",
@@ -166,7 +175,7 @@ public sealed class HealthAuditService
             CurrentValue = stabCur,
             RecommendedValue = "0 Crashes · 0 TDR Resets · 0 WHEA Errors",
             Impact = stabImpact,
-            TransparencyNote = "Read-only wevtapi.dll XPath query on Windows System Event Log (BugCheck 1001, Display 4101, WHEA-Logger 18–20, Kernel-Power 41).",
+            TransparencyNote = stabGuide,
             CanAutoFix = false,
             RequiresRestart = false,
         });
@@ -189,6 +198,13 @@ public sealed class HealthAuditService
             storParts.Add($"{stor.WorstDriveName} {stor.LowestFreePct:F0}% Free ({stor.LowestFreeGb:F0} GB)");
         if (!stor.SmartAvailable)
             storParts.Add("SMART N/A");
+        string storGuide = (stor.UnhealthyDisks > 0 || stor.UncorrectedErrors > 0 || (healthRemainingPct >= 0 && healthRemainingPct <= 15))
+            ? "1) Back up important files off the flagged drive immediately. 2) Check full SMART attributes in your SSD maker's utility (Samsung Magician, WD Dashboard, Crucial Storage Executive)."
+            : (stor.LowestFreePct < 15.0
+                ? $"1) Free up space on {stor.WorstDriveName} until ≥15% is free (uninstall unused games or move large media). 2) Open Windows Settings → System → Storage → Cleanup recommendations."
+                : (stor.MaxTempC >= 65
+                    ? "1) Check that your M.2 heatsink thermal pad is firmly seated (and protective peel removed). 2) Improve case airflow over the M.2 slot."
+                    : "Verified via Windows Storage WMI (MSFT_PhysicalDisk & MSFT_StorageReliabilityCounter) + fixed drive free space."));
         items.Add(new HealthCheckItem
         {
             Id = "storage-smart",
@@ -206,7 +222,7 @@ public sealed class HealthAuditService
                         : (stor.SmartAvailable
                             ? $"MSFT_PhysicalDisk reports {stor.DiskCount} healthy disk(s) with 0 uncorrected read/write errors and ≥15% free space."
                             : "Volume free space is healthy (≥15%); WMI Storage SMART counters unavailable in current privilege context."))),
-            TransparencyNote = "Read-only query via Windows Storage WMI (MSFT_PhysicalDisk.HealthStatus, MSFT_StorageReliabilityCounter.Wear/Temperature/Read+WriteErrorsUncorrected) + DriveInfo.",
+            TransparencyNote = storGuide,
             CanAutoFix = false,
             RequiresRestart = false,
         });
@@ -224,6 +240,11 @@ public sealed class HealthAuditService
             string loadTag = underLoad ? "Load" : "Idle";
             string deltaStr = hsDelta > 0 ? $" · Hotspot Δ {hsDelta:F0}°C ({liveTelemetry.HotspotTempC:F0}°C, {loadTag})" : $" ({loadTag})";
             string cpuIdleStr = liveTelemetry.CpuTempAvailable ? $" · CPU {liveTelemetry.CpuTempC:F0}°C" : "";
+            string thermGuide = hsDelta >= 18.0
+                ? "1) Clean GPU heatsink & case dust filters with compressed air. 2) If Hotspot Δ stays ≥25°C under game load, repaste the GPU die (PTM7950 or viscous paste) and check cooler mounting screws."
+                : (hotIdleGpu || hotIdleCpu
+                    ? "1) Check Task Manager for background apps keeping GPU/CPU clocks high. 2) Verify GPU fans/AIO pump spin up cleanly and intake filters are clear."
+                    : "Monitored from live GPU core + hotspot sensors and CPU package sensor.");
             items.Add(new HealthCheckItem
             {
                 Id = "thermal-health",
@@ -239,7 +260,7 @@ public sealed class HealthAuditService
                         : (underLoad
                             ? $"Measured under load ({liveTelemetry.GpuLoadPercent}% GPU, {liveTelemetry.PowerDrawW:F0}W) — core-to-hotspot Δ is within healthy thermal-interface range."
                             : "Idle sensors are within normal VBIOS range — hotspot thermal-paste delta is most diagnostic under ≥50% GPU load.")),
-                TransparencyNote = "Uses live NVML/NVAPI GPU core + hotspot sensors and CPU package sensor (zero extra polling).",
+                TransparencyNote = thermGuide,
                 CanAutoFix = false,
                 RequiresRestart = false,
             });
@@ -262,7 +283,9 @@ public sealed class HealthAuditService
                 Impact = rebarOn
                     ? $"PCIe BAR1 aperture exposes {bar1TotalMb / 1024.0:F0} GB of GPU VRAM directly to the CPU."
                     : $"PCIe BAR1 aperture is {bar1TotalMb} MB (legacy window) instead of full {liveTelemetry.VramTotalMb / 1024.0:F0} GB VRAM — enable Above 4G Decoding + Re-Size BAR in BIOS.",
-                TransparencyNote = "Hardware-exact nvmlDeviceGetBAR1MemoryInfo query. Requires Above 4G Decoding + Re-Size BAR Support in motherboard BIOS.",
+                TransparencyNote = rebarOn
+                    ? "Verified active via GPU PCIe BAR1 memory aperture."
+                    : BuildRebarGuide(hwSpecs, liveTelemetry),
                 CanAutoFix = false,
                 RequiresRestart = false,
             });
@@ -288,6 +311,11 @@ public sealed class HealthAuditService
                     : (symmetricDimms ? $"{stickCount} DIMMs (Symmetric)" : $"{stickCount} DIMMs (Mixed/Asymmetric)"))
                 : $"{liveTelemetry!.RamTotalGb:F0} GB System RAM";
             string pressLbl = ramUsedPct > 0 ? $" · {liveTelemetry!.RamUsedGb:F1}/{liveTelemetry.RamTotalGb:F0} GB ({ramUsedPct:F0}%)" : "";
+            string memGuide = singleChannel
+                ? "Install a matching 2nd RAM stick in the paired channel slot (typically slots A2 + B2 — check motherboard manual) to enable dual-channel bandwidth."
+                : (highPressure
+                    ? "Open Task Manager (Ctrl+Shift+Esc) → Processes → sort by Memory to close high-RAM background apps before gaming."
+                    : "Verified via SMBIOS Type 17 DIMM table + Win32 physical memory counters.");
             items.Add(new HealthCheckItem
             {
                 Id = "ram-channel",
@@ -303,7 +331,7 @@ public sealed class HealthAuditService
                         : (hasDimms
                             ? $"SMBIOS Type 17 reports {stickCount} populated DIMM(s); live physical RAM utilization is below 85%."
                             : "Live physical RAM utilization is below 85% (SMBIOS DIMM table unavailable in current context).")),
-                TransparencyNote = "Native <1 ms SMBIOS Type 17 DIMM inventory + Win32 GlobalMemoryStatusEx physical memory counters.",
+                TransparencyNote = memGuide,
                 CanAutoFix = false,
                 RequiresRestart = false,
             });
@@ -366,8 +394,8 @@ public sealed class HealthAuditService
                         ? $"{totalGb} GB {memType} @ {activeSpeed} MT/s (Base JEDEC)"
                         : $"{totalGb} GB {memType} @ {activeSpeed} MT/s (XMP/EXPO Active)",
                     RecommendedValue = isDdr5 ? "5600–6400+ MT/s (EXPO/XMP)" : "3000–3600+ MT/s (XMP)",
-                    Impact = "Running RAM at base JEDEC speed instead of XMP/EXPO costs 10–20% in 1% low FPS in CPU-heavy games.",
-                    TransparencyNote = "Reboot into BIOS (press Del or F2 on startup) → enable XMP (Intel) or EXPO / DOCP (AMD) → Save & Exit.",
+                    Impact = "RAM is running at base JEDEC speed instead of its rated XMP/EXPO profile.",
+                    TransparencyNote = BuildXmpGuide(hwSpecs),
                     CanAutoFix = false,
                     RequiresRestart = false,
                 });
@@ -387,7 +415,7 @@ public sealed class HealthAuditService
                 CurrentValue = fullX16 ? $"{pcieLink} (Full Bandwidth)" : $"{pcieLink} (Reduced Width)",
                 RecommendedValue = "PCIe x16 Primary Slot",
                 Impact = "Verifies your GPU isn't running in a slower x4/x8 slot or losing lanes to M.2 slot sharing.",
-                TransparencyNote = "Power off PC and ensure your GPU is seated in the top primary PCIe x16 slot closest to the CPU (check motherboard manual for M.2 lane sharing).",
+                TransparencyNote = "1) Power off & unplug PC. 2) Seat GPU in the top primary PCIe x16 slot closest to the CPU. 3) Check motherboard manual for M.2 slots that share lanes with PCIe x16.",
                 CanAutoFix = false,
                 RequiresRestart = false,
             });
@@ -497,17 +525,17 @@ public sealed class HealthAuditService
             RequiresRestart = false,
         });
 
-        // 7. GPU Shader Cache Size
+        // 7. GPU Shader Cache Size (advisory only — does NOT turn SSD health pillar amber)
         int cacheMb = CalculateShaderCacheMb();
         items.Add(new HealthCheckItem
         {
             Id = "shader-cache",
             Title = "DirectX & GPU Shader Cache",
             Category = "Storage",
-            Status = cacheMb > 1500 ? "warn" : "optimal",
+            Status = cacheMb > 6144 ? "warn" : "optimal",
             CurrentValue = $"{cacheMb} MB",
             RecommendedValue = "Clean only if stuttering after driver update",
-            Impact = "Clearing stale shader caches can resolve post-driver-update hitching (games rebuild shaders once on next launch).",
+            Impact = "Normal to grow to 2–5 GB across modern games; clearing stale caches only helps if stuttering starts after a driver update.",
             TransparencyNote = "Safely cleans %LocalAppData%\\D3DSCache, NVIDIA\\DXCache, NVIDIA\\GLCache, AMD\\DxCache (skips locked files).",
             CanAutoFix = cacheMb > 0,
             RequiresRestart = false,
@@ -532,7 +560,7 @@ public sealed class HealthAuditService
         }
 
         var hwItems = items.Where(i => i.Category is "Hardware" or "GPU").ToList();
-        var storItems = items.Where(i => i.Category == "Storage").ToList();
+        var storItems = items.Where(i => i.Category == "Storage" && i.Id != "shader-cache").ToList();
         var stabItems = items.Where(i => i.Category == "Stability").ToList();
         var osItems = items.Where(i => i.Category is "Display" or "Input" or "OS" or "Performance" or "Power").ToList();
 
@@ -598,6 +626,43 @@ public sealed class HealthAuditService
             Pillars = pillars,
             Items = items,
         };
+    }
+
+    public static string BuildRebarGuide(SystemHardwareSpecs? hw, TelemetrySnapshot? liveTelemetry)
+    {
+        string board = $"{hw?.BoardManufacturer} {hw?.BoardProduct}";
+        string steps;
+        if (board.Contains("ASUS", StringComparison.OrdinalIgnoreCase))
+            steps = "1) Reboot & tap Del/F2 → BIOS. 2) Press F7 (Advanced) → Boot → CSM → Launch CSM = Disabled. 3) Click 'ReSize BAR' (top-right) → On (or Advanced → PCI Subsystem Settings → Above 4G Decoding = Enabled, Re-Size BAR = Auto). 4) Press F10 to Save & Exit.";
+        else if (board.Contains("MSI", StringComparison.OrdinalIgnoreCase) || board.Contains("Micro-Star", StringComparison.OrdinalIgnoreCase))
+            steps = "1) Reboot & tap Del → BIOS. 2) Press F7 (Advanced) → Settings → Boot → UEFI mode (CSM Disabled). 3) Settings → Advanced → PCIe Subsystem Settings → Above 4G Memory = Enabled & Re-Size BAR Support = Enabled. 4) Press F10 to Save & Exit.";
+        else if (board.Contains("GIGABYTE", StringComparison.OrdinalIgnoreCase) || board.Contains("AORUS", StringComparison.OrdinalIgnoreCase))
+            steps = "1) Reboot & tap Del → BIOS. 2) Boot → CSM Support = Disabled. 3) Settings → IO Ports → Above 4G Decoding = Enabled & Re-Size BAR Support = Auto. 4) Press F10 to Save & Exit.";
+        else if (board.Contains("ASRock", StringComparison.OrdinalIgnoreCase))
+            steps = "1) Reboot & tap F2/Del → BIOS. 2) Boot → CSM = Disabled. 3) Advanced → PCI Configuration → Above 4G Decoding = Enabled & C.A.M. (Clever Access Memory) = Enabled. 4) Press F10 to Save & Exit.";
+        else
+            steps = "1) Reboot & tap Del/F2 → BIOS. 2) Boot → Disable CSM (UEFI mode). 3) Advanced → PCIe Settings → Enable Above 4G Decoding & Re-Size BAR Support. 4) Press F10 to Save & Exit.";
+
+        if (!string.IsNullOrEmpty(liveTelemetry?.GpuName) &&
+            liveTelemetry.GpuName.Contains("RTX 30", StringComparison.OrdinalIgnoreCase))
+        {
+            steps += " (RTX 30-series: if still 256 MB after BIOS change, run your GPU vendor's official ReBAR VBIOS updater.)";
+        }
+        return steps;
+    }
+
+    public static string BuildXmpGuide(SystemHardwareSpecs? hw)
+    {
+        string board = $"{hw?.BoardManufacturer} {hw?.BoardProduct}";
+        if (board.Contains("ASUS", StringComparison.OrdinalIgnoreCase))
+            return "1) Reboot & tap Del/F2 → BIOS EZ Mode. 2) Set X.M.P. / D.O.C.P. / EXPO to Profile 1 (or Advanced → Ai Tweaker → Ai Overclock Tuner). 3) Press F10 to Save & Exit.";
+        if (board.Contains("MSI", StringComparison.OrdinalIgnoreCase) || board.Contains("Micro-Star", StringComparison.OrdinalIgnoreCase))
+            return "1) Reboot & tap Del → BIOS. 2) Click A-XMP / EXPO Profile 1 at top-left. 3) Press F10 to Save & Exit.";
+        if (board.Contains("GIGABYTE", StringComparison.OrdinalIgnoreCase) || board.Contains("AORUS", StringComparison.OrdinalIgnoreCase))
+            return "1) Reboot & tap Del → BIOS. 2) Tweaker → Extreme Memory Profile (X.M.P. / EXPO) = Profile 1. 3) Press F10 to Save & Exit.";
+        if (board.Contains("ASRock", StringComparison.OrdinalIgnoreCase))
+            return "1) Reboot & tap F2/Del → BIOS. 2) OC Tweaker → DRAM Configuration → Load XMP / EXPO Setting = Profile 1. 3) Press F10 to Save & Exit.";
+        return "1) Reboot & tap Del/F2 → BIOS. 2) Enable XMP (Intel) or EXPO / DOCP (AMD) Profile 1 under Memory/OC settings. 3) Press F10 to Save & Exit.";
     }
 
     public static string FormatPlainTextReport(HealthAuditReport report, SystemHardwareSpecs? hw = null)

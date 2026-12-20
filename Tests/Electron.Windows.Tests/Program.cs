@@ -312,14 +312,28 @@ try
            !noSensorReport.Items.Any(i => i.Id == "rebar"),
         "Zero GPU sensors honestly reports 'Sensors N/A' & omits ReBAR check when BAR1=0");
 
-    // 4d. ReBAR boundaries: 256MB -> warn + 'ReBAR Off' pillar; 4096MB & 8192MB -> optimal
+    // 4d. ReBAR boundaries & motherboard-specific step-by-step guides (ASUS/MSI/Gigabyte/ASRock + RTX 30 VBIOS note)
     var rebar256 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
-        new TelemetrySnapshot { TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 256);
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 256);
     var rebar4096 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
-        new TelemetrySnapshot { TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 4096);
-    Assert(rebar256.Items.First(i => i.Id == "rebar").Status == "warn" &&
+        new TelemetrySnapshot { GpuName = "NVIDIA GeForce RTX 3070", TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 4096);
+    var rebarItem256 = rebar256.Items.First(i => i.Id == "rebar");
+    Assert(rebarItem256.Status == "warn" &&
            rebar256.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
         "ReBAR 256 MB on 8 GB VRAM -> warn + Hardware pillar surfaces 'ReBAR Off'");
+    Assert(rebarItem256.TransparencyNote.Contains("1) Reboot") &&
+           rebarItem256.TransparencyNote.Contains("Launch CSM = Disabled") &&
+           rebarItem256.TransparencyNote.Contains("RTX 30-series") &&
+           !rebarItem256.TransparencyNote.Contains("nvmlDeviceGetBAR1MemoryInfo"),
+        "ASUS + RTX 3070 ReBAR fix guide shows clear step-by-step BIOS & VBIOS instructions (no API jargon)");
+    Assert(HealthAuditService.BuildRebarGuide(new SystemHardwareSpecs { BoardManufacturer = "MSI" }, null).Contains("A-XMP") == false &&
+           HealthAuditService.BuildRebarGuide(new SystemHardwareSpecs { BoardManufacturer = "MSI" }, null).Contains("PCIe Subsystem") &&
+           HealthAuditService.BuildRebarGuide(new SystemHardwareSpecs { BoardManufacturer = "Gigabyte" }, null).Contains("IO Ports") &&
+           HealthAuditService.BuildRebarGuide(new SystemHardwareSpecs { BoardManufacturer = "ASRock" }, null).Contains("C.A.M."),
+        "Board-specific ReBAR guides tailored cleanly for MSI, Gigabyte & ASRock");
+    Assert(HealthAuditService.BuildXmpGuide(mockSpecsSymmetric).Contains("Ai Tweaker") &&
+           HealthAuditService.BuildXmpGuide(new SystemHardwareSpecs { BoardManufacturer = "MSI" }).Contains("A-XMP"),
+        "Board-specific XMP/EXPO guides tailored cleanly for ASUS & MSI");
     Assert(rebar4096.Items.First(i => i.Id == "rebar").Status == "optimal" &&
            !rebar4096.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
         "ReBAR >=50% VRAM (4096 MB) -> optimal (Enabled)");

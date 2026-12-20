@@ -292,7 +292,7 @@ public sealed class LinuxHealthAuditService
         }
 
         var hwGrp = items.Where(i => i.Id is "thermal-health" or "ram-pressure" or "amd-overdrive" or "handheld-kernel" or "battery-care");
-        var storGrp = items.Where(i => i.Id is "storage-health" or "shader-cache");
+        var storGrp = items.Where(i => i.Id == "storage-health");
         var stabGrp = items.Where(i => i.Id == "stability-14d");
         var osGrp = items.Where(i => i.Id is "max-map-count" or "cpu-governor" or "gamemode" or "mangohud");
 
