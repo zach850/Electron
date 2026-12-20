@@ -36,7 +36,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   if [[ -f /etc/systemd/system/electron-daemon.service || -f /etc/udev/rules.d/99-electron-tuning.rules ]]; then
     echo "Removing background tuning daemon & udev rules (requires sudo)..."
     sudo systemctl disable --now electron-daemon.service 2>/dev/null || true
-    sudo rm -f /etc/systemd/system/electron-daemon.service /etc/udev/rules.d/99-electron-tuning.rules
+    sudo rm -f /etc/systemd/system/electron-daemon.service /etc/udev/rules.d/99-electron-tuning.rules /usr/local/bin/electron-daemon
     sudo systemctl daemon-reload 2>/dev/null || true
   fi
   rm -rf "$INSTALL_DIR" "$BIN_DIR/electron" "$APP_DIR/electron.desktop" "$ICON_DIR/electron.png"

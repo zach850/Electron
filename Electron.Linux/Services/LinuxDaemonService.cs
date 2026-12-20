@@ -113,12 +113,17 @@ public static class LinuxDaemonClient
 
         string home = LinuxEnvironment.GetUserHome();
         string user = Environment.GetEnvironmentVariable("USER") ?? Path.GetFileName(home.TrimEnd('/'));
+        string adminGroup = ResolveAdminGroup(user);
         string? managedDll = Environment.GetCommandLineArgs().FirstOrDefault();
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        bool isDotnetHost = Path.GetFileName(exe).StartsWith("dotnet", StringComparison.OrdinalIgnoreCase);
 
-        string execStart = BuildDaemonExecStart(exe, managedDll, home, user);
+        // Install standalone binary into /usr/local/bin/electron-daemon (proper root:root 0755 + SELinux bin_t on Fedora/Bazzite,
+        // and survives even if the user ran Electron from ~/Downloads!)
+        string daemonExe = isDotnetHost ? exe : "/usr/local/bin/electron-daemon";
+        string execStart = BuildDaemonExecStart(daemonExe, isDotnetHost ? managedDll : null, home, adminGroup);
         string unitContent = BuildSystemdUnit(execStart, home, dotnetRoot);
-        string udevContent = BuildUdevRules();
+        string udevContent = BuildUdevRules(adminGroup);
 
         string tmpUnit = Path.Combine(Path.GetTempPath(), $"electron-daemon-{Guid.NewGuid():N}.service");
         string tmpUdev = Path.Combine(Path.GetTempPath(), $"electron-udev-{Guid.NewGuid():N}.rules");
@@ -127,11 +132,19 @@ public static class LinuxDaemonClient
             File.WriteAllText(tmpUnit, unitContent);
             File.WriteAllText(tmpUdev, udevContent);
 
+            string copyBinCmd = isDotnetHost
+                ? $"chcon -t bin_t '{exe}' 2>/dev/null || true; "
+                : $"install -d /usr/local/bin && install -m 755 '{exe}' /usr/local/bin/electron-daemon && (chcon -t bin_t /usr/local/bin/electron-daemon 2>/dev/null || true) && ";
+
             string installCmd =
+                copyBinCmd +
                 $"install -m 644 '{tmpUnit}' /etc/systemd/system/electron-daemon.service && " +
                 $"install -m 644 '{tmpUdev}' /etc/udev/rules.d/99-electron-tuning.rules && " +
-                "udevadm control --reload-rules 2>/dev/null || true; " +
-                "systemctl daemon-reload && systemctl enable --now electron-daemon.service";
+                "(udevadm control --reload-rules 2>/dev/null || true) && " +
+                "systemctl daemon-reload && " +
+                "(systemctl reset-failed electron-daemon.service 2>/dev/null || true) && " +
+                "systemctl enable electron-daemon.service && " +
+                "systemctl restart electron-daemon.service";
 
             var psi = new ProcessStartInfo("pkexec")
             {
@@ -174,7 +187,7 @@ public static class LinuxDaemonClient
         }
     }
 
-    public static string BuildDaemonExecStart(string exePath, string? managedDllPath, string userHome, string userName)
+    public static string BuildDaemonExecStart(string exePath, string? managedDllPath, string userHome, string socketGroup)
     {
         var sb = new StringBuilder();
         sb.Append('"').Append(exePath).Append('"');
@@ -184,8 +197,8 @@ public static class LinuxDaemonClient
             sb.Append(" \"").Append(managedDllPath).Append('"');
         }
         sb.Append(" --daemon --user-home \"").Append(userHome).Append('"');
-        if (!string.IsNullOrWhiteSpace(userName))
-            sb.Append(" --socket-group \"").Append(ResolveAdminGroup(userName)).Append('"');
+        if (!string.IsNullOrWhiteSpace(socketGroup))
+            sb.Append(" --socket-group \"").Append(socketGroup).Append('"');
         return sb.ToString();
     }
 
@@ -211,11 +224,11 @@ public static class LinuxDaemonClient
         return sb.ToString();
     }
 
-    public static string BuildUdevRules() =>
-        "# Electron Linux Hardware Tuning udev rules (safe sysfs controls for wheel/video users)\n" +
-        "ACTION==\"add|change\", SUBSYSTEM==\"firmware-attributes\", KERNEL==\"asus-armoury\", RUN+=\"/bin/sh -c 'chmod 664 /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null; chgrp wheel /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true'\"\n" +
-        "ACTION==\"add|change\", SUBSYSTEM==\"hwmon\", ATTR{name}==\"asus_custom_fan_curve\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/pwm* 2>/dev/null; chgrp wheel /sys%p/pwm* 2>/dev/null || true'\"\n" +
-        "ACTION==\"add|change\", SUBSYSTEM==\"power_supply\", KERNEL==\"BAT*\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/charge_control_end_threshold 2>/dev/null; chgrp wheel /sys%p/charge_control_end_threshold 2>/dev/null || true'\"\n";
+    public static string BuildUdevRules(string group = "wheel") =>
+        "# Electron Linux Hardware Tuning udev rules (safe sysfs controls for local admin users)\n" +
+        $"ACTION==\"add|change\", SUBSYSTEM==\"firmware-attributes\", KERNEL==\"asus-armoury\", RUN+=\"/bin/sh -c 'chmod 664 /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null; chgrp {group} /sys/class/firmware-attributes/asus-armoury/attributes/*/current_value 2>/dev/null || true'\"\n" +
+        $"ACTION==\"add|change\", SUBSYSTEM==\"hwmon\", ATTR{{name}}==\"asus_custom_fan_curve\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/pwm* 2>/dev/null; chgrp {group} /sys%p/pwm* 2>/dev/null || true'\"\n" +
+        $"ACTION==\"add|change\", SUBSYSTEM==\"power_supply\", KERNEL==\"BAT*\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/charge_control_end_threshold 2>/dev/null; chgrp {group} /sys%p/charge_control_end_threshold 2>/dev/null || true'\"\n";
 
     private static string ResolveAdminGroup(string fallbackUser)
     {
