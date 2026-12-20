@@ -2,6 +2,10 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.6.1] — 2026-12-19
+### Improved
+- **Pin Currently Playing Game to Top of `Your Games` (Windows & Linux):** Whenever a game is running (Steam, Epic, Xbox, Riot, Battle.net, or custom EXE), it automatically floats to the very top of `Your Games` with a green **`● PLAYING`** pill and highlighted border, refreshing automatically on launch/exit.
+
 ## [v1.6.0] — 2026-12-19
 ### Added (Windows & Linux)
 - **1-Click Silicon Auto-Calibrator (`SiliconCalibratorService` / `LinuxSiliconCalibratorService`):** Zero-bloat, crash-safe live-gameplay calibration (arms on desktop, steps `+15 MHz` NVIDIA / `-10 mV` AMD every 15s during active ≥65% GPU load, aborts before thermal/clock-stretch walls, backs off 1 safety step, grades silicon **Platinum / Gold / Silver / Standard**, and syncs your safe V/F ceiling straight into Crash Guard & Smart Profile Advisor) — plus instant **From Data** calibration if empirical V/F knee telemetry is already logged.

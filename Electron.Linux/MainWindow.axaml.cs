@@ -2247,8 +2247,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        string? activePlaying = _app.PerGameProfiles.ActiveGameName;
+        string normPlaying = !string.IsNullOrWhiteSpace(activePlaying) ? CustomGpuProfile.NormalizeGameToken(activePlaying) : "";
+
         foreach (var g in filtered)
         {
+            bool isPlaying = !string.IsNullOrWhiteSpace(normPlaying) &&
+                             CustomGpuProfile.NormalizeGameToken(g.Name).Equals(normPlaying, StringComparison.OrdinalIgnoreCase);
             var dp = new DockPanel();
             string curProf = _app.PerGameProfiles.GetAssignedProfileId(g);
             var choices = new List<(string Id, string Label, string Hex)>
@@ -2324,6 +2329,8 @@ public partial class MainWindow : Window
             var left = new StackPanel { Spacing = 3, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             head.Children.Add(new TextBlock { Text = g.Name, FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
+            if (isPlaying)
+                head.Children.Add(MakePill("● PLAYING", "#34D399", "#0E2E27"));
             head.Children.Add(MakePill(g.Launcher.ToUpperInvariant(), "#94A3B8", "#172134"));
             if (!g.ModSafe)
                 head.Children.Add(MakePill("Anti-Cheat", "#FB7185", "#360F19"));
@@ -2373,9 +2380,18 @@ public partial class MainWindow : Window
 
             var card = new Border { Child = cardRoot, Padding = new Thickness(14, 10) };
             card.Classes.Add("card");
-            if (!curProf.Equals("stock", StringComparison.OrdinalIgnoreCase) || ex.HasAnyOverride)
-                card.BorderBrush = BrushHex("#1B415C");
-            GamesListPanel.Children.Add(card);
+            if (isPlaying)
+            {
+                card.Background = BrushHex("#0B1C22");
+                card.BorderBrush = BrushHex("#228066");
+                GamesListPanel.Children.Insert(0, card);
+            }
+            else
+            {
+                if (!curProf.Equals("stock", StringComparison.OrdinalIgnoreCase) || ex.HasAnyOverride)
+                    card.BorderBrush = BrushHex("#1B415C");
+                GamesListPanel.Children.Add(card);
+            }
         }
         RenderLinuxRecentMatches();
     }

@@ -105,7 +105,12 @@ public partial class MainWindow : Window
             if (_app.Store.Settings.StartupProfile.ApplyOnStartup)
                 SyncStartupProfileFromCurrent(armWatchdog: false);
         });
-        _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
+        _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshFocusLiveStatus();
+            if (TabGames.Visibility == Visibility.Visible)
+                RenderGamesList();
+        });
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
         _app.ProfileDiff.DiffUpdated += () =>
         {
@@ -3837,15 +3842,43 @@ public partial class MainWindow : Window
             };
         }
 
+        // Resolve currently running game (works across Steam, Battle.net, EA, Epic, Xbox & custom EXEs!)
+        var activeTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddActiveToken(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            string n = CustomGpuProfile.NormalizeGameToken(raw);
+            if (!string.IsNullOrWhiteSpace(n)) activeTokens.Add(n);
+        }
+        AddActiveToken(_app.ActiveGame?.Name);
+        AddActiveToken(_app.ActiveGame?.ExeName);
+        AddActiveToken(_app.FocusMode.ActiveGameName);
+        AddActiveToken(_app.LatestTelemetry.ActivePresentProcess);
+
+        bool IsCurrentlyPlaying(string name, string? exe)
+        {
+            if (activeTokens.Count == 0) return false;
+            if (!string.IsNullOrWhiteSpace(name) && activeTokens.Contains(CustomGpuProfile.NormalizeGameToken(name)))
+                return true;
+            if (!string.IsNullOrWhiteSpace(exe) && activeTokens.Contains(CustomGpuProfile.NormalizeGameToken(exe)))
+                return true;
+            return false;
+        }
+
         foreach (var game in filteredGames)
         {
             string exeKey = !string.IsNullOrWhiteSpace(game.ExeName) ? game.ExeName : game.Name;
+            bool isPlaying = IsCurrentlyPlaying(game.Name, game.ExeName);
             var profilePills = BuildProfilePills(exeKey, game.Name, out bool hasOverride);
 
             var card = new Border
             {
-                Background = new SolidColorBrush(hasOverride ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(hasOverride ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57)),
+                Background = new SolidColorBrush(isPlaying
+                    ? Color.FromRgb(11, 28, 34)
+                    : (hasOverride ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26))),
+                BorderBrush = new SolidColorBrush(isPlaying
+                    ? Color.FromRgb(34, 128, 102)
+                    : (hasOverride ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57))),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Margin = new Thickness(0, 0, 0, 8),
@@ -3867,6 +3900,8 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 8, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
+            if (isPlaying)
+                nameLine.Children.Add(MakePill("● PLAYING", Color.FromRgb(52, 211, 153), Color.FromRgb(14, 46, 39)));
             nameLine.Children.Add(MakePill(game.Launcher.ToUpperInvariant(), Color.FromRgb(148, 163, 184), Color.FromRgb(23, 33, 52)));
             if (!game.ModSafe)
                 nameLine.Children.Add(MakePill("Anti-Cheat", Color.FromRgb(251, 113, 133), Color.FromRgb(54, 15, 25)));
@@ -3955,34 +3990,53 @@ public partial class MainWindow : Window
             }
 
             card.Child = root;
-            GamesListPanel.Children.Add(card);
+            if (isPlaying)
+                GamesListPanel.Children.Insert(0, card);
+            else
+                GamesListPanel.Children.Add(card);
         }
 
         // Also show added Custom EXEs (e.g. Overwatch.exe) right in the same unified list!
         foreach (var exe in filteredCustom)
         {
             string displayName = exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exe[..^4] : exe;
+            bool isPlaying = IsCurrentlyPlaying(displayName, exe);
             var profilePills = BuildProfilePills(exe, displayName, out bool hasOverride);
 
             var card = new Border
             {
-                Background = new SolidColorBrush(hasOverride ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26)),
-                BorderBrush = new SolidColorBrush(hasOverride ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57)),
+                Background = new SolidColorBrush(isPlaying
+                    ? Color.FromRgb(11, 28, 34)
+                    : (hasOverride ? Color.FromRgb(13, 25, 40) : Color.FromRgb(10, 15, 26))),
+                BorderBrush = new SolidColorBrush(isPlaying
+                    ? Color.FromRgb(34, 128, 102)
+                    : (hasOverride ? Color.FromRgb(27, 65, 92) : Color.FromRgb(28, 38, 57))),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Margin = new Thickness(0, 0, 0, 8),
                 Padding = new Thickness(14, 10, 12, 10),
             };
+            var root = new StackPanel();
             var dp = new DockPanel();
             DockPanel.SetDock(profilePills, Dock.Right);
             dp.Children.Add(profilePills);
 
             var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
             left.Children.Add(new TextBlock { Text = displayName, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 8, 0) });
+            if (isPlaying)
+                left.Children.Add(MakePill("● PLAYING", Color.FromRgb(52, 211, 153), Color.FromRgb(14, 46, 39)));
             left.Children.Add(MakePill("CUSTOM", Color.FromRgb(34, 211, 238), Color.FromRgb(16, 39, 58)));
             dp.Children.Add(left);
-            card.Child = dp;
-            GamesListPanel.Children.Add(card);
+            root.Children.Add(dp);
+
+            var customExtrasDrawer = BuildExtrasDrawer(exe, displayName);
+            if (customExtrasDrawer != null) root.Children.Add(customExtrasDrawer);
+
+            card.Child = root;
+            if (isPlaying)
+                GamesListPanel.Children.Insert(0, card);
+            else
+                GamesListPanel.Children.Add(card);
         }
     }
 
