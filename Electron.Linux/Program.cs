@@ -19,8 +19,39 @@ internal sealed class Program
         if (args.Any(a => a.Equals("--probe", StringComparison.OrdinalIgnoreCase)))
             return RunLiveHardwareProbe();
 
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
-        return 0;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--elevated-ready-file", StringComparison.OrdinalIgnoreCase))
+                LinuxEnvironment.ElevatedReadyFile = args[i + 1];
+        }
+
+        AppDomain.CurrentDomain.UnhandledException += (_, ev) =>
+        {
+            try
+            {
+                string msg = $"[{DateTime.UtcNow:O}] Unhandled exception: {ev.ExceptionObject}\n";
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "electron-crash.log"), msg);
+                Console.Error.WriteLine(msg);
+            }
+            catch { }
+        };
+
+        try
+        {
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                string msg = $"[{DateTime.UtcNow:O}] Startup error: {ex}\n";
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "electron-crash.log"), msg);
+                Console.Error.WriteLine(ex.Message);
+            }
+            catch { }
+            return 1;
+        }
     }
 
     /// <summary>
@@ -536,6 +567,35 @@ internal sealed class Program
             hh.StopEfficiencyRecording();
             string fpsDiff = hh.GetEfficiencyDiffSummary();
             Assert(fpsDiff.Contains("+8.0 FPS") && fpsDiff.Contains("FPS/W"), $"FPS/W A/B Efficiency Diff accurate ({fpsDiff})");
+
+            // 11. Linux pkexec Root Elevation Handshake & X11/Wayland Auth Auto-Discovery tests
+            string fakeXdg = Path.Combine(tmp, "xdg-run");
+            string fakeX11 = Path.Combine(tmp, "x11-unix");
+            Directory.CreateDirectory(fakeXdg);
+            Directory.CreateDirectory(fakeX11);
+            string fakeXauth = Path.Combine(fakeXdg, "xauth_Test123");
+            File.WriteAllText(fakeXauth, "cookie");
+            File.WriteAllText(Path.Combine(fakeX11, "X1"), "");
+
+            string? resolvedDisp = LinuxEnvironment.ResolveDisplay(envDisplay: "", x11SocketsDir: fakeX11);
+            string? resolvedXa = LinuxEnvironment.ResolveXAuthority(envXauth: "", xdgRuntimeDir: fakeXdg, userHome: fakeHome);
+            Assert(resolvedDisp == ":1" && resolvedXa == fakeXauth,
+                $"Display & XAUTHORITY auto-discovered cleanly ({resolvedDisp}, {Path.GetFileName(resolvedXa)})");
+
+            string readyProbe = Path.Combine(tmp, "elevated.ready");
+            var sfArgs = LinuxEnvironment.BuildElevationArgs("/usr/local/bin/Electron", null, readyProbe, "/home/user", ":0", "wayland-0", fakeXauth, fakeXdg, "wayland");
+            var dnArgs = LinuxEnvironment.BuildElevationArgs("/usr/bin/dotnet", "/app/Electron.dll", readyProbe, "/home/user", ":0", "wayland-0", fakeXauth, fakeXdg, "wayland");
+            Assert(sfArgs.Contains("DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-root") &&
+                   sfArgs.Contains("ELECTRON_USER_HOME=/home/user") &&
+                   sfArgs.Contains("--elevated-ready-file") &&
+                   !sfArgs.Any(a => a.StartsWith("HOME=")),
+                "pkexec elevation args isolate root .NET bundle extraction & preserve user config without poisoning HOME");
+            Assert(dnArgs.Contains("/app/Electron.dll"), "pkexec elevation preserves managed Electron.dll argument when launched via dotnet");
+
+            LinuxEnvironment.ElevatedReadyFile = readyProbe;
+            LinuxEnvironment.SignalElevatedReady();
+            LinuxEnvironment.ElevatedReadyFile = null;
+            Assert(File.Exists(readyProbe), "Elevated window startup handshake wrote ready-file signal cleanly");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

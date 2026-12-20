@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -24,8 +25,24 @@ public static class LinuxEnvironment
         }
     }
 
+    public static string? ElevatedReadyFile { get; set; }
+
+    public static void SignalElevatedReady()
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(ElevatedReadyFile))
+                File.WriteAllText(ElevatedReadyFile, "ready\n");
+        }
+        catch { }
+    }
+
     public static string GetUserHome()
     {
+        string? explicitHome = Environment.GetEnvironmentVariable("ELECTRON_USER_HOME");
+        if (!string.IsNullOrWhiteSpace(explicitHome) && Directory.Exists(explicitHome))
+            return explicitHome;
+
         string? sudoUser = Environment.GetEnvironmentVariable("SUDO_USER");
         if (!string.IsNullOrWhiteSpace(sudoUser))
         {
@@ -49,6 +66,92 @@ public static class LinuxEnvironment
         return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     }
 
+    public static string? ResolveDisplay(string? envDisplay = null, string x11SocketsDir = "/tmp/.X11-unix")
+    {
+        string? d = envDisplay ?? Environment.GetEnvironmentVariable("DISPLAY");
+        if (!string.IsNullOrWhiteSpace(d)) return d.Trim();
+        try
+        {
+            if (Directory.Exists(x11SocketsDir))
+            {
+                var sock = Directory.GetFiles(x11SocketsDir, "X*")
+                    .Select(Path.GetFileName)
+                    .Where(n => n != null && n.Length > 1 && n[1..].All(char.IsDigit))
+                    .OrderBy(n => int.Parse(n![1..], CultureInfo.InvariantCulture))
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(sock)) return ":" + sock[1..];
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    public static string? ResolveXAuthority(string? envXauth = null, string? xdgRuntimeDir = null, string? userHome = null)
+    {
+        string? xa = envXauth ?? Environment.GetEnvironmentVariable("XAUTHORITY");
+        if (!string.IsNullOrWhiteSpace(xa) && File.Exists(xa)) return xa;
+
+        string? xdg = xdgRuntimeDir ?? Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (!string.IsNullOrWhiteSpace(xdg) && Directory.Exists(xdg))
+        {
+            try
+            {
+                foreach (string pattern in new[] { "xauth_*", ".mutter-Xwaylandauth.*" })
+                {
+                    string? found = Directory.GetFiles(xdg, pattern)
+                        .OrderByDescending(f => { try { return File.GetLastWriteTimeUtc(f); } catch { return DateTime.MinValue; } })
+                        .FirstOrDefault();
+                    if (!string.IsNullOrEmpty(found)) return found;
+                }
+            }
+            catch { }
+        }
+
+        string home = userHome ?? GetUserHome();
+        string dotXauth = Path.Combine(home, ".Xauthority");
+        return File.Exists(dotXauth) ? dotXauth : xa;
+    }
+
+    public static List<string> BuildElevationArgs(
+        string exePath,
+        string? managedDllPath,
+        string readyFilePath,
+        string userHome,
+        string? display,
+        string? waylandDisplay,
+        string? xauth,
+        string? xdgRuntimeDir,
+        string? sessionType,
+        string? currentDesktop = null,
+        string? dbusAddr = null,
+        string? dotnetRoot = null)
+    {
+        var args = new List<string> { "env" };
+        if (!string.IsNullOrWhiteSpace(display)) args.Add($"DISPLAY={display}");
+        if (!string.IsNullOrWhiteSpace(waylandDisplay)) args.Add($"WAYLAND_DISPLAY={waylandDisplay}");
+        if (!string.IsNullOrWhiteSpace(xauth)) args.Add($"XAUTHORITY={xauth}");
+        if (!string.IsNullOrWhiteSpace(xdgRuntimeDir)) args.Add($"XDG_RUNTIME_DIR={xdgRuntimeDir}");
+        if (!string.IsNullOrWhiteSpace(sessionType)) args.Add($"XDG_SESSION_TYPE={sessionType}");
+        if (!string.IsNullOrWhiteSpace(currentDesktop)) args.Add($"XDG_CURRENT_DESKTOP={currentDesktop}");
+        if (!string.IsNullOrWhiteSpace(dbusAddr)) args.Add($"DBUS_SESSION_BUS_ADDRESS={dbusAddr}");
+        if (!string.IsNullOrWhiteSpace(dotnetRoot)) args.Add($"DOTNET_ROOT={dotnetRoot}");
+
+        // Keep single-file .NET native extraction in /tmp so root NEVER collides with or poisons $HOME/.net
+        args.Add("DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-root");
+        args.Add($"ELECTRON_USER_HOME={userHome}");
+        args.Add($"XDG_CONFIG_HOME={Path.Combine(userHome, ".config")}");
+
+        args.Add(exePath);
+        if (!string.IsNullOrWhiteSpace(managedDllPath) &&
+            Path.GetFileName(exePath).StartsWith("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add(managedDllPath);
+        }
+        args.Add("--elevated-ready-file");
+        args.Add(readyFilePath);
+        return args;
+    }
+
     public static (bool Ok, string Message) RelaunchAsRoot()
     {
         if (!OperatingSystem.IsLinux())
@@ -60,50 +163,104 @@ public static class LinuxEnvironment
         if (string.IsNullOrWhiteSpace(exe))
             return (false, "Could not determine Electron executable path.");
 
+        if (!CommandInPath("pkexec"))
+            return (false, "PolicyKit (pkexec) not found. Launch from terminal with: sudo -E electron");
+
+        string readyFile = Path.Combine(Path.GetTempPath(), $"electron-elevated-{Guid.NewGuid():N}.ready");
+        try { if (File.Exists(readyFile)) File.Delete(readyFile); } catch { }
+
         try
         {
+            string home = GetUserHome();
+            string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            string? display = ResolveDisplay();
+            string? wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+            string? xauth = ResolveXAuthority(xdgRuntimeDir: xdg, userHome: home);
+            string? sessionType = Environment.GetEnvironmentVariable("XDG_SESSION_TYPE");
+            string? desktop = Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP");
+            string? dbus = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+            string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+
             // Allow local root X11/XWayland access best-effort so pkexec GUI opens cleanly on Wayland/X11
-            if (CommandInPath("xhost"))
+            if (CommandInPath("xhost") && !string.IsNullOrWhiteSpace(display))
             {
                 try
                 {
-                    var xh = Process.Start(new ProcessStartInfo("xhost") { ArgumentList = { "+SI:localuser:root" }, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true });
-                    xh?.WaitForExit(500);
+                    var xhPsi = new ProcessStartInfo("xhost")
+                    {
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    xhPsi.ArgumentList.Add("+SI:localuser:root");
+                    xhPsi.Environment["DISPLAY"] = display;
+                    if (!string.IsNullOrWhiteSpace(xauth)) xhPsi.Environment["XAUTHORITY"] = xauth;
+                    using var xh = Process.Start(xhPsi);
+                    xh?.WaitForExit(800);
                 }
                 catch { }
             }
 
-            string? display = Environment.GetEnvironmentVariable("DISPLAY");
-            string? wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
-            string? xauth = Environment.GetEnvironmentVariable("XAUTHORITY");
-            string? xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-            string? sessionType = Environment.GetEnvironmentVariable("XDG_SESSION_TYPE");
-            string home = GetUserHome();
+            string? managedDll = Environment.GetCommandLineArgs().FirstOrDefault();
+            var pkArgs = BuildElevationArgs(exe, managedDll, readyFile, home, display, wayland, xauth, xdg, sessionType, desktop, dbus, dotnetRoot);
 
-            var psi = new ProcessStartInfo("pkexec") { UseShellExecute = false };
-            psi.ArgumentList.Add("env");
-            if (!string.IsNullOrEmpty(display)) psi.ArgumentList.Add($"DISPLAY={display}");
-            if (!string.IsNullOrEmpty(wayland)) psi.ArgumentList.Add($"WAYLAND_DISPLAY={wayland}");
-            if (!string.IsNullOrEmpty(xauth)) psi.ArgumentList.Add($"XAUTHORITY={xauth}");
-            if (!string.IsNullOrEmpty(xdg)) psi.ArgumentList.Add($"XDG_RUNTIME_DIR={xdg}");
-            if (!string.IsNullOrEmpty(sessionType)) psi.ArgumentList.Add($"XDG_SESSION_TYPE={sessionType}");
-            psi.ArgumentList.Add($"XDG_CONFIG_HOME={Path.Combine(home, ".config")}");
-            psi.ArgumentList.Add($"HOME={home}");
-            psi.ArgumentList.Add(exe);
+            var psi = new ProcessStartInfo("pkexec")
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = false,
+            };
+            foreach (string a in pkArgs) psi.ArgumentList.Add(a);
 
             var proc = Process.Start(psi);
             if (proc == null)
                 return (false, "Could not launch pkexec. Run 'sudo -E electron' in terminal.");
 
-            // If pkexec exits immediately with non-zero, user cancelled or polkit failed — keep window open!
-            if (proc.WaitForExit(1200) && proc.ExitCode != 0)
-                return (false, "Root elevation cancelled or declined. You can also run 'sudo -E electron'.");
+            // Drain stderr asynchronously so we can report the EXACT reason if the elevated GUI fails to open
+            var stderrLines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            proc.ErrorDataReceived += (_, ev) =>
+            {
+                if (!string.IsNullOrWhiteSpace(ev.Data))
+                    stderrLines.Enqueue(ev.Data.Trim());
+            };
+            proc.BeginErrorReadLine();
 
-            return (true, "Elevating Electron via PolicyKit (pkexec)...");
+            // Wait until the elevated Electron window ACTUALLY signals ready (up to 60s for typing password),
+            // or pkexec/child exits early. NEVER close the parent blindly while password prompt is open!
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (File.Exists(readyFile))
+                {
+                    try { File.Delete(readyFile); } catch { }
+                    return (true, "Root Electron window opened — switching over...");
+                }
+
+                if (proc.HasExited)
+                {
+                    // Brief wait for async stderr flush
+                    System.Threading.Thread.Sleep(150);
+                    string err = string.Join(" | ", stderrLines.Take(3));
+                    if (proc.ExitCode is 126 or 127)
+                        return (false, "Root authentication cancelled. Staying in Read-Only mode.");
+                    string detail = string.IsNullOrWhiteSpace(err)
+                        ? $"exit code {proc.ExitCode}"
+                        : err;
+                    return (false, $"Elevated window failed to start ({detail}). Try running 'sudo -E electron' in terminal.");
+                }
+
+                System.Threading.Thread.Sleep(120);
+            }
+
+            return (false, "Timed out waiting for elevated Electron window. Staying in Read-Only mode.");
         }
         catch (Exception ex)
         {
             return (false, $"pkexec failed ({ex.Message}). Run 'sudo -E electron' in terminal to unlock tuning.");
+        }
+        finally
+        {
+            try { if (File.Exists(readyFile)) File.Delete(readyFile); } catch { }
         }
     }
 

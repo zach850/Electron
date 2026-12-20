@@ -57,6 +57,7 @@ public partial class MainWindow : Window
         };
 
         Closing += (_, _) => _app.CleanupHardware();
+        Opened += (_, _) => LinuxEnvironment.SignalElevatedReady();
         _app.PerGameProfiles.ProfileAutoApplied += _ => Dispatcher.UIThread.Post(() =>
         {
             RenderProfilesGrid();
@@ -399,8 +400,11 @@ public partial class MainWindow : Window
     private async void BtnUnlockRoot_Click(object? s, RoutedEventArgs e)
     {
         BtnUnlockRoot.IsEnabled = false;
+        BtnUnlockRoot.Content = "Waiting for password...";
+        ShowToast("Enter your Linux password in the system prompt — keeping this window open until root Electron starts.");
         var res = await Task.Run(LinuxEnvironment.RelaunchAsRoot);
         BtnUnlockRoot.IsEnabled = true;
+        BtnUnlockRoot.Content = "Unlock Tuning (Root)";
         ShowToast(res.Message, !res.Ok);
         if (res.Ok) Close();
     }

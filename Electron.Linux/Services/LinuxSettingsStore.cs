@@ -25,12 +25,7 @@ public sealed class LinuxSettingsStore
         }
         else
         {
-            string home = Environment.GetEnvironmentVariable("SUDO_USER") is string sudoUser && !string.IsNullOrWhiteSpace(sudoUser)
-                ? Path.Combine("/home", sudoUser)
-                : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (string.IsNullOrWhiteSpace(home) || !Directory.Exists(home))
-                home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
+            string home = LinuxEnvironment.GetUserHome();
             string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") ?? "";
             ConfigDirectory = !string.IsNullOrWhiteSpace(xdg) && Directory.Exists(xdg)
                 ? Path.Combine(xdg, "electron")
