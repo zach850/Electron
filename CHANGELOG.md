@@ -2,6 +2,10 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.1] — 2026-12-20
+### Improved
+- **Expandable V/F Curve & Plain-English Labels (Windows & Linux):** Added an inline **`Expand` / `Compact`** toggle to the Interactive V/F Curve (`164 px` ↔ `290 px`) for finer dragging precision, renamed jargon `Knee` labels to **`Sweet Spot`** (`◆ Sweet Spot`, **`Snap to Sweet Spot`**) with a plain-English hover tooltip, and simplified the Overlay subtitle to *"Zero DLL injection — safe for all anti-cheat games."*
+
 ## [v1.7.0] — 2026-12-19
 ### Added (Windows & Linux)
 - **Hands-Free Live Auto-A/B Match Tester (`AutoAbTesterService` / `LinuxAutoAbTesterService`):** 1-click **`Auto-A/B`** button appears on the live Games banner whenever a game is running — safely cycles through 2–3 profiles (60s of active combat each, pausing cleanly in menus and automatically skipping profiles with ≥60s already logged), runs Welch's t-test + Kneedle V/F knee, and **automatically assigns the verified winner** to that game.

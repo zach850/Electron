@@ -468,15 +468,18 @@
                                                 <TextBlock x:Name="TxtVfCurvePoint" Text="  •  Idle" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
                                             </StackPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                                <Button x:Name="BtnSnapToKnee" Content="Snap to Knee" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,10,0"
-                                                        Click="BtnSnapToKnee_Click" Visibility="Collapsed" ToolTip="Set curve directly onto your measured Pareto V/F knee"/>
+                                                <Button x:Name="BtnSnapToKnee" Content="Snap to Sweet Spot" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,6,0"
+                                                        Click="BtnSnapToKnee_Click" Visibility="Collapsed" ToolTip="Sets your curve to the measured efficiency sweet spot (~98% max clocks before power &amp; heat spike)"/>
+                                                <Button x:Name="BtnExpandVfCurve" Content="Expand" Style="{StaticResource GhostButton}" Padding="8,2" FontSize="10.5" Margin="0,0,10,0"
+                                                        Click="BtnExpandVfCurve_Click" ToolTip="Toggle taller curve graph for finer dragging precision"/>
                                                 <TextBlock Text="--- Stock" FontSize="10.5" Foreground="#64748B" Margin="0,0,9,0" VerticalAlignment="Center"/>
                                                 <TextBlock Text="━━ Tuned" FontSize="10.5" FontWeight="SemiBold" Foreground="#22D3EE" Margin="0,0,9,0" VerticalAlignment="Center"/>
-                                                <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="◆ Sweet Spot" FontSize="10.5" Foreground="#38BDF8" Margin="0,0,9,0" VerticalAlignment="Center"
+                                                           ToolTip="Measured voltage point where performance per watt peaks before power &amp; heat climb sharply"/>
                                                 <TextBlock Text="● Target" FontSize="10.5" FontWeight="SemiBold" Foreground="#A78BFA" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </DockPanel>
-                                        <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="164" Padding="10,8">
+                                        <Border x:Name="VfCurveBox" Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="164" Padding="10,8">
                                             <Grid>
                                                 <!-- Subtle gridlines -->
                                                 <Border BorderBrush="#141E30" BorderThickness="0,1,0,1" VerticalAlignment="Center" Height="52" IsHitTestVisible="False"/>
@@ -615,7 +618,7 @@
                                 </StackPanel>
                                 <StackPanel>
                                     <TextBlock Text="In-Game Overlay" FontSize="24" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Zero DLL injection — safe for Valorant, Fortnite, Call of Duty &amp; all anti-cheat games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Zero DLL injection — safe for all anti-cheat games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </DockPanel>
 

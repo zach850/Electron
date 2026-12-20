@@ -539,11 +539,12 @@
               <Border Classes="card" Padding="16,14">
                 <StackPanel Spacing="8">
                   <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                      <Button x:Name="BtnSnapToKnee" Content="Snap to Knee" Classes="ghost" Padding="8,2" FontSize="10.5" IsVisible="False" Click="BtnSnapToKnee_Click"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <Button x:Name="BtnSnapToKnee" Content="Snap to Sweet Spot" Classes="ghost" Padding="8,2" FontSize="10.5" IsVisible="False" Click="BtnSnapToKnee_Click"/>
+                      <Button x:Name="BtnExpandVfCurve" Content="Expand" Classes="ghost" Padding="8,2" FontSize="10.5" Click="BtnExpandVfCurve_Click"/>
                       <TextBlock Text="--- Stock" FontSize="10.5" Foreground="#64748B" VerticalAlignment="Center"/>
                       <TextBlock Text="━━ Tuned" FontSize="10.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
-                      <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                      <TextBlock Text="◆ Sweet Spot" FontSize="10.5" Foreground="#38BDF8" VerticalAlignment="Center"/>
                       <TextBlock Text="● Target" FontSize="10.5" FontWeight="SemiBold" Foreground="#A78BFA" VerticalAlignment="Center"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -551,7 +552,7 @@
                       <TextBlock x:Name="TxtVfCurvePoint" Text="" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
                     </StackPanel>
                   </DockPanel>
-                  <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="156" Padding="10,8">
+                  <Border x:Name="VfCurveBox" Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="156" Padding="10,8">
                     <Grid>
                       <Border BorderBrush="#141E30" BorderThickness="0,1,0,1" VerticalAlignment="Center" Height="50" IsHitTestVisible="False"/>
                       <Border BorderBrush="#141E30" BorderThickness="1,0,1,0" HorizontalAlignment="Center" Width="280" IsHitTestVisible="False"/>

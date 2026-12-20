@@ -83,6 +83,7 @@ public partial class MainWindow : Window
     private string? _expandedGameExtrasKey;
     private string _lastActiveGameKey = "";
     private bool _draggingVfCurve;
+    private bool _vfCurveExpanded;
 
     public MainWindow(App app)
     {
@@ -1859,6 +1860,14 @@ public partial class MainWindow : Window
         return (750, 1100, minF, maxF, stockPeak);
     }
 
+    private void BtnExpandVfCurve_Click(object sender, RoutedEventArgs e)
+    {
+        _vfCurveExpanded = !_vfCurveExpanded;
+        if (VfCurveBox != null) VfCurveBox.Height = _vfCurveExpanded ? 290 : 164;
+        if (BtnExpandVfCurve != null) BtnExpandVfCurve.Content = _vfCurveExpanded ? "Compact" : "Expand";
+        Dispatcher.BeginInvoke(() => RenderVfCurveGraph(_app.LatestTelemetry), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
     private void BtnSnapToKnee_Click(object sender, RoutedEventArgs e)
     {
         var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
@@ -1879,7 +1888,7 @@ public partial class MainWindow : Window
         finally { _syncingTuningInputs = false; }
 
         RenderVfCurveGraph(_app.LatestTelemetry);
-        ShowToast($"Snapped to measured knee: +{vf} MHz V/F · {cap} MHz Cap — click Apply Only or Save.");
+        ShowToast($"Snapped to efficiency sweet spot: +{vf} MHz V/F · {cap} MHz Cap — click Apply Only or Save.");
     }
 
     private void VfCurveCanvas_MouseUp(object sender, MouseButtonEventArgs e)
@@ -2001,9 +2010,9 @@ public partial class MainWindow : Window
             VfKneeMarker.Visibility = Visibility.Visible;
             Canvas.SetLeft(VfKneeMarker, kx - 5);
             Canvas.SetTop(VfKneeMarker, ky - 5);
-            TxtVfKneeLabel.Text = $"Knee {knee.KneeVoltageMv}mV";
+            TxtVfKneeLabel.Text = $"Sweet Spot {knee.KneeVoltageMv}mV";
             TxtVfKneeLabel.Visibility = Visibility.Visible;
-            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 36, 4, w - 76));
+            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 48, 4, w - 104));
             Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 18, 16, h - 28));
             if (BtnSnapToKnee != null) BtnSnapToKnee.Visibility = Visibility.Visible;
         }

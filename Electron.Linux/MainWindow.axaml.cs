@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     private string? _expandedGameExtrasKey;
     private string _lastActiveGameKey = "";
     private bool _draggingVfCurve;
+    private bool _vfCurveExpanded;
     private int _perGameTick;
     private int _perGamePolling;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
@@ -2620,6 +2621,14 @@ public partial class MainWindow : Window
         return stockPeak - (Math.Pow(dist, 1.32) * 620.0);
     }
 
+    private void BtnExpandVfCurve_Click(object? s, RoutedEventArgs e)
+    {
+        _vfCurveExpanded = !_vfCurveExpanded;
+        if (VfCurveBox != null) VfCurveBox.Height = _vfCurveExpanded ? 280 : 156;
+        if (BtnExpandVfCurve != null) BtnExpandVfCurve.Content = _vfCurveExpanded ? "Compact" : "Expand";
+        Dispatcher.UIThread.Post(() => RenderLinuxVfCurveGraph(_latest), DispatcherPriority.Background);
+    }
+
     private void BtnSnapToKnee_Click(object? s, RoutedEventArgs e)
     {
         var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
@@ -2636,7 +2645,7 @@ public partial class MainWindow : Window
         }
         finally { _syncingCustomInputs = false; }
         RenderLinuxVfCurveGraph(_latest);
-        ShowToast($"Snapped to measured knee: {vf:+#;-#;0} · {cap} MHz Cap.");
+        ShowToast($"Snapped to efficiency sweet spot: {vf:+#;-#;0} · {cap} MHz Cap.");
     }
 
     private void ApplyLinuxVfCurveDrag(Point pos)
@@ -2743,9 +2752,9 @@ public partial class MainWindow : Window
             VfKneeMarker.IsVisible = true;
             Canvas.SetLeft(VfKneeMarker, kx - 5);
             Canvas.SetTop(VfKneeMarker, ky - 5);
-            TxtVfKneeLabel.Text = $"Knee {knee.KneeVoltageMv}mV";
+            TxtVfKneeLabel.Text = $"Sweet Spot {knee.KneeVoltageMv}mV";
             TxtVfKneeLabel.IsVisible = true;
-            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 36, 4, w - 76));
+            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 48, 4, w - 104));
             Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 18, 16, h - 28));
             if (BtnSnapToKnee != null) BtnSnapToKnee.IsVisible = true;
         }
