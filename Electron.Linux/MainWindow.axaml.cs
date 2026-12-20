@@ -166,7 +166,7 @@ public partial class MainWindow : Window
         HighlightPcFanPreset();
 
         var mh = _app.Store.Settings.MangoHud;
-        ChkMangoExpanded.IsChecked = mh.ExpandedCard;
+        HighlightMangoStyle(mh.ExpandedCard);
         ChkMangoGraph.IsChecked = mh.ShowFrameGraph;
         ChkMangoGraph.IsVisible = mh.ExpandedCard;
         ChkMangoBattery.IsChecked = mh.ShowBattery;
@@ -1335,12 +1335,26 @@ public partial class MainWindow : Window
         _miniHud.UpdateTelemetry(_latest, _latestHh);
     }
 
+    private void BtnMangoStyle_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button b || b.Tag is not string mode) return;
+        bool exp = mode.Equals("card", StringComparison.OrdinalIgnoreCase);
+        _app.Store.Settings.MangoHud.ExpandedCard = exp;
+        ChkMangoGraph.IsVisible = exp;
+        HighlightMangoStyle(exp);
+        _app.Store.Save();
+        SyncMiniHudStyle();
+    }
+
+    private void HighlightMangoStyle(bool expanded)
+    {
+        HighlightButtonPill(BtnStyleBar, !expanded, "#22D3EE");
+        HighlightButtonPill(BtnStyleCard, expanded, "#22D3EE");
+    }
+
     private void MangoOption_Changed(object? s, RoutedEventArgs e)
     {
         if (_initializing) return;
-        bool exp = ChkMangoExpanded.IsChecked == true;
-        ChkMangoGraph.IsVisible = exp;
-        _app.Store.Settings.MangoHud.ExpandedCard = exp;
         _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowBattery = ChkMangoBattery.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowFans = ChkMangoFans.IsChecked == true;
@@ -1359,7 +1373,6 @@ public partial class MainWindow : Window
 
     private void BtnApplyMangoHud_Click(object? s, RoutedEventArgs e)
     {
-        _app.Store.Settings.MangoHud.ExpandedCard = ChkMangoExpanded.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowBattery = ChkMangoBattery.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowFans = ChkMangoFans.IsChecked == true;

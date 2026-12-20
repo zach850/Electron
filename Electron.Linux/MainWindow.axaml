@@ -569,7 +569,7 @@
               </StackPanel>
               <StackPanel>
                 <TextBlock Text="Overlay &amp; Floating Mini-HUD" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <TextBlock Text="In-house Electron Desktop Mini-HUD + zero-injection MangoHud layer for fullscreen Vulkan/Gamescope games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                <TextBlock Text="In-house Electron Desktop Mini-HUD + zero-injection MangoHud layer for fullscreen games." FontSize="12.5" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap"/>
               </StackPanel>
             </DockPanel>
 
@@ -577,8 +577,8 @@
               <DockPanel>
                 <Button DockPanel.Dock="Right" Content="Copy Launch Option" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyLaunchOpt_Click"/>
                 <StackPanel Spacing="4">
-                  <TextBlock x:Name="TxtMangoStatus" Text="Checking MangoHud..." FontSize="13.5" FontWeight="SemiBold" Foreground="#34D399"/>
-                  <TextBlock x:Name="TxtSteamLaunchOpt" Text="Steam Launch Option: mangohud %command%" FontSize="12" Foreground="#94A3B8"/>
+                  <TextBlock x:Name="TxtMangoStatus" Text="Checking MangoHud..." FontSize="13.5" FontWeight="SemiBold" Foreground="#34D399" TextTrimming="CharacterEllipsis"/>
+                  <TextBlock x:Name="TxtSteamLaunchOpt" Text="Steam Launch Option: mangohud %command%" FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
               </DockPanel>
             </Border>
@@ -599,7 +599,10 @@
               <Border Grid.Column="2" Classes="card">
                 <StackPanel Spacing="10">
                   <TextBlock Text="HUD Style &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                  <ToggleSwitch x:Name="ChkMangoExpanded" OnContent="Expanded Multi-Row Card" OffContent="Ultra-Subtle 1-Line Bar" IsCheckedChanged="MangoOption_Changed"/>
+                  <UniformGrid Columns="2" Rows="1">
+                    <Button x:Name="BtnStyleBar" Content="1-Line Bar" Classes="ghost" Margin="0,0,6,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="bar" Click="BtnMangoStyle_Click"/>
+                    <Button x:Name="BtnStyleCard" Content="Expanded Card" Classes="ghost" Margin="0,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="card" Click="BtnMangoStyle_Click"/>
+                  </UniformGrid>
                   <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False" IsCheckedChanged="MangoOption_Changed"/>
                   <ToggleSwitch x:Name="ChkMangoBattery" OnContent="Battery %, Watts &amp; Runtime ON" OffContent="Battery Telemetry OFF" IsCheckedChanged="MangoOption_Changed"/>
                   <ToggleSwitch x:Name="ChkMangoFans" OnContent="Fan RPM Telemetry ON" OffContent="Fan RPM OFF" IsCheckedChanged="MangoOption_Changed"/>

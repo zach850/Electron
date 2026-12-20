@@ -110,6 +110,7 @@ public sealed class LinuxMiniHudWindow : Window
         };
 
         Opened += (_, _) => PositionToCorner();
+        SizeChanged += (_, _) => { if (!_userDragged) PositionToCorner(); };
     }
 
     public void ApplyStyle(MangoHudSettings cfg)
