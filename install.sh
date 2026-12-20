@@ -105,7 +105,7 @@ cat > "$APP_DIR/electron.desktop" <<EOF
 Name=Electron
 Comment=Ultra-Lightweight Native PC Gaming & GPU Control Center
 Exec=${INSTALL_DIR}/Electron
-Icon=electron
+Icon=${INSTALL_DIR}/electron.png
 Terminal=false
 Type=Application
 Categories=Utility;System;Game;
