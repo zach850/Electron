@@ -77,6 +77,7 @@ public partial class MainWindow : Window
     private bool _isUpdating;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
     private string? _selectedDiffGame;
+    private string? _selectedAdvisorGoal;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
 
@@ -440,6 +441,7 @@ public partial class MainWindow : Window
 
         _app.ProfileDiff.Clear(string.IsNullOrWhiteSpace(targetGame) ? null : targetGame);
         _selectedDiffGame = null;
+        _selectedAdvisorGoal = null;
         RenderProfileDiffCard(force: true);
         ShowToast(string.IsNullOrWhiteSpace(targetGame)
             ? "Cleared recorded profile comparisons."
@@ -484,7 +486,8 @@ public partial class MainWindow : Window
             game,
             lowLatencyEnabled: drsStatus.LowLatencyEnabled,
             drsFrameLimitFps: drsStatus.FrameRateLimitFps,
-            monitorMaxHz: drsStatus.MonitorMaxHz);
+            monitorMaxHz: drsStatus.MonitorMaxHz,
+            advisorGoal: _selectedAdvisorGoal);
 
         ProfileDiffCard.Visibility = Visibility.Visible;
         TxtProfileDiffTitle.Text = rows.Count >= 2
@@ -514,6 +517,7 @@ public partial class MainWindow : Window
                 pill.Click += (_, _) =>
                 {
                     _selectedDiffGame = captured;
+                    _selectedAdvisorGoal = null;
                     RenderProfileDiffCard(force: true);
                 };
                 gamePills.Children.Add(pill);
@@ -620,6 +624,52 @@ public partial class MainWindow : Window
             }
             else
             {
+                var headDock = new DockPanel { LastChildFill = true };
+                var goalStrip = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 2),
+                };
+                goalStrip.Children.Add(new TextBlock
+                {
+                    Text = "Goal:",
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0),
+                });
+                var goalModes = new (string Id, string Label, Color Accent)[]
+                {
+                    ("whisper", "Whisper", Color.FromRgb(56, 189, 248)),
+                    ("balanced", "Balanced", Color.FromRgb(52, 211, 153)),
+                    ("competitive", "Competitive", Color.FromRgb(167, 139, 250)),
+                };
+                foreach (var gm in goalModes)
+                {
+                    bool activeGoal = rec.ActiveGoal.Equals(gm.Id, StringComparison.OrdinalIgnoreCase);
+                    var gBtn = new Button
+                    {
+                        Content = gm.Label,
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(8, 2, 8, 2),
+                        FontSize = 10.5,
+                        Margin = new Thickness(0, 0, 4, 0),
+                        BorderBrush = new SolidColorBrush(activeGoal ? gm.Accent : Color.FromRgb(35, 48, 71)),
+                        Background = new SolidColorBrush(activeGoal ? Color.FromArgb(42, gm.Accent.R, gm.Accent.G, gm.Accent.B) : Color.FromRgb(16, 24, 40)),
+                        Foreground = new SolidColorBrush(activeGoal ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                    };
+                    string capturedGoal = gm.Id;
+                    gBtn.Click += (_, _) =>
+                    {
+                        _selectedAdvisorGoal = capturedGoal;
+                        RenderProfileDiffCard(force: true);
+                    };
+                    goalStrip.Children.Add(gBtn);
+                }
+                DockPanel.SetDock(goalStrip, Dock.Right);
+                headDock.Children.Add(goalStrip);
+
                 var headRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 headRow.Children.Add(new TextBlock
                 {
@@ -633,7 +683,8 @@ public partial class MainWindow : Window
                     rec.ConfidenceBadge,
                     rec.ParetoOptimalAchieved ? Color.FromRgb(52, 211, 153) : Color.FromRgb(34, 211, 238),
                     rec.ParetoOptimalAchieved ? Color.FromRgb(14, 46, 39) : Color.FromRgb(14, 42, 56)));
-                recStack.Children.Add(headRow);
+                headDock.Children.Add(headRow);
+                recStack.Children.Add(headDock);
 
                 recStack.Children.Add(new TextBlock
                 {
@@ -725,8 +776,8 @@ public partial class MainWindow : Window
                 {
                     var tierColor = proposal.Tier switch
                     {
-                        "Aggressive" => Color.FromRgb(167, 139, 250),
-                        "Ultra Cool" => Color.FromRgb(56, 189, 248),
+                        "Aggressive" or "Comp Push" => Color.FromRgb(167, 139, 250),
+                        "Ultra Cool" or "Whisper UV" => Color.FromRgb(56, 189, 248),
                         _ => Color.FromRgb(52, 211, 153),
                     };
                     var propLine = new TextBlock
@@ -745,6 +796,14 @@ public partial class MainWindow : Window
                         FontWeight = FontWeights.SemiBold,
                         Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
                     });
+                    if (!string.IsNullOrWhiteSpace(proposal.PhysicsForecast))
+                    {
+                        propLine.Inlines.Add(new System.Windows.Documents.Run($"  [{proposal.PhysicsForecast}]")
+                        {
+                            FontWeight = FontWeights.Medium,
+                            Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238)),
+                        });
+                    }
                     propLine.Inlines.Add(new System.Windows.Documents.Run($" — {proposal.Reason}")
                     {
                         Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
@@ -772,8 +831,8 @@ public partial class MainWindow : Window
                     var captured = proposal;
                     var accent = captured.Tier switch
                     {
-                        "Aggressive" => Color.FromRgb(167, 139, 250),
-                        "Ultra Cool" => Color.FromRgb(56, 189, 248),
+                        "Aggressive" or "Comp Push" => Color.FromRgb(167, 139, 250),
+                        "Ultra Cool" or "Whisper UV" => Color.FromRgb(56, 189, 248),
                         _ => Color.FromRgb(52, 211, 153),
                     };
                     var createBtn = new Button

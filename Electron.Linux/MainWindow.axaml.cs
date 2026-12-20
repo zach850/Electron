@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private LinuxUpdateInfo? _latestUpdate;
     private bool _isUpdating;
     private string? _selectedDiffGame;
+    private string? _selectedAdvisorGoal;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
     private int _perGameTick;
@@ -1869,6 +1870,7 @@ public partial class MainWindow : Window
             target = _app.ProfileDiff.GetComparison().GameName;
         _app.ProfileDiff.Clear(string.IsNullOrWhiteSpace(target) ? null : target);
         _selectedDiffGame = null;
+        _selectedAdvisorGoal = null;
         RenderProfileDiffCard(force: true);
         ShowToast(string.IsNullOrWhiteSpace(target) ? "Cleared profile comparisons." : $"Cleared profile comparison for {target}.");
     }
@@ -1907,7 +1909,8 @@ public partial class MainWindow : Window
             _app.Gpu.MaxClockMhz,
             _app.Gpu.IsTuningSupported,
             _app.Store.Settings.CustomProfiles,
-            game);
+            game,
+            advisorGoal: _selectedAdvisorGoal);
 
         ProfileDiffCard.IsVisible = true;
         TxtProfileDiffTitle.Text = rows.Count >= 2
@@ -1933,7 +1936,7 @@ public partial class MainWindow : Window
                 };
                 pill.Classes.Add("ghost");
                 string capG = gName;
-                pill.Click += (_, _) => { _selectedDiffGame = capG; RenderProfileDiffCard(force: true); };
+                pill.Click += (_, _) => { _selectedDiffGame = capG; _selectedAdvisorGoal = null; RenderProfileDiffCard(force: true); };
                 gamePills.Children.Add(pill);
             }
             ProfileDiffRowsPanel.Children.Add(gamePills);
@@ -1997,10 +2000,40 @@ public partial class MainWindow : Window
             }
             else
             {
+                var headDock = new DockPanel { LastChildFill = true };
+                var goalStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 2) };
+                goalStrip.Children.Add(new TextBlock { Text = "Goal:", FontSize = 10.5, Foreground = BrushHex("#64748B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0) });
+                var goalModes = new (string Id, string Label, string Hex)[]
+                {
+                    ("whisper", "Whisper", "#38BDF8"),
+                    ("balanced", "Balanced", "#34D399"),
+                    ("competitive", "Competitive", "#A78BFA"),
+                };
+                foreach (var gm in goalModes)
+                {
+                    bool activeGoal = rec.ActiveGoal.Equals(gm.Id, StringComparison.OrdinalIgnoreCase);
+                    var gBtn = new Button
+                    {
+                        Content = gm.Label,
+                        Padding = new Thickness(8, 2),
+                        FontSize = 10.5,
+                        BorderBrush = BrushHex(activeGoal ? gm.Hex : "#233047"),
+                        Background = BrushHex(activeGoal ? "#15263B" : "#101828"),
+                        Foreground = BrushHex(activeGoal ? "#F8FAFC" : "#94A3B8"),
+                    };
+                    gBtn.Classes.Add("ghost");
+                    string capGoal = gm.Id;
+                    gBtn.Click += (_, _) => { _selectedAdvisorGoal = capGoal; RenderProfileDiffCard(force: true); };
+                    goalStrip.Children.Add(gBtn);
+                }
+                DockPanel.SetDock(goalStrip, Dock.Right);
+                headDock.Children.Add(goalStrip);
+
                 var headRow = new WrapPanel();
                 headRow.Children.Add(new TextBlock { Text = rec.Headline, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC"), Margin = new Thickness(0, 0, 8, 2) });
                 headRow.Children.Add(MakePill(rec.ConfidenceBadge, rec.ParetoOptimalAchieved ? "#34D399" : "#22D3EE", rec.ParetoOptimalAchieved ? "#0E2E27" : "#0E2A38"));
-                recStack.Children.Add(headRow);
+                headDock.Children.Add(headRow);
+                recStack.Children.Add(headDock);
 
                 recStack.Children.Add(new TextBlock { Text = rec.HardwareProof, FontSize = 11.5, Foreground = BrushHex("#CBD5E1"), TextWrapping = TextWrapping.Wrap });
 
@@ -2028,10 +2061,11 @@ public partial class MainWindow : Window
 
                 foreach (var prop in rec.CustomProposals)
                 {
-                    string tierHex = prop.Tier == "Aggressive" ? "#A78BFA" : (prop.Tier == "Ultra Cool" ? "#38BDF8" : "#34D399");
+                    string tierHex = prop.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (prop.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
+                    string fcPart = !string.IsNullOrWhiteSpace(prop.PhysicsForecast) ? $" [{prop.PhysicsForecast}]" : "";
                     recStack.Children.Add(new TextBlock
                     {
-                        Text = $"{prop.Tier} ({prop.Name}): {prop.SummaryBadge} — {prop.Reason}",
+                        Text = $"{prop.Tier} ({prop.Name}): {prop.SummaryBadge}{fcPart} — {prop.Reason}",
                         FontSize = 11.2,
                         Foreground = BrushHex(tierHex),
                         TextWrapping = TextWrapping.Wrap,
@@ -2059,7 +2093,7 @@ public partial class MainWindow : Window
                 foreach (var prop in rec.CustomProposals)
                 {
                     var capP = prop;
-                    string hex = capP.Tier == "Aggressive" ? "#A78BFA" : (capP.Tier == "Ultra Cool" ? "#38BDF8" : "#34D399");
+                    string hex = capP.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (capP.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
                     var createBtn = new Button
                     {
                         Content = $"Create '{capP.Name}' ({capP.SummaryBadge})",

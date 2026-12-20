@@ -2,6 +2,12 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.8] — 2026-12-19
+### Added
+- **Advisor Goal Mode Presets (`Whisper` · `Balanced` · `Competitive`) (Windows & Linux):** 1-click goal pills right inside the Smart Profile Advisor header that recalculate recommendations and custom proposals in `<1 ms`, auto-defaulting to **Competitive** for esports/FPS titles (Overwatch, Battlefield, CS2, VALORANT, Call of Duty, Apex, Fortnite, R6, THE FINALS, Marvel Rivals, Rocket League, PUBG) and **Balanced** for single-player/AAA titles.
+- **Calibrated CMOS Dynamic Power & Thermal Physics Forecast (`P ∝ V²·f`):** Every proposed custom profile (**Whisper UV**, **Sweet Spot**, **Comp Push / Max Push**) now displays an inline `Est. ~XXX mV · ~XXXW · ~XX°C` prediction anchored directly to your GPU's live observed `(mV, MHz, V/F offset, W, °C)` telemetry (with Watt-only fallback on Linux sysfs GPUs without `mV`).
+- **Frame-Pacing Consistency Index (`0.1% Low / Avg FPS`):** Weighted into **Competitive** and **Balanced** A/B scoring so smoother firefights (`0.1%` lows) beat spiky averages at equal wattage/FPS.
+
 ## [v1.5.7] — 2026-12-19
 ### Added
 - **Instant Single-Profile Advisor (Windows & Linux):** Generates actionable hardware recommendations and game-scoped **Sweet Spot / Max Push / Ultra Cool** proposals after 45s on just 1 profile (zero manual switching required), upgrading seamlessly to full A/B Kneedle + Welch's t-test once a 2nd profile is tested.

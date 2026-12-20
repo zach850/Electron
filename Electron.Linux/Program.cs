@@ -706,9 +706,12 @@ internal sealed class Program
             }
             var (_, bfRows) = diffSvc.GetComparison(gameName: "Battlefield 6");
             Assert(!bfRows.Any(r => r.ProfileId == "stock"), "Linux SOTA Advisor filtered out low-load menu samples (< 35% GPU)");
-            var bfRec = diffSvc.EvaluateRecommendation("NVIDIA", nvPresets, 220, 264, 2100, true, Array.Empty<CustomGpuProfile>(), "Battlefield 6");
-            Assert(bfRec is { IsReady: true, WinnerProfileId: "balanced-uv" } && bfRec.MeasuredKnee != null && bfRec.CustomProposals.Count == 2,
-                $"Linux SOTA Advisor crowned Balanced, detected {bfRec?.MeasuredKnee?.KneeVoltageMv}mV empirical knee & proposed {bfRec?.CustomProposals.Count} custom profiles");
+            var bfRec = diffSvc.EvaluateRecommendation("NVIDIA", nvPresets, 220, 264, 2100, true, Array.Empty<CustomGpuProfile>(), "Battlefield 6", advisorGoal: "balanced");
+            Assert(bfRec is { IsReady: true, WinnerProfileId: "balanced-uv", ActiveGoal: "balanced" } && bfRec.MeasuredKnee != null && bfRec.CustomProposals.Count == 2 && !string.IsNullOrWhiteSpace(bfRec.CustomProposals[0].PhysicsForecast),
+                $"Linux SOTA Advisor crowned Balanced, detected {bfRec?.MeasuredKnee?.KneeVoltageMv}mV empirical knee & proposed {bfRec?.CustomProposals.Count} custom profiles ({bfRec?.CustomProposals.FirstOrDefault()?.PhysicsForecast})");
+            var bfComp = diffSvc.EvaluateRecommendation("NVIDIA", nvPresets, 220, 264, 2100, true, Array.Empty<CustomGpuProfile>(), "Battlefield 6");
+            Assert(bfComp is { IsReady: true, ActiveGoal: "competitive" } && bfComp.CustomProposals.FirstOrDefault()?.Tier == "Comp Push",
+                "Linux SOTA Advisor auto-defaults Battlefield 6 to Competitive goal with Comp Push proposal");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

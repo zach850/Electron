@@ -168,18 +168,20 @@ public sealed class LinuxProfileDiffService
     public sealed class ProposedCustomProfile
     {
         public string Name { get; init; } = "";
-        public string Tier { get; init; } = "Sweet Spot"; // "Sweet Spot" | "Aggressive" | "Ultra Cool"
+        public string Tier { get; init; } = "Sweet Spot"; // "Whisper UV" | "Sweet Spot" | "Comp Push" | "Aggressive" | "Ultra Cool"
         public int CoreVfOffsetMhz { get; init; }
         public int MaxClockMhz { get; init; }
         public int PowerLimitW { get; init; }
         public int MemVfOffsetMhz { get; init; }
         public string SummaryBadge { get; init; } = "";
+        public string PhysicsForecast { get; init; } = "";
         public string Reason { get; init; } = "";
     }
 
     public sealed class ProfileRecommendation
     {
         public string GameName { get; init; } = "";
+        public string ActiveGoal { get; init; } = "balanced"; // "whisper" | "balanced" | "competitive"
         public bool IsReady { get; init; }
         public string ConfidenceBadge { get; init; } = "";
         public string StatusNote { get; init; } = "";
@@ -649,6 +651,38 @@ public sealed class LinuxProfileDiffService
         return null;
     }
 
+    public static string RecommendDefaultGoal(string? gameName)
+    {
+        if (string.IsNullOrWhiteSpace(gameName)) return "balanced";
+        string g = CustomGpuProfile.NormalizeGameToken(gameName);
+        if (g.Contains("Overwatch", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Counter-Strike", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("CS2", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("VALORANT", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Battlefield", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Apex", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Call of Duty", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Fortnite", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Rainbow Six", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("FINALS", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Marvel Rivals", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("Rocket League", StringComparison.OrdinalIgnoreCase) ||
+            g.Contains("PUBG", StringComparison.OrdinalIgnoreCase))
+            return "competitive";
+        return "balanced";
+    }
+
+    private static string NormalizeGoal(string? goal, string gameName)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return RecommendDefaultGoal(gameName);
+        return goal.Trim().ToLowerInvariant() switch
+        {
+            "whisper" or "quiet" or "cool" => "whisper",
+            "competitive" or "comp" or "esports" or "max" => "competitive",
+            _ => "balanced",
+        };
+    }
+
     public ProfileRecommendation? EvaluateRecommendation(
         string gpuVendor,
         IReadOnlyList<GpuProfilePreset> builtInPresets,
@@ -658,16 +692,19 @@ public sealed class LinuxProfileDiffService
         bool supportsTuning,
         IReadOnlyList<CustomGpuProfile> existingCustomProfiles,
         string? gameName = null,
-        int minSecondsPerProfile = MinSecondsForRecommendation)
+        int minSecondsPerProfile = MinSecondsForRecommendation,
+        string? advisorGoal = null)
     {
         var (resolvedGame, allRows) = GetComparison(minSecondsPerProfile: 3, gameName: gameName, minProfiles: 1);
         if (allRows.Count == 0 || string.IsNullOrWhiteSpace(resolvedGame))
             return null;
 
+        string goal = NormalizeGoal(advisorGoal, resolvedGame);
+
         if (allRows.Count == 1)
         {
             return EvaluateSingleProfileRecommendation(
-                resolvedGame, allRows[0], gpuVendor, builtInPresets,
+                resolvedGame, goal, allRows[0], gpuVendor, builtInPresets,
                 powerDefaultW, powerMaxW, maxClockMhz, supportsTuning,
                 existingCustomProfiles, minSecondsPerProfile);
         }
@@ -679,7 +716,7 @@ public sealed class LinuxProfileDiffService
             if (readyOne != null)
             {
                 return EvaluateSingleProfileRecommendation(
-                    resolvedGame, readyOne, gpuVendor, builtInPresets,
+                    resolvedGame, goal, readyOne, gpuVendor, builtInPresets,
                     powerDefaultW, powerMaxW, maxClockMhz, supportsTuning,
                     existingCustomProfiles, minSecondsPerProfile);
             }
@@ -688,6 +725,7 @@ public sealed class LinuxProfileDiffService
             return new ProfileRecommendation
             {
                 GameName = resolvedGame,
+                ActiveGoal = goal,
                 IsReady = false,
                 ConfidenceBadge = "Collecting",
                 StatusNote = $"Play ~{need}s more active gameplay to unlock instant hardware recommendations.",
@@ -710,14 +748,15 @@ public sealed class LinuxProfileDiffService
         double fastestFps = Math.Max(1, fastest.AvgFps);
 
         DiffRowView winner;
-        if (isCpuBound)
+        if (isCpuBound || goal == "whisper")
         {
-            var cpuViable = ready
-                .Where(r => !hasFps || r.AvgFps >= fastestFps * 0.95)
+            double floor = isCpuBound ? 0.95 : 0.91;
+            var quietViable = ready
+                .Where(r => (hasFps && loadMatched ? r.AvgFps >= fastestFps * floor : r.AvgClockMhz >= fastestClock * floor))
                 .OrderBy(r => r.AvgWatts)
                 .ThenBy(r => r.AvgTempC)
                 .ToList();
-            winner = cpuViable.FirstOrDefault() ?? ready.OrderBy(r => r.AvgWatts).First();
+            winner = quietViable.FirstOrDefault() ?? ready.OrderBy(r => r.AvgWatts).First();
         }
         else
         {
@@ -736,9 +775,11 @@ public sealed class LinuxProfileDiffService
                 double fpsRatio = hasFps && loadMatched ? (r.AvgFps / fastestFps) : clkRatio;
                 double mhzPerW = r.AvgWatts > 1 ? r.AvgClockMhz / r.AvgWatts : 0;
                 double voltKnee = empiricalKnee is { VoltageBacked: true } ? empiricalKnee.KneeVoltageMv : 1020;
-                double voltPenalty = r.AvgVoltageMv > voltKnee + 25 ? (r.AvgVoltageMv - (voltKnee + 25)) * 0.045 : 0;
+                double voltPenalty = r.AvgVoltageMv > voltKnee + 25 ? (r.AvgVoltageMv - (voltKnee + 25)) * (goal == "competitive" ? 0.02 : 0.045) : 0;
                 double heatPenalty = r.AvgHotspotC >= 85 ? (r.AvgHotspotC - 85) * 0.6 : (r.AvgTempC >= 78 ? (r.AvgTempC - 78) * 0.5 : 0);
                 double paretoBonus = r.IsParetoOptimal ? 1.5 : 0;
+                if (goal == "competitive")
+                    return (clkRatio * 46.0) + (fpsRatio * 34.0) + (mhzPerW * 0.8) + paretoBonus - voltPenalty - heatPenalty;
                 return (clkRatio * 35.0) + (fpsRatio * 25.0) + (mhzPerW * 2.2) + paretoBonus - voltPenalty - heatPenalty;
             }
 
@@ -805,7 +846,7 @@ public sealed class LinuxProfileDiffService
         if (supportsTuning && powerMaxW > 0 && !paretoConverged)
         {
             proposals = BuildCustomProposals(
-                resolvedGame, gpuVendor, ready, builtInPresets,
+                resolvedGame, goal, gpuVendor, ready, builtInPresets,
                 powerDefaultW, powerMaxW, maxClockMhz,
                 isCpuBound, empiricalKnee, existingCustomProfiles);
         }
@@ -827,6 +868,7 @@ public sealed class LinuxProfileDiffService
         return new ProfileRecommendation
         {
             GameName = resolvedGame,
+            ActiveGoal = goal,
             IsReady = true,
             ConfidenceBadge = confidence,
             WinnerProfileId = winner.ProfileId,
@@ -845,6 +887,7 @@ public sealed class LinuxProfileDiffService
 
     private static ProfileRecommendation EvaluateSingleProfileRecommendation(
         string gameName,
+        string goal,
         DiffRowView obs,
         string gpuVendor,
         IReadOnlyList<GpuProfilePreset> builtInPresets,
@@ -861,6 +904,7 @@ public sealed class LinuxProfileDiffService
             return new ProfileRecommendation
             {
                 GameName = gameName,
+                ActiveGoal = goal,
                 IsReady = false,
                 ConfidenceBadge = "Collecting",
                 StatusNote = $"Recording {gameName} on {obs.ProfileLabel} ({obs.SampleSeconds}s) — ~{need}s more active gameplay to unlock instant recommendations.",
@@ -872,11 +916,15 @@ public sealed class LinuxProfileDiffService
         double headroomW = powerMaxW > 0 ? Math.Max(0, Math.Round(powerMaxW - obs.AvgWatts, 0)) : 0;
 
         string recId, recLabel, headline, proof;
-        if (isCpuBound)
+        if (isCpuBound || goal == "whisper")
         {
             recId = "quiet-uv"; recLabel = "Quiet";
-            headline = $"{gameName} is CPU-Limited — Save Power & Heat";
-            proof = $"Observed {obs.AvgGpuLoadPct}% GPU load on {obs.ProfileLabel} ({obs.AvgWatts:F0}W, {obs.AvgTempC:F1}°C) — Quiet or Ultra Cool saves power without losing FPS.";
+            headline = isCpuBound
+                ? $"{gameName} is CPU-Limited — Save Power & Heat"
+                : $"Whisper-Quiet Tuning for {gameName}";
+            proof = isCpuBound
+                ? $"Observed {obs.AvgGpuLoadPct}% GPU load on {obs.ProfileLabel} ({obs.AvgWatts:F0}W, {obs.AvgTempC:F1}°C) — Quiet or Whisper UV saves power without losing FPS."
+                : $"Observed {obs.ProfileLabel} at {obs.AvgTempC:F1}°C, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz) — Whisper UV holds cool voltage & silent fans.";
         }
         else if (warmOrHighV)
         {
@@ -887,15 +935,17 @@ public sealed class LinuxProfileDiffService
         else
         {
             bool onQuiet = obs.ProfileId.Equals("quiet-uv", StringComparison.OrdinalIgnoreCase);
-            recId = onQuiet ? "balanced-uv" : obs.ProfileId;
-            recLabel = onQuiet ? "Balanced" : obs.ProfileLabel;
-            headline = $"Tuning Ideas for {gameName} (from {obs.ProfileLabel} telemetry)";
+            recId = goal == "competitive" ? "balanced-uv" : (onQuiet ? "balanced-uv" : obs.ProfileId);
+            recLabel = goal == "competitive" ? "Balanced" : (onQuiet ? "Balanced" : obs.ProfileLabel);
+            headline = goal == "competitive"
+                ? $"Competitive Tuning Ideas for {gameName}"
+                : $"Tuning Ideas for {gameName} (from {obs.ProfileLabel} telemetry)";
             string hPart = headroomW >= 25 ? $" with ~{headroomW:F0}W headroom" : "";
             proof = $"{obs.ProfileLabel} runs cool at {obs.AvgTempC:F1}°C, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz){hPart} — plenty of headroom to step up clocks while staying cool.";
         }
 
         var proposals = supportsTuning && powerMaxW > 0
-            ? BuildCustomProposals(gameName, gpuVendor, new List<DiffRowView> { obs }, builtInPresets, powerDefaultW, powerMaxW, maxClockMhz, isCpuBound, null, existingCustomProfiles)
+            ? BuildCustomProposals(gameName, goal, gpuVendor, new List<DiffRowView> { obs }, builtInPresets, powerDefaultW, powerMaxW, maxClockMhz, isCpuBound, null, existingCustomProfiles)
             : new List<ProposedCustomProfile>();
 
         var (stutterNote, latencyNote) = BuildLinuxFrametimeDiagnostics(new List<DiffRowView> { obs }, obs);
@@ -903,8 +953,9 @@ public sealed class LinuxProfileDiffService
         return new ProfileRecommendation
         {
             GameName = gameName,
+            ActiveGoal = goal,
             IsReady = true,
-            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Single-Profile Telemetry",
+            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Single-Profile Physics",
             WinnerProfileId = recId,
             WinnerProfileLabel = recLabel,
             Headline = headline,
@@ -938,8 +989,63 @@ public sealed class LinuxProfileDiffService
         return (stutter, latency);
     }
 
+    private static string ForecastLinuxPhysics(
+        DiffRowView? anchor,
+        bool isAmd,
+        int anchorVfFallback,
+        int targetVf,
+        int targetCapMhz,
+        int targetPowerW)
+    {
+        if (anchor == null || anchor.AvgClockMhz < 500 || anchor.AvgWatts < 20)
+            return "";
+
+        int f1 = anchor.AvgClockMhz;
+        int f2 = targetCapMhz > 0 ? targetCapMhz : f1 + (isAmd ? 0 : Math.Max(0, targetVf - anchorVfFallback));
+        double fRatio = f2 / (double)f1;
+        double clkPct = ((f2 - f1) / (double)f1) * 100.0;
+        string clkPart = Math.Abs(clkPct) >= 1.0 ? $" ({clkPct:+0.0;-0.0}% MHz)" : "";
+
+        if (anchor.AvgVoltageMv >= 700)
+        {
+            int v1 = anchor.AvgVoltageMv;
+            int v2;
+            if (isAmd)
+            {
+                // AMD direct mV offset delta + frequency scaling (~0.5 mV/MHz)
+                int mvDelta = targetVf - anchorVfFallback;
+                v2 = (int)Math.Clamp(Math.Round(v1 + mvDelta + ((f2 - f1) * 0.45)), 720, 1180);
+            }
+            else
+            {
+                double base1 = Math.Max(400, f1 - anchorVfFallback);
+                double base2 = Math.Max(400, f2 - targetVf);
+                v2 = (int)Math.Clamp(Math.Round(v1 + ((base2 - base1) / 1.85)), 740, 1100);
+            }
+            double vRatio = v2 / (double)v1;
+            double p2 = Math.Min(targetPowerW > 0 ? targetPowerW : 450, anchor.AvgWatts * vRatio * vRatio * fRatio);
+            double t2 = Math.Clamp(anchor.AvgTempC + ((p2 - anchor.AvgWatts) * 0.11), 35, 92);
+            double wDiff = Math.Round(p2 - anchor.AvgWatts, 0);
+            string wPart = Math.Abs(wDiff) >= 3 ? $" ({wDiff:+0;-0}W)" : "";
+            return $"Est. ~{v2} mV · ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
+        }
+        else
+        {
+            // Watt-only fallback when sysfs doesn't expose mV (e.g., some Linux drivers)
+            double uvFactor = isAmd
+                ? Math.Clamp(1.0 + ((targetVf - anchorVfFallback) * 0.0022), 0.78, 1.15)
+                : Math.Clamp(1.0 - ((targetVf - anchorVfFallback) * 0.0012), 0.80, 1.12);
+            double p2 = Math.Min(targetPowerW > 0 ? targetPowerW : 450, anchor.AvgWatts * Math.Pow(fRatio, 1.8) * uvFactor);
+            double t2 = Math.Clamp(anchor.AvgTempC + ((p2 - anchor.AvgWatts) * 0.11), 35, 92);
+            double wDiff = Math.Round(p2 - anchor.AvgWatts, 0);
+            string wPart = Math.Abs(wDiff) >= 3 ? $" ({wDiff:+0;-0}W)" : "";
+            return $"Est. ~{p2:F0}W{wPart} · ~{t2:F0}°C{clkPart}";
+        }
+    }
+
     private static List<ProposedCustomProfile> BuildCustomProposals(
         string gameName,
+        string goal,
         string gpuVendor,
         List<DiffRowView> candidates,
         IReadOnlyList<GpuProfilePreset> builtIns,
@@ -960,6 +1066,22 @@ public sealed class LinuxProfileDiffService
         string shortGame = ShortGameTag(gameName);
         int defW = powerDefaultW > 0 ? powerDefaultW : powerMaxW;
 
+        var physicsAnchor = candidates
+            .Where(c => c.AvgWatts >= 20 && c.AvgClockMhz >= 500)
+            .OrderByDescending(c => c.HighLoadSeconds > 0 ? c.HighLoadSeconds : c.SampleSeconds)
+            .FirstOrDefault();
+        int anchorVfFallback = 0;
+        if (physicsAnchor != null)
+        {
+            var mp = builtIns.FirstOrDefault(p => p.Id.Equals(physicsAnchor.ProfileId, StringComparison.OrdinalIgnoreCase));
+            if (mp != null) anchorVfFallback = mp.CoreVfOffsetMhz;
+            else
+            {
+                var cp = existingCustomProfiles.FirstOrDefault(c => c.Id.Equals(physicsAnchor.ProfileId, StringComparison.OrdinalIgnoreCase));
+                if (cp != null) anchorVfFallback = cp.CoreVfOffsetMhz;
+            }
+        }
+
         bool AlreadyExists(int vf, int cap, int pow) => existingCustomProfiles.Any(cp =>
             Math.Abs(cp.CoreVfOffsetMhz - vf) <= 10 &&
             Math.Abs(cp.MaxClockMhz - cap) <= 15 &&
@@ -969,30 +1091,6 @@ public sealed class LinuxProfileDiffService
         {
             string capStr = cap > 0 ? $"{cap} MHz Cap" : "Uncapped";
             return $"{vf:+#;-#;0} {unit} • {capStr} • {pow}W";
-        }
-
-        if (isCpuBound)
-        {
-            int coolVf = isAmd
-                ? Math.Clamp(quietPreset.CoreVfOffsetMhz - 10, -85, 0)
-                : Snap15(Math.Clamp(quietPreset.CoreVfOffsetMhz + 30, 0, 180));
-            int coolCap = quietPreset.MaxClockMhz > 0 ? Snap15(Math.Max(1400, quietPreset.MaxClockMhz - 30)) : 0;
-            if (!AlreadyExists(coolVf, coolCap, defW))
-            {
-                string name = $"{shortGame} Ultra Cool";
-                if (name.Length > 24) name = name[..24].Trim();
-                results.Add(new ProposedCustomProfile
-                {
-                    Name = name,
-                    Tier = "Ultra Cool",
-                    CoreVfOffsetMhz = coolVf,
-                    MaxClockMhz = coolCap,
-                    PowerLimitW = defW,
-                    SummaryBadge = FormatBadge(coolVf, coolCap, defW),
-                    Reason = $"Beats Quiet in CPU-limited scenes with {coolVf:+#;-#;0} {unit} undervolt for lowest heat & fan noise.",
-                });
-            }
-            return results;
         }
 
         var uvRow = candidates.FirstOrDefault(r => r.ProfileId.Equals("balanced-uv", StringComparison.OrdinalIgnoreCase))
@@ -1012,6 +1110,28 @@ public sealed class LinuxProfileDiffService
         int maxPushVf = isAmd
             ? Math.Clamp(balPreset.CoreVfOffsetMhz - 25, -100, 0)
             : Snap15(Math.Clamp(balPreset.CoreVfOffsetMhz + 45, balPreset.CoreVfOffsetMhz + 15, 210));
+
+        ProposedCustomProfile? MakeWhisper()
+        {
+            int coolVf = isAmd
+                ? Math.Clamp(quietPreset.CoreVfOffsetMhz - 10, -85, 0)
+                : Snap15(Math.Clamp(quietPreset.CoreVfOffsetMhz + 30, 0, 180));
+            int coolCap = quietPreset.MaxClockMhz > 0 ? Snap15(Math.Max(1400, quietPreset.MaxClockMhz + 15)) : 0;
+            if (AlreadyExists(coolVf, coolCap, defW)) return null;
+            string name = $"{shortGame} Whisper UV";
+            if (name.Length > 24) name = name[..24].Trim();
+            return new ProposedCustomProfile
+            {
+                Name = name,
+                Tier = "Whisper UV",
+                CoreVfOffsetMhz = coolVf,
+                MaxClockMhz = coolCap,
+                PowerLimitW = defW,
+                SummaryBadge = FormatBadge(coolVf, coolCap, defW),
+                PhysicsForecast = ForecastLinuxPhysics(physicsAnchor, isAmd, anchorVfFallback, coolVf, coolCap, defW),
+                Reason = $"Steeper {coolVf:+#;-#;0} {unit} undervolt at a cool cap — beats Quiet's efficiency for lowest heat & fan noise.",
+            };
+        }
 
         int sweetCap;
         string kneeBasis;
@@ -1034,11 +1154,12 @@ public sealed class LinuxProfileDiffService
         if (maxClockMhz > 0)
             sweetCap = Math.Min(sweetCap, Snap15(maxClockMhz - 30));
 
-        if (!AlreadyExists(sweetVf, sweetCap, powerMaxW))
+        ProposedCustomProfile? MakeSweetSpot()
         {
+            if (AlreadyExists(sweetVf, sweetCap, powerMaxW)) return null;
             string name = $"{shortGame} Sweet Spot";
             if (name.Length > 24) name = name[..24].Trim();
-            results.Add(new ProposedCustomProfile
+            return new ProposedCustomProfile
             {
                 Name = name,
                 Tier = "Sweet Spot",
@@ -1046,32 +1167,62 @@ public sealed class LinuxProfileDiffService
                 MaxClockMhz = sweetCap,
                 PowerLimitW = powerMaxW,
                 SummaryBadge = FormatBadge(sweetVf, sweetCap, powerMaxW),
+                PhysicsForecast = ForecastLinuxPhysics(physicsAnchor, isAmd, anchorVfFallback, sweetVf, sweetCap, powerMaxW),
                 Reason = $"Upgrades Balanced with {sweetVf:+#;-#;0} {unit} & {sweetCap} MHz cap — {kneeBasis}.",
-            });
+            };
         }
 
-        bool hasThermalHeadroom = (hiRow == null) || (hiRow.AvgTempC < 76.0 && (hiRow.AvgHotspotC <= 0 || hiRow.AvgHotspotC < 88.0));
-        if (hasThermalHeadroom)
+        ProposedCustomProfile? MakeAggressive(bool compMode)
         {
+            bool hasThermalHeadroom = (hiRow == null) || (hiRow.AvgTempC < 76.0 && (hiRow.AvgHotspotC <= 0 || hiRow.AvgHotspotC < 88.0));
+            if (!hasThermalHeadroom) return null;
+
             int pushCap = Snap15(Math.Max(sweetCap + 45, observedPeak + 30));
             if (maxClockMhz > 0)
                 pushCap = Math.Min(pushCap, Snap15(maxClockMhz));
+            if (AlreadyExists(maxPushVf, pushCap, powerMaxW)) return null;
 
-            if (!AlreadyExists(maxPushVf, pushCap, powerMaxW))
+            string lbl = compMode ? "Comp Push" : "Max Push";
+            string name = $"{shortGame} {lbl}";
+            if (name.Length > 24) name = name[..24].Trim();
+            return new ProposedCustomProfile
             {
-                string name = $"{shortGame} Max Push";
-                if (name.Length > 24) name = name[..24].Trim();
-                results.Add(new ProposedCustomProfile
-                {
-                    Name = name,
-                    Tier = "Aggressive",
-                    CoreVfOffsetMhz = maxPushVf,
-                    MaxClockMhz = pushCap,
-                    PowerLimitW = powerMaxW,
-                    SummaryBadge = FormatBadge(maxPushVf, pushCap, powerMaxW),
-                    Reason = $"Beats built-in Max Power with {maxPushVf:+#;-#;0} {unit} undervolt & {pushCap} MHz cap at full {powerMaxW}W BIOS headroom.",
-                });
+                Name = name,
+                Tier = compMode ? "Comp Push" : "Aggressive",
+                CoreVfOffsetMhz = maxPushVf,
+                MaxClockMhz = pushCap,
+                PowerLimitW = powerMaxW,
+                SummaryBadge = FormatBadge(maxPushVf, pushCap, powerMaxW),
+                PhysicsForecast = ForecastLinuxPhysics(physicsAnchor, isAmd, anchorVfFallback, maxPushVf, pushCap, powerMaxW),
+                Reason = compMode
+                    ? $"Laser-flat {pushCap} MHz ceiling with {maxPushVf:+#;-#;0} {unit} undervolt for maximum frame-pacing consistency at {powerMaxW}W."
+                    : $"Beats built-in Max Power with {maxPushVf:+#;-#;0} {unit} undervolt & {pushCap} MHz cap at full {powerMaxW}W BIOS headroom.",
+            };
+        }
+
+        if (isCpuBound || goal == "whisper")
+        {
+            var w = MakeWhisper();
+            if (w != null) results.Add(w);
+            if (!isCpuBound)
+            {
+                var s = MakeSweetSpot();
+                if (s != null) results.Add(s);
             }
+        }
+        else if (goal == "competitive")
+        {
+            var c = MakeAggressive(compMode: true);
+            if (c != null) results.Add(c);
+            var s = MakeSweetSpot();
+            if (s != null) results.Add(s);
+        }
+        else
+        {
+            var s = MakeSweetSpot();
+            if (s != null) results.Add(s);
+            var a = MakeAggressive(compMode: false);
+            if (a != null) results.Add(a);
         }
 
         return results;
