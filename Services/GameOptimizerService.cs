@@ -58,6 +58,33 @@ public sealed class GameOptimizerService
         "Taskmgr", "SystemSettings", "ApplicationFrameHost", "obs64", "NVIDIA Overlay",
     };
 
+    public static string? ResolveExeForGameTitle(
+        string gameName,
+        IReadOnlyList<DiscoveredGame> library,
+        ActiveGameInfo? activeGame)
+    {
+        if (string.IsNullOrWhiteSpace(gameName)) return null;
+
+        if (activeGame != null &&
+            activeGame.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(activeGame.ExeName))
+            return activeGame.ExeName;
+
+        var libMatch = library.FirstOrDefault(g =>
+            g.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(g.ExeName));
+        if (libMatch?.ExeName != null)
+            return libMatch.ExeName;
+
+        foreach (var kv in KnownGames)
+        {
+            if (kv.Value.Title.Equals(gameName, StringComparison.OrdinalIgnoreCase))
+                return kv.Key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? kv.Key : kv.Key + ".exe";
+        }
+
+        return gameName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? gameName : null;
+    }
+
     public ActiveGameInfo? DetectRunningGame(
         IReadOnlyList<DiscoveredGame> library,
         IReadOnlyList<string> customExes,

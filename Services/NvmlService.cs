@@ -237,6 +237,7 @@ public sealed class NvmlService : IDisposable
     private uint _cachedLimitMw;
     private int _cachedCoreVfOff;
     private int _cachedMemVfOff;
+    private ulong _cachedThrottleBits;
 
     public bool IsDirectNvmlReady => _nvmlReady || (_fallbackBackend?.IsReady ?? false);
     public bool IsNvidia => _nvmlReady;
@@ -532,7 +533,8 @@ public sealed class NvmlService : IDisposable
             nvmlDeviceGetClockInfo(_device, NVML_CLOCK_MEM, out memClk);
             nvmlDeviceGetPerformanceState(_device, out pstate);
             if (!gameActive || refreshSlow)
-                nvmlDeviceGetCurrentClocksThrottleReasons(_device, out throttleBits);
+                nvmlDeviceGetCurrentClocksThrottleReasons(_device, out _cachedThrottleBits);
+            throttleBits = _cachedThrottleBits;
         }
 
         if (refreshSlow)

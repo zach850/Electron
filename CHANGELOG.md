@@ -2,6 +2,18 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.3] — 2026-12-19
+### Added
+- **SOTA Hardware-Grounded Smart Profile Advisor (`ProfileDiffService`):**
+  - **Active-Gameplay Load Gate & High-Load Buckets:** Filters out menus/lobbies/alt-tabs (`GpuLoad < 35%`, `FPS < 20`) and tracks dedicated `≥ 70% GPU` accumulators + per-game persistent history (up to 12 games, atomic `.tmp` + rename writes, seamless migration from legacy single-game files).
+  - **24-Bin Empirical V/F Curve + Satopaa Kneedle Pareto-Knee Solver:** Maps each GPU's real measured `(Voltage → BaseClock, Watts)` curve in O(1) on existing telemetry ticks to locate the exact marginal `W / +15 MHz` voltage wall.
+  - **Welford Online Variance + Welch's t-Test:** Distinguishes statistically verified FPS gains (`|t| ≥ 1.96`, 95% confidence) from normal match variance so noisy scenes never skew profile rankings.
+  - **NVML Throttle-Reason Profiling, GDDR6 ECC Regression Guard & 2D Pareto Convergence:** Tracks `% Power Limit` and `% Thermal` throttling with zero extra IOCTLs, detects `+VRAM` ECC FPS regressions, and marks **Pareto-Optimal** convergence once a custom profile wins on the empirical frontier.
+  - **Multi-Tier Preset-Beating Custom Proposals:** Synthesizes up to 2 tailored 1-click custom profiles (**Sweet Spot** & **Max Push** for GPU-bound games; **Ultra Cool** for CPU-bound games) bounded by Crash Guard's learned silicon ceilings and thermal headroom, plus 1-click **Assign Winner to Game** (auto-resolving game EXEs for Focus Mode).
+
+### Improved
+- **Zero-Overhead Diff UI Rendering:** `ProfileDiff.DiffUpdated` now skips WPF redraws while minimized, hidden in tray, or off the Games tab (and throttles live redraws to 1x/3s when open).
+
 ## [v1.5.2] — 2026-12-19
 ### Added
 - **Exact Numeric Inputs for Custom Undervolt Sliders:** Replaced static value readouts on **Core V/F Offset**, **Max Boost Clock Cap**, **Power Limit**, and **VRAM Offset** with two-way synced inline numeric input boxes (click to select all, type any exact integer, `Enter` to commit, `↑`/`↓` to nudge by `1`, `Shift + ↑`/`↓` for coarse steps, `Esc` to revert) and disabled forced tick snapping.

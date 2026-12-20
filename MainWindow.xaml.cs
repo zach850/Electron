@@ -76,6 +76,8 @@ public partial class MainWindow : Window
     private UpdateInfo? _latestUpdate;
     private bool _isUpdating;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
+    private string? _selectedDiffGame;
+    private DateTime _lastDiffRenderUtc = DateTime.MinValue;
 
     public MainWindow(App app)
     {
@@ -101,7 +103,16 @@ public partial class MainWindow : Window
         });
         _app.FocusMode.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
-        _app.ProfileDiff.DiffUpdated += () => Dispatcher.BeginInvoke(RenderProfileDiffCard);
+        _app.ProfileDiff.DiffUpdated += () =>
+        {
+            // Zero-overhead while gaming or minimized: only redraw when Games tab is actually open (max 1x / 3s).
+            if ((DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 3.0) return;
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (IsVisible && WindowState != WindowState.Minimized && TabGames.Visibility == Visibility.Visible)
+                    RenderProfileDiffCard(force: false);
+            });
+        };
         _app.CrashGuard.GuardAdjusted += msg => Dispatcher.BeginInvoke(() =>
         {
             PopulateSmartUndervoltCards();
@@ -264,7 +275,7 @@ public partial class MainWindow : Window
         RefreshWatchdogStatusLabel();
 
         RenderCustomExes();
-        RenderProfileDiffCard();
+        RenderProfileDiffCard(force: true);
         RenderSessionHistory();
         RefreshFocusLiveStatus();
         RefreshOverlayUi();
@@ -401,7 +412,7 @@ public partial class MainWindow : Window
 
     private void BtnExportProfileDiff_Click(object sender, RoutedEventArgs e)
     {
-        var (game, rows) = _app.ProfileDiff.GetComparison();
+        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame);
         if (rows.Count < 2)
         {
             ShowToast("Switch between 2+ profiles in-game first to generate a diff.", isError: true);
@@ -415,38 +426,107 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            _app.ProfileDiff.ExportCsv(dlg.FileName);
+            _app.ProfileDiff.ExportCsv(dlg.FileName, game);
             ShowToast($"Exported {rows.Count}-profile diff for {game} to CSV.");
         }
     }
 
     private void BtnClearProfileDiff_Click(object sender, RoutedEventArgs e)
     {
-        _app.ProfileDiff.Clear();
-        RenderProfileDiffCard();
-        ShowToast("Cleared recorded profile comparison.");
+        string? targetGame = _selectedDiffGame;
+        if (string.IsNullOrWhiteSpace(targetGame))
+            targetGame = _app.ProfileDiff.GetComparison().GameName;
+
+        _app.ProfileDiff.Clear(string.IsNullOrWhiteSpace(targetGame) ? null : targetGame);
+        _selectedDiffGame = null;
+        RenderProfileDiffCard(force: true);
+        ShowToast(string.IsNullOrWhiteSpace(targetGame)
+            ? "Cleared recorded profile comparisons."
+            : $"Cleared profile comparison for {targetGame}.");
     }
 
-    private void RenderProfileDiffCard()
+    private void RenderProfileDiffCard(bool force = false)
     {
         if (ProfileDiffCard == null || ProfileDiffRowsPanel == null) return;
-        var (game, rows) = _app.ProfileDiff.GetComparison();
+        if (!force && (DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 2.5) return;
+        _lastDiffRenderUtc = DateTime.UtcNow;
+
+        var trackedGames = _app.ProfileDiff.GetTrackedGameNames();
+        if (trackedGames.Count == 0)
+        {
+            ProfileDiffCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedDiffGame) ||
+            !trackedGames.Any(g => g.Equals(_selectedDiffGame, StringComparison.OrdinalIgnoreCase)))
+        {
+            _selectedDiffGame = trackedGames[0];
+        }
+
+        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame);
         if (rows.Count < 2)
         {
             ProfileDiffCard.Visibility = Visibility.Collapsed;
             return;
         }
 
+        var gpuRec = _app.Nvml.GetSmartUndervoltRecommendation();
+        var rec = _app.ProfileDiff.EvaluateRecommendation(
+            gpuRec,
+            _app.Nvml.PowerMaxW,
+            _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz,
+            _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxMemOffsetMhz,
+            _app.LatestTelemetry.SupportsVfOffset || _app.Nvml.IsNvidia,
+            _app.Store.Settings.CustomProfiles,
+            game);
+
         ProfileDiffCard.Visibility = Visibility.Visible;
         TxtProfileDiffTitle.Text = $"In-Game Profile Diff — {game}";
         ProfileDiffRowsPanel.Children.Clear();
 
+        // Multi-game switcher pills when > 1 game has recorded comparisons
+        if (trackedGames.Count > 1)
+        {
+            var gamePills = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            foreach (var gName in trackedGames)
+            {
+                bool active = gName.Equals(game, StringComparison.OrdinalIgnoreCase);
+                var pill = new Button
+                {
+                    Content = gName,
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(9, 3, 9, 3),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 0, 6, 4),
+                    BorderBrush = new SolidColorBrush(active ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71)),
+                    Background = new SolidColorBrush(active ? Color.FromArgb(38, 34, 211, 238) : Color.FromRgb(16, 24, 40)),
+                    Foreground = new SolidColorBrush(active ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                };
+                string captured = gName;
+                pill.Click += (_, _) =>
+                {
+                    _selectedDiffGame = captured;
+                    RenderProfileDiffCard(force: true);
+                };
+                gamePills.Children.Add(pill);
+            }
+            ProfileDiffRowsPanel.Children.Add(gamePills);
+        }
+
         foreach (var r in rows)
         {
+            bool isWinner = rec is { IsReady: true } &&
+                            r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
+
             var row = new Border
             {
-                Background = new SolidColorBrush(r.IsBaseline ? Color.FromRgb(10, 15, 26) : Color.FromRgb(13, 25, 40)),
-                BorderBrush = new SolidColorBrush(r.IsBaseline ? Color.FromRgb(28, 38, 57) : Color.FromRgb(27, 65, 92)),
+                Background = new SolidColorBrush(isWinner
+                    ? Color.FromRgb(11, 28, 34)
+                    : (r.IsBaseline ? Color.FromRgb(10, 15, 26) : Color.FromRgb(13, 25, 40))),
+                BorderBrush = new SolidColorBrush(isWinner
+                    ? Color.FromRgb(34, 128, 102)
+                    : (r.IsBaseline ? Color.FromRgb(28, 38, 57) : Color.FromRgb(27, 65, 92))),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(14, 9, 14, 9),
@@ -471,19 +551,33 @@ public partial class MainWindow : Window
             dp.Children.Add(right);
 
             var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            string secLabel = r.HighLoadSeconds >= 20 ? $"{r.HighLoadSeconds}s load" : $"{r.SampleSeconds}s";
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = $"{r.ProfileLabel}   ({secLabel})",
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 8, 0),
+            });
+            if (isWinner)
+                titleLine.Children.Add(MakePill(rec is { ParetoOptimalAchieved: true } ? "PARETO OPTIMAL" : "BEST", Color.FromRgb(52, 211, 153), Color.FromRgb(14, 46, 39)));
+            else if (r.IsParetoOptimal && rows.Count >= 3)
+                titleLine.Children.Add(MakePill("PARETO", Color.FromRgb(56, 189, 248), Color.FromRgb(14, 38, 56)));
+            if (r.ThermalThrottlePct >= 10)
+                titleLine.Children.Add(MakePill($"THERMAL {r.ThermalThrottlePct}%", Color.FromRgb(251, 113, 133), Color.FromRgb(54, 15, 25)));
+            else if (r.PowerThrottlePct >= 25)
+                titleLine.Children.Add(MakePill($"PWR LIMIT {r.PowerThrottlePct}%", Color.FromRgb(245, 158, 11), Color.FromRgb(51, 35, 12)));
+            left.Children.Add(titleLine);
+
             string lowPart = r.AvgZeroPointOnePct > 0
                 ? $"1% {r.AvgOnePct:F0} • 0.1% {r.AvgZeroPointOnePct:F0}"
                 : $"1% {r.AvgOnePct:F0}";
             string voltPart = r.AvgVoltageMv > 0 ? $" • {r.AvgVoltageMv} mV" : "";
+            string loadPart = r.AvgGpuLoadPct > 0 ? $" • {r.AvgGpuLoadPct}% GPU" : "";
             left.Children.Add(new TextBlock
             {
-                Text = $"{r.ProfileLabel}   ({r.SampleSeconds}s)",
-                FontSize = 13.5,
-                FontWeight = FontWeights.SemiBold,
-            });
-            left.Children.Add(new TextBlock
-            {
-                Text = $"{r.AvgFps:F1} FPS ({lowPart})  •  {r.AvgWatts:F0}W  •  {r.AvgTempC:F1}°C  •  {r.AvgClockMhz} MHz{voltPart}",
+                Text = $"{r.AvgFps:F1} FPS ({lowPart})  •  {r.AvgWatts:F0}W  •  {r.AvgTempC:F1}°C  •  {r.AvgClockMhz} MHz{voltPart}{loadPart}",
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
                 Margin = new Thickness(0, 2, 0, 0),
@@ -492,6 +586,260 @@ public partial class MainWindow : Window
             row.Child = dp;
             ProfileDiffRowsPanel.Children.Add(row);
         }
+
+        // Hardware-Grounded Smart Recommendation strip
+        if (rec != null)
+        {
+            var recBox = new Border
+            {
+                Background = new SolidColorBrush(rec.IsReady ? Color.FromRgb(10, 24, 34) : Color.FromRgb(12, 18, 30)),
+                BorderBrush = new SolidColorBrush(rec.IsReady ? Color.FromRgb(27, 94, 102) : Color.FromRgb(30, 41, 59)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, 4, 0, 0),
+            };
+            var recStack = new StackPanel();
+
+            if (!rec.IsReady)
+            {
+                recStack.Children.Add(new TextBlock
+                {
+                    Text = rec.StatusNote,
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
+            else
+            {
+                var headRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                headRow.Children.Add(new TextBlock
+                {
+                    Text = rec.Headline,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+                    Margin = new Thickness(0, 0, 8, 2),
+                });
+                headRow.Children.Add(MakePill(
+                    rec.ConfidenceBadge,
+                    rec.ParetoOptimalAchieved ? Color.FromRgb(52, 211, 153) : Color.FromRgb(34, 211, 238),
+                    rec.ParetoOptimalAchieved ? Color.FromRgb(14, 46, 39) : Color.FromRgb(14, 42, 56)));
+                recStack.Children.Add(headRow);
+
+                recStack.Children.Add(new TextBlock
+                {
+                    Text = rec.HardwareProof,
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 4, 0, 0),
+                });
+
+                if (rec.MeasuredKnee != null)
+                {
+                    var k = rec.MeasuredKnee;
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = $"Empirical V/F Knee ({k.PopulatedBins} voltage bins): ~{k.KneeVoltageMv} mV ({k.KneeWatts:F0}W) — marginal cost jumps from {k.PreKneeWattsPer15Mhz:F1}W to {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz.",
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 3, 0, 0),
+                    });
+                }
+
+                if (!string.IsNullOrEmpty(rec.StatisticalNote))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = rec.StatisticalNote,
+                        FontSize = 11,
+                        Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 2, 0, 0),
+                    });
+                }
+
+                if (!string.IsNullOrEmpty(rec.ThrottleDiagnosis))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = $"Throttle Analysis: {rec.ThrottleDiagnosis}",
+                        FontSize = 11.2,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = new SolidColorBrush(Color.FromRgb(245, 158, 11)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    });
+                }
+
+                if (!string.IsNullOrEmpty(rec.EccRegressionWarning))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = $"⚠ {rec.EccRegressionWarning}",
+                        FontSize = 11.2,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    });
+                }
+
+                foreach (var proposal in rec.CustomProposals)
+                {
+                    var tierColor = proposal.Tier switch
+                    {
+                        "Aggressive" => Color.FromRgb(167, 139, 250),
+                        "Ultra Cool" => Color.FromRgb(56, 189, 248),
+                        _ => Color.FromRgb(52, 211, 153),
+                    };
+                    var propLine = new TextBlock
+                    {
+                        FontSize = 11.2,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    };
+                    propLine.Inlines.Add(new System.Windows.Documents.Run($"{proposal.Tier} ")
+                    {
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(tierColor),
+                    });
+                    propLine.Inlines.Add(new System.Windows.Documents.Run($"({proposal.Name}): {proposal.SummaryBadge}")
+                    {
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                    });
+                    propLine.Inlines.Add(new System.Windows.Documents.Run($" — {proposal.Reason}")
+                    {
+                        Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    });
+                    recStack.Children.Add(propLine);
+                }
+
+                var actionRow = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) };
+                var assignBtn = new Button
+                {
+                    Content = $"Assign {rec.WinnerProfileLabel} to {game}",
+                    Style = (Style)FindResource("PrimaryButton"),
+                    Padding = new Thickness(11, 5, 11, 5),
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 8, 4),
+                };
+                string winId = rec.WinnerProfileId;
+                string winLabel = rec.WinnerProfileLabel;
+                string targetGameName = game;
+                assignBtn.Click += (_, _) => AssignProfileToGameByTitle(targetGameName, winId, winLabel);
+                actionRow.Children.Add(assignBtn);
+
+                foreach (var proposal in rec.CustomProposals)
+                {
+                    var captured = proposal;
+                    var accent = captured.Tier switch
+                    {
+                        "Aggressive" => Color.FromRgb(167, 139, 250),
+                        "Ultra Cool" => Color.FromRgb(56, 189, 248),
+                        _ => Color.FromRgb(52, 211, 153),
+                    };
+                    var createBtn = new Button
+                    {
+                        Content = $"Create '{captured.Name}' ({captured.SummaryBadge})",
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(11, 5, 11, 5),
+                        FontSize = 11.5,
+                        Margin = new Thickness(0, 0, 8, 4),
+                        BorderBrush = new SolidColorBrush(accent),
+                        Foreground = new SolidColorBrush(accent),
+                    };
+                    createBtn.Click += (_, _) => CreateAndTrySweetSpotProfile(targetGameName, captured);
+                    actionRow.Children.Add(createBtn);
+                }
+
+                recStack.Children.Add(actionRow);
+            }
+
+            recBox.Child = recStack;
+            ProfileDiffRowsPanel.Children.Add(recBox);
+        }
+    }
+
+    private void AssignProfileToGameByTitle(string gameName, string profileId, string profileLabel)
+    {
+        string? exeKey = GameOptimizerService.ResolveExeForGameTitle(gameName, _app.DiscoveredGames, _app.ActiveGame);
+        string key = !string.IsNullOrWhiteSpace(exeKey) ? exeKey : gameName;
+
+        // Ensure standalone/EA/non-Steam EXEs (like bf6.exe) are watched by Focus Mode too
+        if (!string.IsNullOrWhiteSpace(exeKey))
+        {
+            bool inLibrary = _app.DiscoveredGames.Any(g =>
+                !string.IsNullOrWhiteSpace(g.ExeName) && g.ExeName.Equals(exeKey, StringComparison.OrdinalIgnoreCase));
+            bool inCustom = _app.Store.Settings.Focus.CustomExes.Any(x =>
+                x.Equals(exeKey, StringComparison.OrdinalIgnoreCase));
+            if (!inLibrary && !inCustom)
+            {
+                _app.Store.Settings.Focus.CustomExes.Add(exeKey);
+                _app.FocusMode.UpdateConfig(_app.Store.Settings.Focus, _app.DiscoveredGames);
+            }
+        }
+
+        var oldKeys = _app.Store.Settings.PerGameProfiles.Keys
+            .Where(k => k.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                        k.Equals(gameName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var k in oldKeys) _app.Store.Settings.PerGameProfiles.Remove(k);
+
+        if (!profileId.Equals("stock", StringComparison.OrdinalIgnoreCase))
+            _app.Store.Settings.PerGameProfiles[key] = profileId;
+
+        _app.Store.Save();
+        RenderCustomExes();
+        RenderGamesList();
+
+        // If this game is currently running, apply the assigned profile right away
+        if (_app.ActiveGame != null &&
+            (_app.ActiveGame.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase) ||
+             _app.ActiveGame.ExeName.Equals(key, StringComparison.OrdinalIgnoreCase)))
+        {
+            ApplyOverviewProfile(profileId);
+        }
+        else
+        {
+            ShowToast($"{gameName} → {profileLabel} (auto-applies on launch).");
+        }
+    }
+
+    private void CreateAndTrySweetSpotProfile(string gameName, ProfileDiffService.ProposedCustomProfile proposal)
+    {
+        var list = _app.Store.Settings.CustomProfiles;
+        var existing = list.FirstOrDefault(p => p.Name.Equals(proposal.Name, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.CoreVfOffsetMhz = proposal.CoreVfOffsetMhz;
+            existing.MaxClockMhz = proposal.MaxClockMhz;
+            existing.PowerLimitW = proposal.PowerLimitW;
+            existing.MemVfOffsetMhz = proposal.MemVfOffsetMhz;
+        }
+        else
+        {
+            existing = new CustomGpuProfile
+            {
+                Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
+                Name = proposal.Name,
+                CoreVfOffsetMhz = proposal.CoreVfOffsetMhz,
+                MaxClockMhz = proposal.MaxClockMhz,
+                PowerLimitW = proposal.PowerLimitW,
+                MemVfOffsetMhz = proposal.MemVfOffsetMhz,
+            };
+            list.Add(existing);
+        }
+
+        _app.Store.Save();
+        RenderSavedCustomProfiles();
+        ApplyOverviewProfile(existing.Id);
+        RenderProfileDiffCard(force: true);
+        ShowToast($"Created & applied '{existing.Name}' ({proposal.SummaryBadge}) — play to A/B test it!");
     }
 
     private void RenderSessionHistory()
@@ -1135,7 +1483,7 @@ public partial class MainWindow : Window
         {
             RefreshNvidiaDrsUi();
             RenderGamesList();
-            RenderProfileDiffCard();
+            RenderProfileDiffCard(force: true);
             RefreshFocusLiveStatus();
             if ((DateTime.UtcNow - _lastGamesScanUtc).TotalMinutes >= 2.0)
                 RescanGamesQuiet();

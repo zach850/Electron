@@ -715,7 +715,7 @@
                                         </StackPanel>
                                         <StackPanel>
                                             <TextBlock x:Name="TxtProfileDiffTitle" Text="In-Game Profile Comparison" FontSize="15" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Auto-recorded real FPS, 1% / 0.1% Low, Watts &amp; Temps while switching profiles in-game (2s settle guard)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                            <TextBlock Text="Auto-recorded active gameplay FPS, 1% / 0.1% Low, Clocks, Voltage &amp; Watts (menus filtered out, 2s settle guard)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </DockPanel>
                                     <StackPanel x:Name="ProfileDiffRowsPanel"/>

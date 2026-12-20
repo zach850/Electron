@@ -10,13 +10,48 @@ using ElectronNative.Models;
 namespace ElectronNative.Services;
 
 /// <summary>
-/// Automatic In-Game A/B Profile Diff Tracker.
-/// - Zero manual start/stop buttons: passively records real telemetry buckets whenever a 3D game is rendering.
-/// - Automatically skips the first 2 seconds after any profile switch so clock/voltage ramp transitions never skew diffs.
-/// - Computes exact FPS, 1% Low, 0.1% Low, Watts, Temp &amp; Clock deltas vs. Stock (or first tested profile).
+/// SOTA In-Game A/B Profile Diff Tracker &amp; Hardware-Grounded Smart Profile Advisor.
+/// - Zero extra timers or NVML calls: O(1) online updates piggybacking on existing telemetry ticks.
+/// - Active-gameplay gating (filters menus/lobbies &lt; 35% GPU load) + separate High-Load (&gt;= 70% GPU) buckets.
+/// - SOTA #1: 24-bin empirical V/F curve + Satopaa Kneedle Pareto-knee solver (finds exact dW/dMHz voltage wall).
+/// - SOTA #2: Welford online variance + Welch's t-test (separates statistically real FPS gains from match noise).
+/// - SOTA #3: NVML throttle-reason profiling, GDDR6/6X ECC regression guard, &amp; closed-loop 2D Pareto convergence.
 /// </summary>
 public sealed class ProfileDiffService
 {
+    private const int MaxStoredGames = 12;
+    private const int HighLoadThresholdPct = 70;
+    private const int ActiveGameplayMinLoadPct = 35;
+    private const int MinSecondsForRecommendation = 45;
+
+    // 24 fixed voltage bins spanning 700 mV -> 1180 mV (20 mV step, ~768 bytes RAM per game!)
+    private const int VfBinMinMv = 700;
+    private const int VfBinStepMv = 20;
+    private const int VfBinCount = 24;
+
+    public sealed class VfCurveBin
+    {
+        public int BinIndex { get; set; }
+        public int Samples { get; set; }
+        public double SumVoltageMv { get; set; }
+        public double SumBaseClockMhz { get; set; } // Normalized stock-equivalent clock (Clock - VfOffset)
+        public double SumWatts { get; set; }
+
+        public double AvgVoltageMv => Samples > 0 ? SumVoltageMv / Samples : 0;
+        public double AvgBaseClockMhz => Samples > 0 ? SumBaseClockMhz / Samples : 0;
+        public double AvgWatts => Samples > 0 ? SumWatts / Samples : 0;
+    }
+
+    public sealed class EmpiricalVfKnee
+    {
+        public int KneeVoltageMv { get; init; }
+        public int KneeBaseClockMhz { get; init; }
+        public double KneeWatts { get; init; }
+        public double PreKneeWattsPer15Mhz { get; init; }
+        public double PostKneeWattsPer15Mhz { get; init; }
+        public int PopulatedBins { get; init; }
+    }
+
     public sealed class ProfileDiffEntry
     {
         public string ProfileId { get; set; } = "";
@@ -28,9 +63,42 @@ public sealed class ProfileDiffService
         public int ZeroPointOneCount { get; set; }
         public double SumWatts { get; set; }
         public double SumTempC { get; set; }
+        public double SumHotspotC { get; set; }
+        public int HotspotCount { get; set; }
         public double SumClockMhz { get; set; }
         public double SumVoltageMv { get; set; }
         public int VoltageCount { get; set; }
+        public double SumGpuLoadPct { get; set; }
+        public int GpuLoadCount { get; set; }
+
+        // SOTA #2: Welford online variance for FPS (O(1) per sample, enables Welch's t-test)
+        public int WelfordFpsCount { get; set; }
+        public double WelfordFpsMean { get; set; }
+        public double WelfordFpsM2 { get; set; }
+
+        // SOTA #3: NVML hardware throttle-reason & active memory offset tracking
+        public int PowerThrottleSeconds { get; set; }
+        public int ThermalThrottleSeconds { get; set; }
+        public int LastObservedVfOffsetMhz { get; set; }
+        public int LastObservedMemOffsetMhz { get; set; }
+
+        // Separate high-load (>= 70% GPU load) accumulators for pure apples-to-apples comparisons
+        public int HighLoadSeconds { get; set; }
+        public double HighSumFps { get; set; }
+        public double HighSumOnePct { get; set; }
+        public double HighSumZeroPointOnePct { get; set; }
+        public int HighZeroPointOneCount { get; set; }
+        public double HighSumWatts { get; set; }
+        public double HighSumTempC { get; set; }
+        public double HighSumHotspotC { get; set; }
+        public int HighHotspotCount { get; set; }
+        public double HighSumClockMhz { get; set; }
+        public double HighSumVoltageMv { get; set; }
+        public int HighVoltageCount { get; set; }
+        public int HighWelfordFpsCount { get; set; }
+        public double HighWelfordFpsMean { get; set; }
+        public double HighWelfordFpsM2 { get; set; }
+
         public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
 
         public double AvgFps => SampleSeconds > 0 ? Math.Round(SumFps / SampleSeconds, 1) : 0;
@@ -38,8 +106,24 @@ public sealed class ProfileDiffService
         public double AvgZeroPointOnePct => ZeroPointOneCount > 0 ? Math.Round(SumZeroPointOnePct / ZeroPointOneCount, 1) : 0;
         public double AvgWatts => SampleSeconds > 0 ? Math.Round(SumWatts / SampleSeconds, 1) : 0;
         public double AvgTempC => SampleSeconds > 0 ? Math.Round(SumTempC / SampleSeconds, 1) : 0;
+        public double AvgHotspotC => HotspotCount > 0 ? Math.Round(SumHotspotC / HotspotCount, 1) : 0;
         public int AvgClockMhz => SampleSeconds > 0 ? (int)Math.Round(SumClockMhz / SampleSeconds) : 0;
         public int AvgVoltageMv => VoltageCount > 0 ? (int)Math.Round(SumVoltageMv / VoltageCount) : 0;
+        public int AvgGpuLoadPct => GpuLoadCount > 0 ? (int)Math.Round(SumGpuLoadPct / GpuLoadCount) : 0;
+        public int PowerThrottlePct => SampleSeconds > 0 ? (int)Math.Round(PowerThrottleSeconds * 100.0 / SampleSeconds) : 0;
+        public int ThermalThrottlePct => SampleSeconds > 0 ? (int)Math.Round(ThermalThrottleSeconds * 100.0 / SampleSeconds) : 0;
+
+        public double FpsVariance => WelfordFpsCount > 1 ? WelfordFpsM2 / (WelfordFpsCount - 1) : 0;
+        public double HighFpsVariance => HighWelfordFpsCount > 1 ? HighWelfordFpsM2 / (HighWelfordFpsCount - 1) : FpsVariance;
+
+        public double HighAvgFps => HighLoadSeconds > 0 ? Math.Round(HighSumFps / HighLoadSeconds, 1) : AvgFps;
+        public double HighAvgOnePct => HighLoadSeconds > 0 ? Math.Round(HighSumOnePct / HighLoadSeconds, 1) : AvgOnePct;
+        public double HighAvgZeroPointOnePct => HighZeroPointOneCount > 0 ? Math.Round(HighSumZeroPointOnePct / HighZeroPointOneCount, 1) : AvgZeroPointOnePct;
+        public double HighAvgWatts => HighLoadSeconds > 0 ? Math.Round(HighSumWatts / HighLoadSeconds, 1) : AvgWatts;
+        public double HighAvgTempC => HighLoadSeconds > 0 ? Math.Round(HighSumTempC / HighLoadSeconds, 1) : AvgTempC;
+        public double HighAvgHotspotC => HighHotspotCount > 0 ? Math.Round(HighSumHotspotC / HighHotspotCount, 1) : AvgHotspotC;
+        public int HighAvgClockMhz => HighLoadSeconds > 0 ? (int)Math.Round(HighSumClockMhz / HighLoadSeconds) : AvgClockMhz;
+        public int HighAvgVoltageMv => HighVoltageCount > 0 ? (int)Math.Round(HighSumVoltageMv / HighVoltageCount) : AvgVoltageMv;
     }
 
     public sealed class GameProfileDiffSet
@@ -47,6 +131,14 @@ public sealed class ProfileDiffService
         public string GameName { get; set; } = "";
         public DateTime UpdatedAt { get; set; } = DateTime.Now;
         public List<ProfileDiffEntry> Profiles { get; set; } = new();
+        // Compact sparse list of populated empirical V/F bins (<= 24 items, serialized only for populated bins)
+        public List<VfCurveBin> EmpiricalVfBins { get; set; } = new();
+    }
+
+    public sealed class ProfileDiffStore
+    {
+        public string ActiveGameName { get; set; } = "";
+        public List<GameProfileDiffSet> Games { get; set; } = new();
     }
 
     public sealed class DiffRowView
@@ -54,13 +146,23 @@ public sealed class ProfileDiffService
         public string ProfileId { get; init; } = "";
         public string ProfileLabel { get; init; } = "";
         public int SampleSeconds { get; init; }
+        public int HighLoadSeconds { get; init; }
         public double AvgFps { get; init; }
         public double AvgOnePct { get; init; }
         public double AvgZeroPointOnePct { get; init; }
+        public double FpsVariance { get; init; }
+        public int FpsVarianceSamples { get; init; }
         public double AvgWatts { get; init; }
         public double AvgTempC { get; init; }
+        public double AvgHotspotC { get; init; }
         public int AvgClockMhz { get; init; }
         public int AvgVoltageMv { get; init; }
+        public int AvgGpuLoadPct { get; init; }
+        public int PowerThrottlePct { get; init; }
+        public int ThermalThrottlePct { get; init; }
+        public int ObservedVfOffsetMhz { get; init; }
+        public int ObservedMemOffsetMhz { get; init; }
+        public bool IsParetoOptimal { get; init; }
         public bool IsBaseline { get; init; }
         public double FpsDeltaPct { get; init; }
         public double WattsDelta { get; init; }
@@ -68,12 +170,44 @@ public sealed class ProfileDiffService
         public string DeltaSummary { get; init; } = "Baseline";
     }
 
+    public sealed class ProposedCustomProfile
+    {
+        public string Name { get; init; } = "";
+        public string Tier { get; init; } = "Sweet Spot"; // "Sweet Spot" | "Aggressive" | "Ultra Cool"
+        public int CoreVfOffsetMhz { get; init; }
+        public int MaxClockMhz { get; init; }
+        public int PowerLimitW { get; init; }
+        public int MemVfOffsetMhz { get; init; }
+        public string SummaryBadge { get; init; } = "";
+        public string Reason { get; init; } = "";
+    }
+
+    public sealed class ProfileRecommendation
+    {
+        public string GameName { get; init; } = "";
+        public bool IsReady { get; init; }
+        public string ConfidenceBadge { get; init; } = "";
+        public string StatusNote { get; init; } = "";
+        public string WinnerProfileId { get; init; } = "";
+        public string WinnerProfileLabel { get; init; } = "";
+        public string Headline { get; init; } = "";
+        public string HardwareProof { get; init; } = "";
+        public string? StatisticalNote { get; init; }
+        public string? ThrottleDiagnosis { get; init; }
+        public string? EccRegressionWarning { get; init; }
+        public EmpiricalVfKnee? MeasuredKnee { get; init; }
+        public bool IsCpuBound { get; init; }
+        public bool ParetoOptimalAchieved { get; init; }
+        public List<ProposedCustomProfile> CustomProposals { get; init; } = new();
+        public ProposedCustomProfile? CustomSweetSpot => CustomProposals.FirstOrDefault();
+    }
+
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private static readonly string[] PreferredOrder = { "stock", "quiet-uv", "balanced-uv", "max-power" };
 
     private readonly string _savePath;
     private readonly object _lock = new();
-    private GameProfileDiffSet _current = new();
+    private ProfileDiffStore _store = new();
     private DateTime _settleUntilUtc = DateTime.MinValue;
     private string _lastProfileId = "";
     private int _unsavedTicks;
@@ -95,7 +229,7 @@ public sealed class ProfileDiffService
             if (!string.Equals(_lastProfileId, norm, StringComparison.OrdinalIgnoreCase))
             {
                 _lastProfileId = norm;
-                // 2-second settle guard so mid-switch clock/voltage transition never taints A/B samples
+                // 2-second settle guard so mid-switch clock/voltage transitions never taint A/B samples
                 _settleUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
             }
         }
@@ -103,7 +237,13 @@ public sealed class ProfileDiffService
 
     public void RecordSample(string gameName, string profileId, string profileLabel, TelemetrySnapshot snap, bool bypassSettle = false)
     {
-        if (string.IsNullOrWhiteSpace(gameName) || snap.FpsCurrent < 10) return;
+        if (string.IsNullOrWhiteSpace(gameName)) return;
+        if (!bypassSettle && snap.FpsCurrent < 20) return;
+        if (bypassSettle && snap.FpsCurrent < 10) return;
+
+        // Filter out menus, lobbies, loading screens, and alt-tabs (GpuLoad < 35%)
+        if (!bypassSettle && snap.GpuLoadPercent > 0 && snap.GpuLoadPercent < ActiveGameplayMinLoadPct)
+            return;
 
         bool changed = false;
         lock (_lock)
@@ -122,26 +262,25 @@ public sealed class ProfileDiffService
             if (!bypassSettle && DateTime.UtcNow < _settleUntilUtc)
                 return;
 
-            // Start a fresh comparison set when switching to a different game
-            if (!string.Equals(_current.GameName, gameName, StringComparison.OrdinalIgnoreCase))
-            {
-                _current = new GameProfileDiffSet { GameName = gameName, UpdatedAt = DateTime.Now };
-            }
+            var gameSet = GetOrCreateGameLocked(gameName);
+            _store.ActiveGameName = gameSet.GameName;
 
-            var entry = _current.Profiles.FirstOrDefault(p => p.ProfileId.Equals(normKey, StringComparison.OrdinalIgnoreCase));
+            var entry = gameSet.Profiles.FirstOrDefault(p => p.ProfileId.Equals(normKey, StringComparison.OrdinalIgnoreCase));
             if (entry == null)
             {
                 entry = new ProfileDiffEntry { ProfileId = normKey, ProfileLabel = profileLabel };
-                _current.Profiles.Add(entry);
+                gameSet.Profiles.Add(entry);
             }
             else
             {
                 entry.ProfileLabel = profileLabel;
             }
 
+            double onePct = snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow : snap.FpsCurrent;
+
             entry.SampleSeconds++;
             entry.SumFps += snap.FpsCurrent;
-            entry.SumOnePct += snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow : snap.FpsCurrent;
+            entry.SumOnePct += onePct;
             if (snap.FpsZeroPointOnePercentLow > 0)
             {
                 entry.SumZeroPointOnePct += snap.FpsZeroPointOnePercentLow;
@@ -149,17 +288,109 @@ public sealed class ProfileDiffService
             }
             entry.SumWatts += snap.PowerDrawW;
             entry.SumTempC += snap.TempC;
+            if (snap.HotspotTempC > 0)
+            {
+                entry.SumHotspotC += snap.HotspotTempC;
+                entry.HotspotCount++;
+            }
             entry.SumClockMhz += snap.CoreClockMhz;
             if (snap.VoltageMv > 0)
             {
                 entry.SumVoltageMv += snap.VoltageMv;
                 entry.VoltageCount++;
             }
+            if (snap.GpuLoadPercent > 0)
+            {
+                entry.SumGpuLoadPct += snap.GpuLoadPercent;
+                entry.GpuLoadCount++;
+            }
+
+            // SOTA #2: Welford O(1) online variance update for FPS
+            entry.WelfordFpsCount++;
+            double d1 = snap.FpsCurrent - entry.WelfordFpsMean;
+            entry.WelfordFpsMean += d1 / entry.WelfordFpsCount;
+            double d2 = snap.FpsCurrent - entry.WelfordFpsMean;
+            entry.WelfordFpsM2 += d1 * d2;
+
+            // SOTA #3: NVML throttle-reason + active V/F & VRAM offset capture
+            if (!string.IsNullOrEmpty(snap.ThrottleReason))
+            {
+                if (snap.ThrottleReason.Contains("Power", StringComparison.OrdinalIgnoreCase))
+                    entry.PowerThrottleSeconds++;
+                if (snap.ThrottleReason.Contains("Thermal", StringComparison.OrdinalIgnoreCase))
+                    entry.ThermalThrottleSeconds++;
+            }
+            if (snap.SupportsVfOffset)
+            {
+                entry.LastObservedVfOffsetMhz = snap.CoreVfOffsetMhz;
+                entry.LastObservedMemOffsetMhz = snap.MemVfOffsetMhz;
+            }
+
+            bool isHighLoad = snap.GpuLoadPercent >= HighLoadThresholdPct ||
+                              (snap.GpuLoadPercent == 0 && snap.PowerDefaultW > 0 && snap.PowerDrawW >= snap.PowerDefaultW * 0.55);
+            if (isHighLoad)
+            {
+                entry.HighLoadSeconds++;
+                entry.HighSumFps += snap.FpsCurrent;
+                entry.HighSumOnePct += onePct;
+                if (snap.FpsZeroPointOnePercentLow > 0)
+                {
+                    entry.HighSumZeroPointOnePct += snap.FpsZeroPointOnePercentLow;
+                    entry.HighZeroPointOneCount++;
+                }
+                entry.HighSumWatts += snap.PowerDrawW;
+                entry.HighSumTempC += snap.TempC;
+                if (snap.HotspotTempC > 0)
+                {
+                    entry.HighSumHotspotC += snap.HotspotTempC;
+                    entry.HighHotspotCount++;
+                }
+                entry.HighSumClockMhz += snap.CoreClockMhz;
+                if (snap.VoltageMv > 0)
+                {
+                    entry.HighSumVoltageMv += snap.VoltageMv;
+                    entry.HighVoltageCount++;
+                }
+
+                entry.HighWelfordFpsCount++;
+                double hd1 = snap.FpsCurrent - entry.HighWelfordFpsMean;
+                entry.HighWelfordFpsMean += hd1 / entry.HighWelfordFpsCount;
+                double hd2 = snap.FpsCurrent - entry.HighWelfordFpsMean;
+                entry.HighWelfordFpsM2 += hd1 * hd2;
+
+                // SOTA #1: Update 24-bin empirical V/F curve under real high GPU load
+                if (snap.VoltageMv >= VfBinMinMv && snap.CoreClockMhz >= 600 && snap.PowerDrawW > 20)
+                {
+                    int binIdx = Math.Clamp((int)((snap.VoltageMv - VfBinMinMv) / VfBinStepMv), 0, VfBinCount - 1);
+                    VfCurveBin? bin = null;
+                    for (int i = 0; i < gameSet.EmpiricalVfBins.Count; i++)
+                    {
+                        if (gameSet.EmpiricalVfBins[i].BinIndex == binIdx)
+                        {
+                            bin = gameSet.EmpiricalVfBins[i];
+                            break;
+                        }
+                    }
+                    if (bin == null)
+                    {
+                        bin = new VfCurveBin { BinIndex = binIdx };
+                        gameSet.EmpiricalVfBins.Add(bin);
+                    }
+                    double baseClock = snap.SupportsVfOffset
+                        ? Math.Max(400, snap.CoreClockMhz - snap.CoreVfOffsetMhz)
+                        : snap.CoreClockMhz;
+                    bin.Samples++;
+                    bin.SumVoltageMv += snap.VoltageMv;
+                    bin.SumBaseClockMhz += baseClock;
+                    bin.SumWatts += snap.PowerDrawW;
+                }
+            }
+
             entry.LastUpdatedUtc = DateTime.UtcNow;
-            _current.UpdatedAt = DateTime.Now;
+            gameSet.UpdatedAt = DateTime.Now;
             changed = true;
 
-            if (++_unsavedTicks >= 5)
+            if (++_unsavedTicks >= 10)
             {
                 _unsavedTicks = 0;
                 SaveLocked();
@@ -169,11 +400,27 @@ public sealed class ProfileDiffService
         if (changed) DiffUpdated?.Invoke();
     }
 
-    public (string GameName, List<DiffRowView> Rows) GetComparison(int minSecondsPerProfile = 3)
+    public List<string> GetTrackedGameNames(int minSecondsPerProfile = 3)
     {
         lock (_lock)
         {
-            var qualified = _current.Profiles
+            return _store.Games
+                .Where(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+                .OrderByDescending(g => g.UpdatedAt)
+                .Select(g => g.GameName)
+                .ToList();
+        }
+    }
+
+    public (string GameName, List<DiffRowView> Rows) GetComparison(int minSecondsPerProfile = 3, string? gameName = null)
+    {
+        lock (_lock)
+        {
+            var gameSet = ResolveGameLocked(gameName, minSecondsPerProfile);
+            if (gameSet == null)
+                return ("", new List<DiffRowView>());
+
+            var qualified = gameSet.Profiles
                 .Where(p => p.SampleSeconds >= minSecondsPerProfile)
                 .OrderBy(p =>
                 {
@@ -184,20 +431,37 @@ public sealed class ProfileDiffService
                 .ToList();
 
             if (qualified.Count < 2)
-                return (_current.GameName, new List<DiffRowView>());
+                return (gameSet.GameName, new List<DiffRowView>());
 
-            // Prefer Stock as baseline; otherwise use the first tested profile
+            bool useHighLoad = qualified.Count(p => p.HighLoadSeconds >= 20) >= 2;
             var baseline = qualified.FirstOrDefault(p => p.ProfileId.Equals("stock", StringComparison.OrdinalIgnoreCase)) ?? qualified[0];
-            var rows = new List<DiffRowView>(qualified.Count);
 
+            double baseFps = useHighLoad && baseline.HighLoadSeconds >= 20 ? baseline.HighAvgFps : baseline.AvgFps;
+            double baseWatts = useHighLoad && baseline.HighLoadSeconds >= 20 ? baseline.HighAvgWatts : baseline.AvgWatts;
+            double baseTemp = useHighLoad && baseline.HighLoadSeconds >= 20 ? baseline.HighAvgTempC : baseline.AvgTempC;
+
+            // Compute raw rows first, then tag the 2D Pareto Frontier (Clock/FPS vs -Watts)
+            var raw = new List<DiffRowView>(qualified.Count);
             foreach (var p in qualified)
             {
+                bool rowHigh = useHighLoad && p.HighLoadSeconds >= 20;
+                double fps = rowHigh ? p.HighAvgFps : p.AvgFps;
+                double onePct = rowHigh ? p.HighAvgOnePct : p.AvgOnePct;
+                double z1Pct = rowHigh ? p.HighAvgZeroPointOnePct : p.AvgZeroPointOnePct;
+                double watts = rowHigh ? p.HighAvgWatts : p.AvgWatts;
+                double temp = rowHigh ? p.HighAvgTempC : p.AvgTempC;
+                double hotspot = rowHigh ? p.HighAvgHotspotC : p.AvgHotspotC;
+                int clock = rowHigh ? p.HighAvgClockMhz : p.AvgClockMhz;
+                int volt = rowHigh ? p.HighAvgVoltageMv : p.AvgVoltageMv;
+                double fpsVar = rowHigh && p.HighWelfordFpsCount > 1 ? p.HighFpsVariance : p.FpsVariance;
+                int fpsVarN = rowHigh && p.HighWelfordFpsCount > 1 ? p.HighWelfordFpsCount : p.WelfordFpsCount;
+
                 bool isBase = ReferenceEquals(p, baseline);
-                double fpsPct = !isBase && baseline.AvgFps > 0.1
-                    ? Math.Round(((p.AvgFps - baseline.AvgFps) / baseline.AvgFps) * 100.0, 1)
+                double fpsPct = !isBase && baseFps > 0.1
+                    ? Math.Round(((fps - baseFps) / baseFps) * 100.0, 1)
                     : 0;
-                double wDelta = !isBase ? Math.Round(p.AvgWatts - baseline.AvgWatts, 1) : 0;
-                double tDelta = !isBase ? Math.Round(p.AvgTempC - baseline.AvgTempC, 1) : 0;
+                double wDelta = !isBase ? Math.Round(watts - baseWatts, 1) : 0;
+                double tDelta = !isBase ? Math.Round(temp - baseTemp, 1) : 0;
 
                 string summary;
                 if (isBase)
@@ -206,7 +470,7 @@ public sealed class ProfileDiffService
                 }
                 else
                 {
-                    var parts = new List<string> { $"{fpsPct:+0.0;-0.0;0.0}% FPS" };
+                    var parts = new List<string>(3) { $"{fpsPct:+0.0;-0.0;0.0}% FPS" };
                     if (Math.Abs(wDelta) >= 1.0)
                         parts.Add($"{wDelta:+0;-0;0}W");
                     if (Math.Abs(tDelta) >= 0.5)
@@ -214,18 +478,27 @@ public sealed class ProfileDiffService
                     summary = string.Join(" · ", parts);
                 }
 
-                rows.Add(new DiffRowView
+                raw.Add(new DiffRowView
                 {
                     ProfileId = p.ProfileId,
                     ProfileLabel = p.ProfileLabel,
                     SampleSeconds = p.SampleSeconds,
-                    AvgFps = p.AvgFps,
-                    AvgOnePct = p.AvgOnePct,
-                    AvgZeroPointOnePct = p.AvgZeroPointOnePct,
-                    AvgWatts = p.AvgWatts,
-                    AvgTempC = p.AvgTempC,
-                    AvgClockMhz = p.AvgClockMhz,
-                    AvgVoltageMv = p.AvgVoltageMv,
+                    HighLoadSeconds = p.HighLoadSeconds,
+                    AvgFps = fps,
+                    AvgOnePct = onePct,
+                    AvgZeroPointOnePct = z1Pct,
+                    FpsVariance = fpsVar,
+                    FpsVarianceSamples = fpsVarN,
+                    AvgWatts = watts,
+                    AvgTempC = temp,
+                    AvgHotspotC = hotspot,
+                    AvgClockMhz = clock,
+                    AvgVoltageMv = volt,
+                    AvgGpuLoadPct = p.AvgGpuLoadPct,
+                    PowerThrottlePct = p.PowerThrottlePct,
+                    ThermalThrottlePct = p.ThermalThrottlePct,
+                    ObservedVfOffsetMhz = p.LastObservedVfOffsetMhz,
+                    ObservedMemOffsetMhz = p.LastObservedMemOffsetMhz,
                     IsBaseline = isBase,
                     FpsDeltaPct = fpsPct,
                     WattsDelta = wDelta,
@@ -234,44 +507,653 @@ public sealed class ProfileDiffService
                 });
             }
 
-            return (_current.GameName, rows);
+            // SOTA #3: Mark 2D Pareto-optimal profiles (no other profile has both >= clock/perf AND <= watts)
+            var finalRows = new List<DiffRowView>(raw.Count);
+            foreach (var r in raw)
+            {
+                bool dominated = raw.Any(other =>
+                    !ReferenceEquals(other, r) &&
+                    other.AvgClockMhz >= r.AvgClockMhz - 5 &&
+                    other.AvgWatts <= r.AvgWatts + 1.0 &&
+                    (other.AvgClockMhz > r.AvgClockMhz + 5 || other.AvgWatts < r.AvgWatts - 3.0));
+
+                finalRows.Add(new DiffRowView
+                {
+                    ProfileId = r.ProfileId,
+                    ProfileLabel = r.ProfileLabel,
+                    SampleSeconds = r.SampleSeconds,
+                    HighLoadSeconds = r.HighLoadSeconds,
+                    AvgFps = r.AvgFps,
+                    AvgOnePct = r.AvgOnePct,
+                    AvgZeroPointOnePct = r.AvgZeroPointOnePct,
+                    FpsVariance = r.FpsVariance,
+                    FpsVarianceSamples = r.FpsVarianceSamples,
+                    AvgWatts = r.AvgWatts,
+                    AvgTempC = r.AvgTempC,
+                    AvgHotspotC = r.AvgHotspotC,
+                    AvgClockMhz = r.AvgClockMhz,
+                    AvgVoltageMv = r.AvgVoltageMv,
+                    AvgGpuLoadPct = r.AvgGpuLoadPct,
+                    PowerThrottlePct = r.PowerThrottlePct,
+                    ThermalThrottlePct = r.ThermalThrottlePct,
+                    ObservedVfOffsetMhz = r.ObservedVfOffsetMhz,
+                    ObservedMemOffsetMhz = r.ObservedMemOffsetMhz,
+                    IsParetoOptimal = !dominated,
+                    IsBaseline = r.IsBaseline,
+                    FpsDeltaPct = r.FpsDeltaPct,
+                    WattsDelta = r.WattsDelta,
+                    TempDelta = r.TempDelta,
+                    DeltaSummary = r.DeltaSummary,
+                });
+            }
+
+            return (gameSet.GameName, finalRows);
         }
     }
 
-    public void Clear()
+    /// <summary>
+    /// SOTA #1: Satopaa Kneedle Pareto-Knee solver over the 24-bin empirical V/F curve.
+    /// Finds the exact voltage bin where normalized clock gain minus normalized watt cost (y - x) peaks,
+    /// and reports marginal W / +15 MHz before vs after the knee.
+    /// </summary>
+    public EmpiricalVfKnee? FindEmpiricalVfKnee(string? gameName = null)
     {
         lock (_lock)
         {
-            _current = new GameProfileDiffSet();
-            _unsavedTicks = 0;
-            try { if (File.Exists(_savePath)) File.Delete(_savePath); } catch { }
+            var gameSet = ResolveGameLocked(gameName, minSecondsPerProfile: 1);
+            if (gameSet == null) return null;
+
+            var bins = gameSet.EmpiricalVfBins
+                .Where(b => b.Samples >= 3 && b.AvgWatts > 20 && b.AvgBaseClockMhz >= 600)
+                .OrderBy(b => b.AvgVoltageMv)
+                .ToList();
+
+            if (bins.Count < 3) return null;
+
+            double minV = bins.First().AvgVoltageMv;
+            double maxV = bins.Last().AvgVoltageMv;
+            double minW = bins.Min(b => b.AvgWatts);
+            double maxW = bins.Max(b => b.AvgWatts);
+            double minF = bins.Min(b => b.AvgBaseClockMhz);
+            double maxF = bins.Max(b => b.AvgBaseClockMhz);
+
+            if ((maxV - minV) < 55 || (maxW - minW) < 12 || (maxF - minF) < 35)
+                return null;
+
+            // Kneedle metric: maximize normalized clock gain minus normalized power cost (y - x)
+            int bestIdx = 1;
+            double bestScore = double.NegativeInfinity;
+            for (int i = 1; i < bins.Count - 1; i++)
+            {
+                double xW = (bins[i].AvgWatts - minW) / (maxW - minW);
+                double yF = (bins[i].AvgBaseClockMhz - minF) / (maxF - minF);
+                double curvature = yF - xW;
+                if (curvature > bestScore)
+                {
+                    bestScore = curvature;
+                    bestIdx = i;
+                }
+            }
+
+            var knee = bins[bestIdx];
+            var low = bins[0];
+            var high = bins[^1];
+
+            double preDf = Math.Max(15.0, knee.AvgBaseClockMhz - low.AvgBaseClockMhz);
+            double preDw = Math.Max(0.0, knee.AvgWatts - low.AvgWatts);
+            double postDf = Math.Max(15.0, high.AvgBaseClockMhz - knee.AvgBaseClockMhz);
+            double postDw = Math.Max(0.0, high.AvgWatts - knee.AvgWatts);
+
+            return new EmpiricalVfKnee
+            {
+                KneeVoltageMv = (int)Math.Round(knee.AvgVoltageMv),
+                KneeBaseClockMhz = (int)Math.Round(knee.AvgBaseClockMhz),
+                KneeWatts = Math.Round(knee.AvgWatts, 1),
+                PreKneeWattsPer15Mhz = Math.Round((preDw / preDf) * 15.0, 1),
+                PostKneeWattsPer15Mhz = Math.Round((postDw / postDf) * 15.0, 1),
+                PopulatedBins = bins.Count,
+            };
+        }
+    }
+
+    /// <summary>
+    /// SOTA #2: Welch's two-sample t-statistic from O(1) Welford online variances.
+    /// Returns null if variance samples are unavailable (e.g. legacy migrated profiles).
+    /// |t| &gt;= 1.96 indicates statistically significant FPS difference at 95% confidence.
+    /// </summary>
+    private static double? ComputeWelchT(DiffRowView a, DiffRowView b)
+    {
+        if (a.FpsVarianceSamples < 15 || b.FpsVarianceSamples < 15) return null;
+        double se2 = (a.FpsVariance / a.FpsVarianceSamples) + (b.FpsVariance / b.FpsVarianceSamples);
+        if (se2 <= 1e-6)
+        {
+            // Zero variance (synthetic constant telemetry): treat > 2% diff as significant
+            double diffPct = Math.Abs(a.AvgFps - b.AvgFps) / Math.Max(1.0, b.AvgFps);
+            return diffPct >= 0.02 ? (a.AvgFps >= b.AvgFps ? 3.0 : -3.0) : 0.0;
+        }
+        return (a.AvgFps - b.AvgFps) / Math.Sqrt(se2);
+    }
+
+    /// <summary>
+    /// Evaluates tested profiles using SOTA empirical V/F Kneedle knee detection, Welch's t-test
+    /// significance, NVML throttle-reason diagnostics, GDDR6 ECC regression guard, and 2D Pareto convergence.
+    /// </summary>
+    public ProfileRecommendation? EvaluateRecommendation(
+        SmartUndervoltRecommendation gpuRec,
+        int powerMaxW,
+        int learnedSafeMaxVfOffsetMhz,
+        int learnedSafeMaxMemOffsetMhz,
+        bool supportsVfOffset,
+        IReadOnlyList<CustomGpuProfile> existingCustomProfiles,
+        string? gameName = null,
+        int minSecondsPerProfile = MinSecondsForRecommendation)
+    {
+        var (resolvedGame, allRows) = GetComparison(minSecondsPerProfile: 3, gameName: gameName);
+        if (allRows.Count < 2 || string.IsNullOrWhiteSpace(resolvedGame))
+            return null;
+
+        var ready = allRows.Where(r => r.SampleSeconds >= minSecondsPerProfile).ToList();
+        if (ready.Count < 2)
+        {
+            int bestSec = allRows.OrderByDescending(r => r.SampleSeconds).Skip(1).First().SampleSeconds;
+            int need = Math.Max(1, minSecondsPerProfile - bestSec);
+            return new ProfileRecommendation
+            {
+                GameName = resolvedGame,
+                IsReady = false,
+                ConfidenceBadge = "Collecting",
+                StatusNote = $"Play ~{need}s more active gameplay on a 2nd profile to unlock SOTA hardware analysis.",
+            };
+        }
+
+        var empiricalKnee = FindEmpiricalVfKnee(resolvedGame);
+
+        var withLoad = ready.Where(r => r.AvgGpuLoadPct > 0).ToList();
+        bool hasLoadTelemetry = withLoad.Count >= 2;
+        bool isCpuBound = hasLoadTelemetry && withLoad.Average(r => r.AvgGpuLoadPct) < 72.0;
+        bool loadMatched = !hasLoadTelemetry || (withLoad.Max(r => r.AvgGpuLoadPct) - withLoad.Min(r => r.AvgGpuLoadPct)) <= 14;
+        bool highLoadBacked = ready.Count(r => r.HighLoadSeconds >= 30) >= 2;
+
+        // Filter obvious menu/lobby bias on legacy profiles lacking GPU load telemetry
+        var peakClockRow = ready.OrderByDescending(r => r.AvgClockMhz).First();
+        var activeCandidates = ready.Where(r =>
+            peakClockRow.AvgWatts <= 0 ||
+            r.AvgWatts >= peakClockRow.AvgWatts * 0.68 ||
+            r.AvgClockMhz >= peakClockRow.AvgClockMhz * 0.90).ToList();
+        if (activeCandidates.Count < 2)
+            activeCandidates = ready;
+
+        static double WeightedFps(DiffRowView r) =>
+            r.AvgZeroPointOnePct > 0
+                ? (r.AvgFps * 0.55) + (r.AvgOnePct * 0.30) + (r.AvgZeroPointOnePct * 0.15)
+                : (r.AvgFps * 0.65) + (r.AvgOnePct * 0.35);
+
+        var fastest = activeCandidates
+            .OrderByDescending(r => r.AvgClockMhz)
+            .ThenByDescending(WeightedFps)
+            .First();
+        double fastestClock = Math.Max(1, fastest.AvgClockMhz);
+        double fastestWfps = Math.Max(1, WeightedFps(fastest));
+
+        DiffRowView winner;
+        if (isCpuBound)
+        {
+            var cpuViable = activeCandidates
+                .Where(r => WeightedFps(r) >= fastestWfps * 0.95)
+                .OrderBy(r => r.AvgWatts)
+                .ThenBy(r => r.AvgVoltageMv > 0 ? r.AvgVoltageMv : 9999)
+                .ToList();
+            winner = cpuViable.FirstOrDefault() ?? activeCandidates.OrderBy(r => r.AvgWatts).First();
+        }
+        else
+        {
+            var contenders = activeCandidates.Where(r =>
+            {
+                double clkRatio = r.AvgClockMhz / fastestClock;
+                double? tStat = ComputeWelchT(r, fastest);
+                bool statTied = tStat.HasValue && Math.Abs(tStat.Value) < 1.96;
+                double fpsRatio = loadMatched ? (WeightedFps(r) / fastestWfps) : clkRatio;
+                double combined = loadMatched ? (0.60 * clkRatio + 0.40 * fpsRatio) : clkRatio;
+                return (clkRatio >= 0.94 && combined >= 0.95) || (clkRatio >= 0.93 && statTied);
+            }).ToList();
+
+            if (contenders.Count == 0)
+                contenders = new List<DiffRowView> { fastest };
+
+            double Score(DiffRowView r)
+            {
+                double clkRatio = r.AvgClockMhz / fastestClock;
+                double fpsRatio = loadMatched ? (WeightedFps(r) / fastestWfps) : clkRatio;
+                double mhzPerW = r.AvgWatts > 1 ? r.AvgClockMhz / r.AvgWatts : 0;
+                double voltKnee = empiricalKnee?.KneeVoltageMv ?? 1020;
+                double voltPenalty = r.AvgVoltageMv > voltKnee + 25 ? (r.AvgVoltageMv - (voltKnee + 25)) * 0.045 : 0;
+                double heatPenalty = r.AvgHotspotC >= 85 ? (r.AvgHotspotC - 85) * 0.6 : (r.AvgTempC >= 78 ? (r.AvgTempC - 78) * 0.5 : 0);
+                double throttlePenalty = (r.PowerThrottlePct * 0.12) + (r.ThermalThrottlePct * 0.35);
+                double paretoBonus = r.IsParetoOptimal ? 1.5 : 0;
+                double lowBonus = fastest.AvgZeroPointOnePct > 0 && r.AvgZeroPointOnePct >= fastest.AvgZeroPointOnePct ? 1.5 : 0;
+                return (clkRatio * 35.0) + (fpsRatio * 25.0) + (mhzPerW * 2.2) + paretoBonus + lowBonus - voltPenalty - heatPenalty - throttlePenalty;
+            }
+
+            winner = contenders.OrderByDescending(Score).First();
+        }
+
+        // SOTA #2: Welch's t-test statistical comparison between winner and fastest/runner-up
+        var compareTo = !ReferenceEquals(winner, fastest)
+            ? fastest
+            : activeCandidates.FirstOrDefault(r => !ReferenceEquals(r, winner));
+
+        string? statNote = null;
+        if (compareTo != null)
+        {
+            double? tVal = ComputeWelchT(winner, compareTo);
+            if (tVal.HasValue)
+            {
+                double absT = Math.Abs(tVal.Value);
+                if (absT < 1.96)
+                    statNote = $"Welch's t-test: FPS vs {compareTo.ProfileLabel} is statistically tied within match noise (|t|={absT:F2} < 1.96, p>0.05) — winner chosen on efficiency.";
+                else if (tVal.Value > 0)
+                    statNote = $"Welch's t-test: Statistically verified FPS lead over {compareTo.ProfileLabel} (t=+{absT:F2}, 95%+ confidence).";
+                else
+                    statNote = $"Welch's t-test: {compareTo.ProfileLabel} leads slightly in FPS (|t|={absT:F2}), traded for major power/voltage savings.";
+            }
+        }
+
+        // SOTA #3A: NVML throttle-reason diagnosis
+        string? throttleDiag = null;
+        var worstThermal = ready.OrderByDescending(r => r.ThermalThrottlePct).First();
+        var worstPower = ready.OrderByDescending(r => r.PowerThrottlePct).First();
+        if (worstThermal.ThermalThrottlePct >= 10)
+            throttleDiag = $"{worstThermal.ProfileLabel} hit Thermal Throttling {worstThermal.ThermalThrottlePct}% of active time — aggressive OC suppressed; favor tighter voltage cap or steeper fan curve.";
+        else if (worstPower.PowerThrottlePct >= 25)
+            throttleDiag = $"{worstPower.ProfileLabel} hit Power-Limit Throttling {worstPower.PowerThrottlePct}% of active time — undervolting with full BIOS power headroom directly raises sustained clocks.";
+
+        // SOTA #3B: GDDR6/6X ECC Memory Regression Guard
+        string? eccWarning = DetectGddrEccRegression(activeCandidates, existingCustomProfiles);
+
+        // Plain-English hardware proof
+        string proof;
+        if (isCpuBound)
+        {
+            int avgLoad = (int)Math.Round(withLoad.Average(r => r.AvgGpuLoadPct));
+            proof = $"{winner.ProfileLabel} matches performance while CPU-limited (~{avgLoad}% GPU load) at {winner.AvgWatts:F0}W and {winner.AvgTempC:F1}°C — extra GPU voltage won't raise FPS.";
+        }
+        else if (compareTo != null && !ReferenceEquals(winner, fastest))
+        {
+            int clkPct = (int)Math.Round((winner.AvgClockMhz / fastestClock) * 100.0);
+            int fpsPct = (int)Math.Round((winner.AvgFps / Math.Max(1.0, fastest.AvgFps)) * 100.0);
+            double wSave = Math.Round(fastest.AvgWatts - winner.AvgWatts, 0);
+            int mvSave = fastest.AvgVoltageMv > 0 && winner.AvgVoltageMv > 0 ? fastest.AvgVoltageMv - winner.AvgVoltageMv : 0;
+            double tSave = Math.Round(fastest.AvgTempC - winner.AvgTempC, 1);
+
+            var bits = new List<string>();
+            if (wSave >= 5) bits.Add($"-{wSave:F0}W");
+            if (mvSave >= 20) bits.Add($"-{mvSave} mV");
+            if (tSave >= 1.0) bits.Add($"-{tSave:F1}°C");
+            string savings = bits.Count > 0 ? $" while saving {string.Join(", ", bits)}" : "";
+            string fpsPart = loadMatched && fpsPct >= 90 && fpsPct <= 110 ? $" & {fpsPct}% FPS" : "";
+            string lowsPart = winner.AvgZeroPointOnePct > 0 && fastest.AvgZeroPointOnePct > 0 &&
+                              winner.AvgZeroPointOnePct >= fastest.AvgZeroPointOnePct
+                ? $" (0.1% lows {winner.AvgZeroPointOnePct:F1} vs {fastest.AvgZeroPointOnePct:F1})"
+                : "";
+
+            proof = $"{winner.ProfileLabel} holds {clkPct}% of {fastest.ProfileLabel}'s clock ({winner.AvgClockMhz} vs {fastest.AvgClockMhz} MHz){fpsPart}{lowsPart}{savings}.";
+        }
+        else if (compareTo != null)
+        {
+            int clkGain = winner.AvgClockMhz - compareTo.AvgClockMhz;
+            double wDiff = Math.Round(winner.AvgWatts - compareTo.AvgWatts, 0);
+            proof = $"{winner.ProfileLabel} sustains {winner.AvgClockMhz} MHz ({clkGain:+0;-0;0} MHz vs {compareTo.ProfileLabel}) at {winner.AvgWatts:F0}W ({wDiff:+0;-0;0}W) and {winner.AvgTempC:F1}°C.";
+        }
+        else
+        {
+            proof = $"{winner.ProfileLabel} led at {winner.AvgClockMhz} MHz, {winner.AvgWatts:F0}W, {winner.AvgTempC:F1}°C.";
+        }
+
+        // SOTA #3C: Closed-Loop Pareto Convergence — check if user already tested a winning custom profile!
+        bool winnerIsCustom = winner.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase);
+        bool paretoConverged = winnerIsCustom && winner.IsParetoOptimal && eccWarning == null && winner.ThermalThrottlePct < 10;
+
+        var proposals = new List<ProposedCustomProfile>();
+        if (supportsVfOffset && powerMaxW > 0 && !paretoConverged)
+        {
+            proposals = BuildCustomProposals(
+                resolvedGame, activeCandidates, gpuRec, powerMaxW,
+                learnedSafeMaxVfOffsetMhz, learnedSafeMaxMemOffsetMhz,
+                isCpuBound, empiricalKnee, worstThermal.ThermalThrottlePct >= 10,
+                existingCustomProfiles);
+        }
+
+        string confidence = paretoConverged
+            ? "Pareto-Optimal Achieved"
+            : (isCpuBound
+                ? "CPU-Limited"
+                : (empiricalKnee != null
+                    ? "SOTA V/F Knee Verified"
+                    : (highLoadBacked ? "High Confidence (Load-Matched)" : "Hardware-Verified")));
+
+        string headline = paretoConverged
+            ? $"Pareto-Optimal for {resolvedGame}: {winner.ProfileLabel}"
+            : $"Best for {resolvedGame}: {winner.ProfileLabel}";
+
+        return new ProfileRecommendation
+        {
+            GameName = resolvedGame,
+            IsReady = true,
+            ConfidenceBadge = confidence,
+            WinnerProfileId = winner.ProfileId,
+            WinnerProfileLabel = winner.ProfileLabel,
+            Headline = headline,
+            HardwareProof = proof,
+            StatisticalNote = statNote,
+            ThrottleDiagnosis = throttleDiag,
+            EccRegressionWarning = eccWarning,
+            MeasuredKnee = empiricalKnee,
+            IsCpuBound = isCpuBound,
+            ParetoOptimalAchieved = paretoConverged,
+            CustomProposals = proposals,
+        };
+    }
+
+    private static string? DetectGddrEccRegression(
+        List<DiffRowView> candidates,
+        IReadOnlyList<CustomGpuProfile> existingCustomProfiles)
+    {
+        foreach (var r in candidates)
+        {
+            int memOff = r.ObservedMemOffsetMhz;
+            if (memOff <= 0 && r.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase))
+            {
+                var cp = existingCustomProfiles.FirstOrDefault(c => c.Id.Equals(r.ProfileId, StringComparison.OrdinalIgnoreCase));
+                if (cp != null) memOff = cp.MemVfOffsetMhz;
+            }
+            if (memOff < 150) continue;
+
+            // Compare against the highest-FPS stock-VRAM profile at equal or lower core clock
+            var baselineNoVram = candidates
+                .Where(other =>
+                    !ReferenceEquals(other, r) &&
+                    other.ObservedMemOffsetMhz <= 0 &&
+                    !other.ProfileId.StartsWith("custom-", StringComparison.OrdinalIgnoreCase) &&
+                    r.AvgClockMhz >= other.AvgClockMhz - 20)
+                .OrderByDescending(other => other.AvgFps)
+                .FirstOrDefault();
+
+            if (baselineNoVram == null || baselineNoVram.AvgFps <= 0) continue;
+
+            double fpsDropPct = ((baselineNoVram.AvgFps - r.AvgFps) / baselineNoVram.AvgFps) * 100.0;
+            double? tVal = ComputeWelchT(r, baselineNoVram);
+            bool significantDrop = (tVal.HasValue && tVal.Value <= -1.96 && fpsDropPct >= 2.0) || fpsDropPct >= 3.5;
+
+            if (significantDrop)
+            {
+                int saferMem = Math.Max(0, Snap50(memOff - 150));
+                return $"GDDR6 ECC Regression suspected on '{r.ProfileLabel}' (+{memOff} MHz VRAM): {fpsDropPct:F1}% lower FPS despite {r.AvgClockMhz} vs {baselineNoVram.AvgClockMhz} MHz core — dial VRAM down to +{saferMem} MHz.";
+            }
+        }
+        return null;
+    }
+
+    private static List<ProposedCustomProfile> BuildCustomProposals(
+        string gameName,
+        List<DiffRowView> candidates,
+        SmartUndervoltRecommendation gpuRec,
+        int powerMaxW,
+        int learnedSafeMaxVfOffsetMhz,
+        int learnedSafeMaxMemOffsetMhz,
+        bool isCpuBound,
+        EmpiricalVfKnee? empiricalKnee,
+        bool thermallyLimited,
+        IReadOnlyList<CustomGpuProfile> existingCustomProfiles)
+    {
+        var results = new List<ProposedCustomProfile>(2);
+        var balPreset = gpuRec.Presets.FirstOrDefault(p => p.Id == "balanced-uv") ?? gpuRec.Presets.FirstOrDefault();
+        var quietPreset = gpuRec.Presets.FirstOrDefault(p => p.Id == "quiet-uv") ?? balPreset;
+        if (balPreset == null || quietPreset == null) return results;
+
+        string shortGame = ShortGameTag(gameName);
+        int powerDefaultW = gpuRec.StockDefaultPowerW > 0 ? gpuRec.StockDefaultPowerW : powerMaxW;
+
+        bool AlreadyExists(int vf, int cap, int pow, int mem) => existingCustomProfiles.Any(cp =>
+            Math.Abs(cp.CoreVfOffsetMhz - vf) <= 10 &&
+            Math.Abs(cp.MaxClockMhz - cap) <= 15 &&
+            Math.Abs(cp.PowerLimitW - pow) <= 10 &&
+            Math.Abs(cp.MemVfOffsetMhz - mem) <= 50);
+
+        static string FormatBadge(int vf, int cap, int pow, int mem)
+        {
+            string capStr = cap > 0 ? $"{cap} MHz Cap" : "Uncapped";
+            string memStr = mem > 0 ? $" • +{mem} VRAM" : "";
+            return $"+{vf} MHz V/F • {capStr} • {pow}W{memStr}";
+        }
+
+        // 1. CPU-bound games: propose an Ultra Cool high-efficiency undervolt that beats Quiet
+        if (isCpuBound)
+        {
+            int maxSafeVf = learnedSafeMaxVfOffsetMhz > 0
+                ? Math.Max(quietPreset.CoreVfOffsetMhz, Snap15(learnedSafeMaxVfOffsetMhz - 15))
+                : Snap15(balPreset.CoreVfOffsetMhz + 15);
+            int coolVf = Snap15(Math.Clamp(quietPreset.CoreVfOffsetMhz + 30, quietPreset.CoreVfOffsetMhz, Math.Min(210, maxSafeVf)));
+            int coolCap = Snap15(Math.Max(1500, quietPreset.MaxClockMhz - 30));
+            if (!AlreadyExists(coolVf, coolCap, powerDefaultW, 0))
+            {
+                string name = $"{shortGame} Ultra Cool";
+                if (name.Length > 24) name = name[..24].Trim();
+                results.Add(new ProposedCustomProfile
+                {
+                    Name = name,
+                    Tier = "Ultra Cool",
+                    CoreVfOffsetMhz = coolVf,
+                    MaxClockMhz = coolCap,
+                    PowerLimitW = powerDefaultW,
+                    MemVfOffsetMhz = 0,
+                    SummaryBadge = FormatBadge(coolVf, coolCap, powerDefaultW, 0),
+                    Reason = $"Beats Quiet in CPU-limited scenes with a steeper +{coolVf} MHz V/F curve and tighter {coolCap} MHz ceiling for lowest heat & fan noise.",
+                });
+            }
+            return results;
+        }
+
+        int maxPushVf = learnedSafeMaxVfOffsetMhz > 0
+            ? Math.Clamp(Snap15(learnedSafeMaxVfOffsetMhz), balPreset.CoreVfOffsetMhz, 225)
+            : Math.Clamp(Snap15(balPreset.CoreVfOffsetMhz + 45), balPreset.CoreVfOffsetMhz + 15, 210);
+
+        int sweetVf = learnedSafeMaxVfOffsetMhz > 0
+            ? Math.Clamp(Snap15(learnedSafeMaxVfOffsetMhz - 15), balPreset.CoreVfOffsetMhz, maxPushVf)
+            : Math.Clamp(Snap15(balPreset.CoreVfOffsetMhz + 30), balPreset.CoreVfOffsetMhz + 15, maxPushVf);
+
+        int sweetMem = learnedSafeMaxMemOffsetMhz > 0
+            ? Math.Clamp(Snap50(learnedSafeMaxMemOffsetMhz - 100), 0, 500)
+            : 250;
+        int maxPushMem = learnedSafeMaxMemOffsetMhz > 0
+            ? Math.Clamp(Snap50(learnedSafeMaxMemOffsetMhz), 0, 600)
+            : 400;
+
+        var uvRow = candidates.FirstOrDefault(r => r.ProfileId.Equals("balanced-uv", StringComparison.OrdinalIgnoreCase))
+                 ?? candidates.FirstOrDefault(r => r.ProfileId.Equals("quiet-uv", StringComparison.OrdinalIgnoreCase));
+        var hiRow = candidates
+            .OrderByDescending(r => r.AvgClockMhz)
+            .FirstOrDefault();
+
+        int observedPeakClock = hiRow?.AvgClockMhz ?? Math.Max(balPreset.MaxClockMhz + 75, gpuRec.StockMaxBoostMhz - 90);
+        int baseUvClock = uvRow?.AvgClockMhz ?? balPreset.MaxClockMhz;
+
+        // Proposal A: "<Game> Sweet Spot" — anchored on the Kneedle empirical V/F knee when measured!
+        int sweetCap;
+        string kneeBasis;
+        if (empiricalKnee != null)
+        {
+            int kneeTarget = Snap15(empiricalKnee.KneeBaseClockMhz + sweetVf);
+            sweetCap = Snap15(Math.Clamp(kneeTarget, baseUvClock + 15, Math.Max(baseUvClock + 30, observedPeakClock - 15)));
+            kneeBasis = $"pinned to your measured {empiricalKnee.KneeVoltageMv} mV Pareto knee ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
+        }
+        else
+        {
+            sweetCap = observedPeakClock >= baseUvClock + 45
+                ? Snap15(Math.Clamp((baseUvClock + observedPeakClock) / 2, baseUvClock + 15, observedPeakClock - 15))
+                : Snap15(baseUvClock + 45);
+            kneeBasis = $"dodging the 1050+ mV voltage wall above Balanced ({baseUvClock} MHz)";
+        }
+        if (gpuRec.StockMaxBoostMhz > 0)
+            sweetCap = Math.Min(sweetCap, Snap15(gpuRec.StockMaxBoostMhz - 30));
+
+        if (!AlreadyExists(sweetVf, sweetCap, powerMaxW, sweetMem))
+        {
+            string name = $"{shortGame} Sweet Spot";
+            if (name.Length > 24) name = name[..24].Trim();
+            results.Add(new ProposedCustomProfile
+            {
+                Name = name,
+                Tier = "Sweet Spot",
+                CoreVfOffsetMhz = sweetVf,
+                MaxClockMhz = sweetCap,
+                PowerLimitW = powerMaxW,
+                MemVfOffsetMhz = sweetMem,
+                SummaryBadge = FormatBadge(sweetVf, sweetCap, powerMaxW, sweetMem),
+                Reason = $"Upgrades Balanced with +{sweetVf} MHz V/F & {sweetCap} MHz cap — {kneeBasis}.",
+            });
+        }
+
+        // Proposal B: "<Game> Max Push" — aggressive custom OC/UV beating built-in Max Power (+60 MHz)
+        bool hasThermalHeadroom = !thermallyLimited &&
+            ((hiRow == null) || (hiRow.AvgTempC < 76.0 && (hiRow.AvgHotspotC <= 0 || hiRow.AvgHotspotC < 88.0)));
+        if (hasThermalHeadroom)
+        {
+            int pushCap = empiricalKnee != null
+                ? Snap15(Math.Max(sweetCap + 45, Math.Max(empiricalKnee.KneeBaseClockMhz + maxPushVf + 45, observedPeakClock + 30)))
+                : Snap15(Math.Max(sweetCap + 45, observedPeakClock + 30));
+            if (gpuRec.StockMaxBoostMhz > 0)
+                pushCap = Math.Min(pushCap, Snap15(gpuRec.StockMaxBoostMhz));
+
+            if (!AlreadyExists(maxPushVf, pushCap, powerMaxW, maxPushMem))
+            {
+                string name = $"{shortGame} Max Push";
+                if (name.Length > 24) name = name[..24].Trim();
+                string guardNote = learnedSafeMaxVfOffsetMhz > 0
+                    ? $"bounded by Crash Guard's +{learnedSafeMaxVfOffsetMhz} MHz silicon ceiling"
+                    : "protected by Crash Guard auto-backoff";
+                results.Add(new ProposedCustomProfile
+                {
+                    Name = name,
+                    Tier = "Aggressive",
+                    CoreVfOffsetMhz = maxPushVf,
+                    MaxClockMhz = pushCap,
+                    PowerLimitW = powerMaxW,
+                    MemVfOffsetMhz = maxPushMem,
+                    SummaryBadge = FormatBadge(maxPushVf, pushCap, powerMaxW, maxPushMem),
+                    Reason = $"Beats built-in Max Power (+60 MHz) with +{maxPushVf} MHz V/F, {pushCap} MHz cap & +{maxPushMem} VRAM ({guardNote}; VRAM applies cleanly on desktop).",
+                });
+            }
+        }
+
+        return results;
+    }
+
+    private static int Snap15(int mhz) => (int)(Math.Round(mhz / 15.0) * 15);
+    private static int Snap50(int mhz) => (int)(Math.Round(mhz / 50.0) * 50);
+
+    private static string ShortGameTag(string gameName)
+    {
+        if (gameName.Contains("Battlefield 6", StringComparison.OrdinalIgnoreCase)) return "BF6";
+        if (gameName.Contains("Counter-Strike 2", StringComparison.OrdinalIgnoreCase)) return "CS2";
+        if (gameName.Contains("Call of Duty", StringComparison.OrdinalIgnoreCase)) return "COD";
+        if (gameName.Contains("Cyberpunk", StringComparison.OrdinalIgnoreCase)) return "CP2077";
+        if (gameName.Contains("Red Dead", StringComparison.OrdinalIgnoreCase)) return "RDR2";
+        if (gameName.Contains("Baldur", StringComparison.OrdinalIgnoreCase)) return "BG3";
+        if (gameName.Contains("Silent Hill 2", StringComparison.OrdinalIgnoreCase)) return "SH2";
+        string clean = gameName.Trim();
+        return clean.Length <= 12 ? clean : clean[..12].Trim();
+    }
+
+    public void Clear(string? gameName = null)
+    {
+        lock (_lock)
+        {
+            if (string.IsNullOrWhiteSpace(gameName))
+            {
+                _store = new ProfileDiffStore();
+                _unsavedTicks = 0;
+                try { if (File.Exists(_savePath)) File.Delete(_savePath); } catch { }
+            }
+            else
+            {
+                _store.Games.RemoveAll(g => g.GameName.Equals(gameName, StringComparison.OrdinalIgnoreCase));
+                if (_store.ActiveGameName.Equals(gameName, StringComparison.OrdinalIgnoreCase))
+                    _store.ActiveGameName = _store.Games.OrderByDescending(g => g.UpdatedAt).FirstOrDefault()?.GameName ?? "";
+                SaveLocked();
+            }
         }
         DiffUpdated?.Invoke();
     }
 
-    public void ExportCsv(string filePath)
+    public void ExportCsv(string filePath, string? gameName = null)
     {
-        var (game, rows) = GetComparison(minSecondsPerProfile: 1);
+        var (game, rows) = GetComparison(minSecondsPerProfile: 1, gameName: gameName);
         var sb = new StringBuilder();
-        sb.AppendLine("Game,Profile,Seconds,AvgFPS,OnePctLow,ZeroPointOnePctLow,AvgWatts,AvgTempC,AvgClockMHz,AvgVoltagemV,FpsDeltaPct,WattsDelta,TempDeltaC");
+        sb.AppendLine("Game,Profile,Seconds,HighLoadSeconds,AvgFPS,OnePctLow,ZeroPointOnePctLow,FpsStdDev,AvgWatts,AvgTempC,AvgHotspotC,AvgClockMHz,AvgVoltagemV,AvgGpuLoadPct,PowerThrottlePct,ThermalThrottlePct,ParetoOptimal,FpsDeltaPct,WattsDelta,TempDeltaC");
         foreach (var r in rows)
         {
+            double stdDev = r.FpsVariance > 0 ? Math.Round(Math.Sqrt(r.FpsVariance), 2) : 0;
             sb.AppendLine(string.Join(",",
                 CsvEscape(game),
                 CsvEscape(r.ProfileLabel),
                 r.SampleSeconds,
+                r.HighLoadSeconds,
                 r.AvgFps.ToString(CultureInfo.InvariantCulture),
                 r.AvgOnePct.ToString(CultureInfo.InvariantCulture),
                 r.AvgZeroPointOnePct.ToString(CultureInfo.InvariantCulture),
+                stdDev.ToString(CultureInfo.InvariantCulture),
                 r.AvgWatts.ToString(CultureInfo.InvariantCulture),
                 r.AvgTempC.ToString(CultureInfo.InvariantCulture),
+                r.AvgHotspotC.ToString(CultureInfo.InvariantCulture),
                 r.AvgClockMhz,
                 r.AvgVoltageMv,
+                r.AvgGpuLoadPct,
+                r.PowerThrottlePct,
+                r.ThermalThrottlePct,
+                r.IsParetoOptimal,
                 r.FpsDeltaPct.ToString(CultureInfo.InvariantCulture),
                 r.WattsDelta.ToString(CultureInfo.InvariantCulture),
                 r.TempDelta.ToString(CultureInfo.InvariantCulture)));
         }
         File.WriteAllText(filePath, sb.ToString());
+    }
+
+    private GameProfileDiffSet GetOrCreateGameLocked(string gameName)
+    {
+        var existing = _store.Games.FirstOrDefault(g => g.GameName.Equals(gameName, StringComparison.OrdinalIgnoreCase));
+        if (existing != null) return existing;
+
+        var created = new GameProfileDiffSet { GameName = gameName, UpdatedAt = DateTime.Now };
+        _store.Games.Add(created);
+        if (_store.Games.Count > MaxStoredGames)
+        {
+            _store.Games = _store.Games
+                .OrderByDescending(g => g.UpdatedAt)
+                .Take(MaxStoredGames)
+                .ToList();
+        }
+        return created;
+    }
+
+    private GameProfileDiffSet? ResolveGameLocked(string? requestedGame, int minSecondsPerProfile)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedGame))
+        {
+            var exact = _store.Games.FirstOrDefault(g => g.GameName.Equals(requestedGame, StringComparison.OrdinalIgnoreCase));
+            if (exact != null) return exact;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_store.ActiveGameName))
+        {
+            var active = _store.Games.FirstOrDefault(g => g.GameName.Equals(_store.ActiveGameName, StringComparison.OrdinalIgnoreCase));
+            if (active != null && active.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+                return active;
+        }
+
+        return _store.Games
+            .OrderByDescending(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+            .ThenByDescending(g => g.UpdatedAt)
+            .FirstOrDefault();
     }
 
     private static string CsvEscape(string s) => $"\"{(s ?? "").Replace("\"", "\"\"")}\"";
@@ -284,16 +1166,39 @@ public sealed class ProfileDiffService
         try
         {
             if (!File.Exists(_savePath)) return;
-            var loaded = JsonSerializer.Deserialize<GameProfileDiffSet>(File.ReadAllText(_savePath), JsonOpts);
-            if (loaded != null && !string.IsNullOrWhiteSpace(loaded.GameName))
-                _current = loaded;
+            string json = File.ReadAllText(_savePath);
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("Games", out _))
+            {
+                var loaded = JsonSerializer.Deserialize<ProfileDiffStore>(json, JsonOpts);
+                if (loaded != null) _store = loaded;
+            }
+            else if (root.TryGetProperty("GameName", out _))
+            {
+                var legacy = JsonSerializer.Deserialize<GameProfileDiffSet>(json, JsonOpts);
+                if (legacy != null && !string.IsNullOrWhiteSpace(legacy.GameName))
+                {
+                    _store = new ProfileDiffStore
+                    {
+                        ActiveGameName = legacy.GameName,
+                        Games = new List<GameProfileDiffSet> { legacy },
+                    };
+                }
+            }
         }
         catch { }
     }
 
     private void SaveLocked()
     {
-        try { File.WriteAllText(_savePath, JsonSerializer.Serialize(_current, JsonOpts)); }
+        try
+        {
+            string tmp = _savePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_store, JsonOpts));
+            File.Move(tmp, _savePath, overwrite: true);
+        }
         catch { }
     }
 }

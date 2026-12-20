@@ -758,13 +758,24 @@ public partial class App : System.Windows.Application
             Log($"[SESSION] LoggedOK={rec != null} AvgPower={rec?.AvgPowerW}W");
 
             var diff = new ProfileDiffService(tmpDir);
-            var sStock = new TelemetrySnapshot { FpsCurrent = 160, FpsOnePercentLow = 128, FpsZeroPointOnePercentLow = 104, PowerDrawW = 198, TempC = 58, CoreClockMhz = 1950, VoltageMv = 1068 };
-            var sQuiet = new TelemetrySnapshot { FpsCurrent = 158, FpsOnePercentLow = 126, FpsZeroPointOnePercentLow = 102, PowerDrawW = 143, TempC = 55, CoreClockMhz = 1830, VoltageMv = 900 };
-            for (int i = 0; i < 4; i++) diff.RecordSample("Overwatch", "stock", "Stock", sStock, bypassSettle: true);
-            for (int i = 0; i < 4; i++) diff.RecordSample("Overwatch", "quiet-uv", "Quiet", sQuiet, bypassSettle: true);
-            var (diffGame, diffRows) = diff.GetComparison();
-            var qRow = diffRows.FirstOrDefault(r => r.ProfileId == "quiet-uv");
-            Log($"[PROFILE_DIFF] Game={diffGame} Rows={diffRows.Count} QuietDelta='{qRow?.DeltaSummary}'");
+            var sMenu = new TelemetrySnapshot { FpsCurrent = 60, GpuLoadPercent = 18, PowerDrawW = 55, TempC = 44, CoreClockMhz = 1200, VoltageMv = 750 };
+            var sBal = new TelemetrySnapshot { FpsCurrent = 112.5, FpsOnePercentLow = 78.4, FpsZeroPointOnePercentLow = 71.0, GpuLoadPercent = 96, PowerDrawW = 158, TempC = 55, HotspotTempC = 66, CoreClockMhz = 1920, VoltageMv = 957 };
+            var sMax = new TelemetrySnapshot { FpsCurrent = 114.6, FpsOnePercentLow = 79.9, FpsZeroPointOnePercentLow = 69.6, GpuLoadPercent = 97, PowerDrawW = 192, TempC = 59, HotspotTempC = 72, CoreClockMhz = 1999, VoltageMv = 1077 };
+            diff.RecordSample("Battlefield 6", "stock", "Stock", sMenu, bypassSettle: false); // must be ignored (menu load < 35%)
+            for (int i = 0; i < 50; i++) diff.RecordSample("Battlefield 6", "balanced-uv", "Balanced", sBal, bypassSettle: true);
+            for (int i = 0; i < 50; i++) diff.RecordSample("Battlefield 6", "max-power", "Max Power", sMax, bypassSettle: true);
+            var (diffGame, diffRows) = diff.GetComparison(gameName: "Battlefield 6");
+            var advRec = diff.EvaluateRecommendation(
+                nvml.GetSmartUndervoltRecommendation(),
+                Math.Max(264, nvml.PowerMaxW),
+                learnedSafeMaxVfOffsetMhz: 135,
+                learnedSafeMaxMemOffsetMhz: 400,
+                supportsVfOffset: true,
+                existingCustomProfiles: Array.Empty<CustomGpuProfile>(),
+                gameName: "Battlefield 6");
+            bool menuFiltered = !diffRows.Any(r => r.ProfileId == "stock");
+            string propList = string.Join(" | ", advRec?.CustomProposals.Select(p => $"{p.Tier}:{p.Name}({p.SummaryBadge})") ?? Array.Empty<string>());
+            Log($"[PROFILE_DIFF] Game={diffGame} Rows={diffRows.Count} MenuFiltered={menuFiltered} Winner={advRec?.WinnerProfileId} Proposals=[{propList}]");
 
             Log("[RESULT] ALL SUBSYSTEMS PASSED");
         }
