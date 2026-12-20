@@ -2,6 +2,11 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.6.2] — 2026-12-19
+### Improved
+- **In-Game-Only Smart Profile Advisor (Windows & Linux):** Hides the Smart Profile Advisor card when no game is running so **`Your Games`** sits cleanly at the top in Standby, and auto-shows it strictly for the active game while playing.
+- **Cleaner Top Bar (Windows):** Removed the redundant top-bar **`HUD Off / HUD On`** button (`Preview HUD` remains in the Overlay tab and `F9` toggles anytime).
+
 ## [v1.6.1] — 2026-12-19
 ### Improved
 - **Pin Currently Playing Game to Top of `Your Games` (Windows & Linux):** Whenever a game is running (Steam, Epic, Xbox, Riot, Battle.net, or custom EXE), it automatically floats to the very top of `Your Games` with a green **`● PLAYING`** pill and highlighted border, refreshing automatically on launch/exit.

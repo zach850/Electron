@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
     private string? _expandedGameExtrasKey;
+    private string _lastActiveGameKey = "";
     private bool _draggingVfCurve;
     private int _perGameTick;
     private int _perGamePolling;
@@ -366,7 +367,16 @@ public partial class MainWindow : Window
         if (TabHardware.IsVisible)
             RefreshHardwareTab(t);
         if (TabGames.IsVisible)
+        {
             RefreshGamesFocusBanner();
+            string curActive = _app.PerGameProfiles.ActiveGameName ?? "";
+            if (!string.Equals(curActive, _lastActiveGameKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastActiveGameKey = curActive;
+                RenderGamesList();
+                RenderProfileDiffCard(force: true);
+            }
+        }
 
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
         TopGpuPill.Text = $"{shortGpu} • {t.TempC}°C";
@@ -1899,20 +1909,33 @@ public partial class MainWindow : Window
         if (!force && (DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 2.5) return;
         _lastDiffRenderUtc = DateTime.UtcNow;
 
-        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 1);
-        if (trackedGames.Count == 0)
+        // Only show the Smart Profile Advisor while actively playing a game!
+        string? liveGame = _app.PerGameProfiles.ActiveGameName;
+        if (string.IsNullOrWhiteSpace(liveGame) && _latest.GpuLoadPercent >= 45)
+            liveGame = "Active 3D Session";
+        if (string.IsNullOrWhiteSpace(liveGame))
         {
             ProfileDiffCard.IsVisible = false;
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(_selectedDiffGame) ||
-            !trackedGames.Any(g => g.Equals(_selectedDiffGame, StringComparison.OrdinalIgnoreCase)))
+        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 1);
+        string normLive = CustomGpuProfile.NormalizeGameToken(liveGame);
+        string? trackedMatch = trackedGames.FirstOrDefault(g =>
+            CustomGpuProfile.NormalizeGameToken(g).Equals(normLive, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(trackedMatch))
         {
-            _selectedDiffGame = trackedGames[0];
+            ProfileDiffCard.IsVisible = false;
+            return;
         }
 
-        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: _selectedDiffGame, minProfiles: 1);
+        if (!string.Equals(_selectedDiffGame, trackedMatch, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedDiffGame = trackedMatch;
+            _selectedAdvisorGoal = null;
+        }
+
+        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: trackedMatch, minProfiles: 1);
         if (rows.Count == 0)
         {
             ProfileDiffCard.IsVisible = false;
@@ -1935,30 +1958,6 @@ public partial class MainWindow : Window
             ? $"In-Game Profile Diff & Advisor — {game}"
             : $"Smart Profile Advisor — {game}";
         ProfileDiffRowsPanel.Children.Clear();
-
-        if (trackedGames.Count > 1)
-        {
-            var gamePills = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-            foreach (var gName in trackedGames)
-            {
-                bool active = gName.Equals(game, StringComparison.OrdinalIgnoreCase);
-                var pill = new Button
-                {
-                    Content = gName,
-                    Padding = new Thickness(9, 3),
-                    FontSize = 11,
-                    Margin = new Thickness(0, 0, 6, 4),
-                    BorderBrush = BrushHex(active ? "#22D3EE" : "#233047"),
-                    Background = BrushHex(active ? "#10273A" : "#101828"),
-                    Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8"),
-                };
-                pill.Classes.Add("ghost");
-                string capG = gName;
-                pill.Click += (_, _) => { _selectedDiffGame = capG; _selectedAdvisorGoal = null; RenderProfileDiffCard(force: true); };
-                gamePills.Children.Add(pill);
-            }
-            ProfileDiffRowsPanel.Children.Add(gamePills);
-        }
 
         foreach (var r in rows)
         {

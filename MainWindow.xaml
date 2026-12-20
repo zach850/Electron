@@ -48,9 +48,6 @@
                                 Padding="10,5" FontSize="11.5" Margin="0,0,8,0" Click="BtnAdminElevate_Click"
                                 ToolTip="Restart as Administrator to allow GPU undervolting, power limits &amp; fan curves"/>
 
-                        <Button x:Name="BtnTopHud" Content="HUD Off" Style="{StaticResource GhostButton}"
-                                Padding="10,5" FontSize="11.5" Margin="0,0,8,0" Click="BtnTopHud_Click"/>
-
                         <Button x:Name="BtnTopSettings" Style="{StaticResource GhostButton}" Padding="9,5" Margin="0,0,12,0"
                                 Click="BtnTopSettings_Click" ToolTip="Settings (Startup, Watchdog, Crash Guard &amp; Updates)">
                             <TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="13.5" VerticalAlignment="Center"/>
