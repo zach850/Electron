@@ -1,6 +1,6 @@
 {
   "name": "electron-decky",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Electron Handheld Control Center for Steam Gaming Mode (Decky Loader)",
   "type": "module",
   "scripts": {

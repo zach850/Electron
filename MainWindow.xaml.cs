@@ -65,6 +65,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
     private bool _initializing = true;
     private bool _slidersInitialized;
+    private bool _syncingTuningInputs;
     private string? _recordingHotkeyTarget;
     private string _chartMode = "gpu"; // "gpu" | "temp" | "cpu-temp"
     private string _lastOptimizerSig = "";
@@ -94,6 +95,7 @@ public partial class MainWindow : Window
         {
             HighlightOptimizationGoal();
             UpdateNowPlayingOptimizerUi();
+            SyncTuningSlidersToProfile(profId);
             if (_app.Store.Settings.StartupProfile.ApplyOnStartup)
                 SyncStartupProfileFromCurrent(armWatchdog: false);
         });
@@ -614,8 +616,16 @@ public partial class MainWindow : Window
             SliderPower.Minimum = Math.Max(50, t.PowerMinW);
             SliderPower.Maximum = Math.Max(t.PowerDefaultW, t.PowerMaxW);
             SliderPower.Value = Math.Clamp(t.PowerLimitW > 0 ? t.PowerLimitW : t.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
-            LblPowerSlider.Text = $"{SliderPower.Value:F0} W";
             SliderClock.Maximum = Math.Max(2200, t.CoreClockMaxMhz);
+            if (t.SupportsVfOffset)
+            {
+                SliderVfOffset.Value = Math.Clamp(t.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+                SliderMemOffset.Value = Math.Clamp(t.MemVfOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+            }
+            UpdateTuningBoxFromSlider(SliderPower);
+            UpdateTuningBoxFromSlider(SliderVfOffset);
+            UpdateTuningBoxFromSlider(SliderMemOffset);
+            UpdateTuningBoxFromSlider(SliderClock);
         }
 
         // Update Undervolt live V/F readout & Visual V/F Curve whenever Undervolt tab is open
@@ -808,6 +818,45 @@ public partial class MainWindow : Window
         UpdateNowPlayingOptimizerUi();
     }
 
+    private void SyncTuningSlidersToProfile(string profileId)
+    {
+        var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+        string targetId = custom != null ? custom.Id : NvmlService.NormalizeProfileId(profileId);
+
+        if (custom != null)
+        {
+            SliderVfOffset.Value = Math.Clamp(custom.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+            SliderClock.Value = Math.Clamp(custom.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
+            int w = custom.PowerLimitW > 0 ? custom.PowerLimitW : _app.Nvml.PowerDefaultW;
+            SliderPower.Value = Math.Clamp(w, SliderPower.Minimum, SliderPower.Maximum);
+            SliderMemOffset.Value = Math.Clamp(custom.MemVfOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
+        }
+        else if (targetId == "stock")
+        {
+            HighlightGpuFanPreset();
+            SliderVfOffset.Value = 0;
+            SliderClock.Value = 0;
+            SliderMemOffset.Value = 0;
+            if (_app.LatestTelemetry.PowerDefaultW > 0)
+                SliderPower.Value = Math.Clamp(_app.LatestTelemetry.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
+        }
+        else
+        {
+            var rec = _app.Nvml.GetSmartUndervoltRecommendation();
+            var p = rec.Presets.FirstOrDefault(x => x.Id == targetId);
+            if (p != null)
+            {
+                int targetW = p.PowerLimitPct > 100
+                    ? _app.Nvml.PowerMaxW
+                    : (int)Math.Round(_app.Nvml.PowerDefaultW * (p.PowerLimitPct / 100.0));
+                SliderVfOffset.Value = Math.Clamp(p.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+                SliderClock.Value = Math.Clamp(p.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
+                SliderPower.Value = Math.Clamp(targetW, SliderPower.Minimum, SliderPower.Maximum);
+                SliderMemOffset.Value = 0;
+            }
+        }
+    }
+
     private void ApplyOverviewProfile(string profileId)
     {
         var custom = _app.Store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
@@ -815,40 +864,7 @@ public partial class MainWindow : Window
         _lastOptimizerSig = "";
         var res = _app.ApplyUnifiedProfile(targetId);
         if (res.Ok)
-        {
-            if (custom != null)
-            {
-                SliderVfOffset.Value = Math.Clamp(custom.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
-                SliderClock.Value = Math.Clamp(custom.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
-                int w = custom.PowerLimitW > 0 ? custom.PowerLimitW : _app.Nvml.PowerDefaultW;
-                SliderPower.Value = Math.Clamp(w, SliderPower.Minimum, SliderPower.Maximum);
-                SliderMemOffset.Value = Math.Clamp(custom.MemVfOffsetMhz, SliderMemOffset.Minimum, SliderMemOffset.Maximum);
-            }
-            else if (targetId == "stock")
-            {
-                HighlightGpuFanPreset();
-                SliderVfOffset.Value = 0;
-                SliderClock.Value = 0;
-                SliderMemOffset.Value = 0;
-                if (_app.LatestTelemetry.PowerDefaultW > 0)
-                    SliderPower.Value = Math.Clamp(_app.LatestTelemetry.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
-            }
-            else
-            {
-                var rec = _app.Nvml.GetSmartUndervoltRecommendation();
-                var p = rec.Presets.FirstOrDefault(x => x.Id == targetId);
-                if (p != null)
-                {
-                    int targetW = p.PowerLimitPct > 100
-                        ? _app.Nvml.PowerMaxW
-                        : (int)Math.Round(_app.Nvml.PowerDefaultW * (p.PowerLimitPct / 100.0));
-                    SliderVfOffset.Value = Math.Clamp(p.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
-                    SliderClock.Value = Math.Clamp(p.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
-                    SliderPower.Value = Math.Clamp(targetW, SliderPower.Minimum, SliderPower.Maximum);
-                    SliderMemOffset.Value = 0;
-                }
-            }
-        }
+            SyncTuningSlidersToProfile(targetId);
         ShowToast(res.Message, !res.Ok);
     }
 
@@ -1149,7 +1165,7 @@ public partial class MainWindow : Window
         double ToY(double mhz) => h - Math.Clamp((mhz - minF) / (maxF - minF), 0, 1) * (h - 14) - 8;
 
         // 1) Dashed horizontal line showing the real active Boost Clock Cap (if set)
-        int clockCap = (int)SliderClock.Value;
+        int clockCap = (int)Math.Round(SliderClock.Value);
         var capPts = new PointCollection();
         if (clockCap > 0)
         {
@@ -1427,30 +1443,171 @@ public partial class MainWindow : Window
     // ==================== TUNING & FAN + CUSTOM PROFILES ====================
     private void SliderVfOffset_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (LblVfOffsetSlider != null)
-        {
-            int v = (int)e.NewValue;
-            LblVfOffsetSlider.Text = $"{(v >= 0 ? "+" : "")}{v} MHz";
-        }
+        if (_syncingTuningInputs) return;
+        UpdateTuningBoxFromSlider(SliderVfOffset);
     }
 
     private void SliderMemOffset_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (LblMemOffsetSlider != null) LblMemOffsetSlider.Text = $"+{(int)e.NewValue} MHz";
+        if (_syncingTuningInputs) return;
+        UpdateTuningBoxFromSlider(SliderMemOffset);
     }
 
     private void SliderPower_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (LblPowerSlider != null) LblPowerSlider.Text = $"{e.NewValue:F0} W";
+        if (_syncingTuningInputs) return;
+        UpdateTuningBoxFromSlider(SliderPower);
     }
 
     private void SliderClock_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (LblClockSlider != null) LblClockSlider.Text = e.NewValue <= 0 ? "Stock" : $"{e.NewValue:F0} MHz";
+        if (_syncingTuningInputs) return;
+        UpdateTuningBoxFromSlider(SliderClock);
+    }
+
+    private void UpdateTuningBoxFromSlider(Slider? slider)
+    {
+        if (slider == null) return;
+        int v = (int)Math.Round(slider.Value);
+        if (slider == SliderVfOffset && TxtVfOffsetValue != null)
+        {
+            TxtVfOffsetValue.Text = $"{(v >= 0 ? "+" : "")}{v}";
+        }
+        else if (slider == SliderMemOffset && TxtMemOffsetValue != null)
+        {
+            TxtMemOffsetValue.Text = $"{(v >= 0 ? "+" : "")}{v}";
+        }
+        else if (slider == SliderPower && TxtPowerValue != null)
+        {
+            TxtPowerValue.Text = $"{v}";
+        }
+        else if (slider == SliderClock && TxtClockValue != null)
+        {
+            TxtClockValue.Text = v <= 0 ? "Stock" : $"{v}";
+            if (LblClockUnit != null) LblClockUnit.Text = v <= 0 ? "" : "MHz";
+        }
+    }
+
+    private Slider? GetSliderForTuningBox(TextBox box)
+    {
+        if (box == TxtVfOffsetValue) return SliderVfOffset;
+        if (box == TxtClockValue) return SliderClock;
+        if (box == TxtPowerValue) return SliderPower;
+        if (box == TxtMemOffsetValue) return SliderMemOffset;
+        return null;
+    }
+
+    private void CommitTuningTextBox(TextBox? box)
+    {
+        if (box == null) return;
+        var slider = GetSliderForTuningBox(box);
+        if (slider == null) return;
+
+        string raw = (box.Text ?? "").Trim();
+        raw = raw.Replace("MHz", "", StringComparison.OrdinalIgnoreCase)
+                 .Replace("W", "", StringComparison.OrdinalIgnoreCase)
+                 .Trim();
+
+        int target;
+        if (box == TxtClockValue &&
+            (string.IsNullOrEmpty(raw) || raw.Equals("stock", StringComparison.OrdinalIgnoreCase)))
+        {
+            target = 0;
+        }
+        else if (int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+        {
+            target = (int)Math.Clamp(parsed, Math.Round(slider.Minimum), Math.Round(slider.Maximum));
+        }
+        else
+        {
+            UpdateTuningBoxFromSlider(slider);
+            return;
+        }
+
+        _syncingTuningInputs = true;
+        try
+        {
+            slider.Value = target;
+            UpdateTuningBoxFromSlider(slider);
+        }
+        finally
+        {
+            _syncingTuningInputs = false;
+        }
+    }
+
+    private void CommitAllTuningTextBoxes()
+    {
+        CommitTuningTextBox(TxtVfOffsetValue);
+        CommitTuningTextBox(TxtClockValue);
+        CommitTuningTextBox(TxtPowerValue);
+        CommitTuningTextBox(TxtMemOffsetValue);
+    }
+
+    private void TuningValueBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box) CommitTuningTextBox(box);
+    }
+
+    private void TuningValueBox_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox box) box.SelectAll();
+    }
+
+    private void TuningValueBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is TextBox box && !box.IsKeyboardFocusWithin)
+        {
+            e.Handled = true;
+            box.Focus();
+            box.SelectAll();
+        }
+    }
+
+    private void TuningValueBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        var slider = GetSliderForTuningBox(box);
+        if (slider == null) return;
+
+        if (e.Key == Key.Enter)
+        {
+            CommitTuningTextBox(box);
+            box.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            UpdateTuningBoxFromSlider(slider);
+            box.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up || e.Key == Key.Down)
+        {
+            CommitTuningTextBox(box);
+            int step = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)
+                ? Math.Max(1, (int)Math.Round(slider.LargeChange))
+                : 1;
+            int delta = e.Key == Key.Up ? step : -step;
+            int next = (int)Math.Clamp(Math.Round(slider.Value) + delta, Math.Round(slider.Minimum), Math.Round(slider.Maximum));
+            _syncingTuningInputs = true;
+            try
+            {
+                slider.Value = next;
+                UpdateTuningBoxFromSlider(slider);
+                box.SelectAll();
+            }
+            finally
+            {
+                _syncingTuningInputs = false;
+            }
+            e.Handled = true;
+        }
     }
 
     private void BtnSaveCustomProfile_Click(object sender, RoutedEventArgs e)
     {
+        CommitAllTuningTextBoxes();
         string name = (TxtCustomProfileName.Text ?? "").Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1464,10 +1621,10 @@ public partial class MainWindow : Window
         var existing = list.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (existing != null)
         {
-            existing.CoreVfOffsetMhz = (int)SliderVfOffset.Value;
-            existing.MaxClockMhz = (int)SliderClock.Value;
-            existing.PowerLimitW = (int)SliderPower.Value;
-            existing.MemVfOffsetMhz = (int)SliderMemOffset.Value;
+            existing.CoreVfOffsetMhz = (int)Math.Round(SliderVfOffset.Value);
+            existing.MaxClockMhz = (int)Math.Round(SliderClock.Value);
+            existing.PowerLimitW = (int)Math.Round(SliderPower.Value);
+            existing.MemVfOffsetMhz = (int)Math.Round(SliderMemOffset.Value);
         }
         else
         {
@@ -1475,10 +1632,10 @@ public partial class MainWindow : Window
             {
                 Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
                 Name = name,
-                CoreVfOffsetMhz = (int)SliderVfOffset.Value,
-                MaxClockMhz = (int)SliderClock.Value,
-                PowerLimitW = (int)SliderPower.Value,
-                MemVfOffsetMhz = (int)SliderMemOffset.Value,
+                CoreVfOffsetMhz = (int)Math.Round(SliderVfOffset.Value),
+                MaxClockMhz = (int)Math.Round(SliderClock.Value),
+                PowerLimitW = (int)Math.Round(SliderPower.Value),
+                MemVfOffsetMhz = (int)Math.Round(SliderMemOffset.Value),
             };
             list.Add(existing);
         }
@@ -1590,10 +1747,10 @@ public partial class MainWindow : Window
         }
         else
         {
-            sp.CoreVfOffsetMhz = t.CoreVfOffsetMhz != 0 ? t.CoreVfOffsetMhz : (int)SliderVfOffset.Value;
-            sp.MaxClockMhz = (int)SliderClock.Value;
-            sp.PowerLimitW = t.PowerLimitW > 0 ? t.PowerLimitW : (int)SliderPower.Value;
-            sp.MemVfOffsetMhz = t.MemVfOffsetMhz != 0 ? t.MemVfOffsetMhz : (int)SliderMemOffset.Value;
+            sp.CoreVfOffsetMhz = t.CoreVfOffsetMhz != 0 ? t.CoreVfOffsetMhz : (int)Math.Round(SliderVfOffset.Value);
+            sp.MaxClockMhz = (int)Math.Round(SliderClock.Value);
+            sp.PowerLimitW = t.PowerLimitW > 0 ? t.PowerLimitW : (int)Math.Round(SliderPower.Value);
+            sp.MemVfOffsetMhz = t.MemVfOffsetMhz != 0 ? t.MemVfOffsetMhz : (int)Math.Round(SliderMemOffset.Value);
             sp.SavedLabel = _app.GetProfileDisplayName(goalId);
         }
 
@@ -1655,11 +1812,12 @@ public partial class MainWindow : Window
 
     private void BtnApplyCustomTuning_Click(object sender, RoutedEventArgs e)
     {
+        CommitAllTuningTextBoxes();
         var res = _app.Nvml.ApplyUndervolt(
-            (int)SliderVfOffset.Value,
-            (int)SliderClock.Value,
-            (int)SliderPower.Value,
-            (int)SliderMemOffset.Value);
+            (int)Math.Round(SliderVfOffset.Value),
+            (int)Math.Round(SliderClock.Value),
+            (int)Math.Round(SliderPower.Value),
+            (int)Math.Round(SliderMemOffset.Value));
         ShowToast(res.Message, !res.Ok);
     }
 

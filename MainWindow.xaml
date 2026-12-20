@@ -481,7 +481,7 @@
                                             </StackPanel>
                                             <StackPanel>
                                                 <TextBlock Text="Create Custom Profile" FontSize="15" FontWeight="SemiBold"/>
-                                                <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                                <TextBlock Text="Dial in your own V/F curve &amp; power limit, name it, and pin it to the Overview Undervolting card." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </DockPanel>
 
@@ -499,30 +499,58 @@
 
                                             <StackPanel Grid.Column="0">
                                                 <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                    <TextBlock x:Name="LblVfOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#34D399" HorizontalAlignment="Right"/>
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBox x:Name="TxtVfOffsetValue" Style="{StaticResource DarkTextBox}" Width="66" Padding="6,2" FontSize="12" FontWeight="SemiBold"
+                                                                 Foreground="#34D399" HorizontalContentAlignment="Right" VerticalContentAlignment="Center" Text="+0"
+                                                                 ToolTip="Type an exact Core V/F offset in MHz (Enter to set, ↑/↓ to nudge)"
+                                                                 KeyDown="TuningValueBox_KeyDown" LostFocus="TuningValueBox_LostFocus"
+                                                                 GotKeyboardFocus="TuningValueBox_GotKeyboardFocus" PreviewMouseLeftButtonDown="TuningValueBox_PreviewMouseLeftButtonDown"/>
+                                                        <TextBlock Text="MHz" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="5,0,0,0" Width="28"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="Core V/F Offset" FontSize="12.5" Foreground="#CBD5E1" VerticalAlignment="Center"/>
                                                 </DockPanel>
-                                                <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
+                                                <Slider x:Name="SliderVfOffset" Minimum="-150" Maximum="225" Value="0" IsSnapToTickEnabled="False" SmallChange="1" LargeChange="15" TickFrequency="15" ValueChanged="SliderVfOffset_ValueChanged"/>
 
                                                 <DockPanel Margin="0,12,0,4">
-                                                    <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                    <TextBlock x:Name="LblClockSlider" Text="Stock" FontSize="12.5" FontWeight="SemiBold" Foreground="#A78BFA" HorizontalAlignment="Right"/>
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBox x:Name="TxtClockValue" Style="{StaticResource DarkTextBox}" Width="66" Padding="6,2" FontSize="12" FontWeight="SemiBold"
+                                                                 Foreground="#A78BFA" HorizontalContentAlignment="Right" VerticalContentAlignment="Center" Text="Stock"
+                                                                 ToolTip="Type an exact boost clock cap in MHz, or 0 / Stock for uncapped (Enter to set, ↑/↓ to nudge)"
+                                                                 KeyDown="TuningValueBox_KeyDown" LostFocus="TuningValueBox_LostFocus"
+                                                                 GotKeyboardFocus="TuningValueBox_GotKeyboardFocus" PreviewMouseLeftButtonDown="TuningValueBox_PreviewMouseLeftButtonDown"/>
+                                                        <TextBlock x:Name="LblClockUnit" Text="" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="5,0,0,0" Width="28"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="Max Boost Clock Cap" FontSize="12.5" Foreground="#CBD5E1" VerticalAlignment="Center"/>
                                                 </DockPanel>
-                                                <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="True" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
+                                                <Slider x:Name="SliderClock" Minimum="0" Maximum="2200" Value="0" IsSnapToTickEnabled="False" SmallChange="1" LargeChange="15" TickFrequency="15" ValueChanged="SliderClock_ValueChanged"/>
                                             </StackPanel>
 
                                             <StackPanel Grid.Column="2">
                                                 <DockPanel Margin="0,0,0,4">
-                                                    <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                    <TextBlock x:Name="LblPowerSlider" Text="220 W" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBox x:Name="TxtPowerValue" Style="{StaticResource DarkTextBox}" Width="66" Padding="6,2" FontSize="12" FontWeight="SemiBold"
+                                                                 Foreground="#22D3EE" HorizontalContentAlignment="Right" VerticalContentAlignment="Center" Text="220"
+                                                                 ToolTip="Type an exact power limit in Watts (Enter to set, ↑/↓ to nudge)"
+                                                                 KeyDown="TuningValueBox_KeyDown" LostFocus="TuningValueBox_LostFocus"
+                                                                 GotKeyboardFocus="TuningValueBox_GotKeyboardFocus" PreviewMouseLeftButtonDown="TuningValueBox_PreviewMouseLeftButtonDown"/>
+                                                        <TextBlock Text="W" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="5,0,0,0" Width="28"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="Power Limit" FontSize="12.5" Foreground="#CBD5E1" VerticalAlignment="Center"/>
                                                 </DockPanel>
-                                                <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="True" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
+                                                <Slider x:Name="SliderPower" Minimum="100" Maximum="250" Value="220" IsSnapToTickEnabled="False" SmallChange="1" LargeChange="5" TickFrequency="5" ValueChanged="SliderPower_ValueChanged"/>
 
                                                 <DockPanel Margin="0,12,0,4">
-                                                    <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1"/>
-                                                    <TextBlock x:Name="LblMemOffsetSlider" Text="+0 MHz" FontSize="12.5" FontWeight="SemiBold" Foreground="#F59E0B" HorizontalAlignment="Right"/>
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBox x:Name="TxtMemOffsetValue" Style="{StaticResource DarkTextBox}" Width="66" Padding="6,2" FontSize="12" FontWeight="SemiBold"
+                                                                 Foreground="#F59E0B" HorizontalContentAlignment="Right" VerticalContentAlignment="Center" Text="+0"
+                                                                 ToolTip="Type an exact VRAM offset in MHz (Enter to set, ↑/↓ to nudge)"
+                                                                 KeyDown="TuningValueBox_KeyDown" LostFocus="TuningValueBox_LostFocus"
+                                                                 GotKeyboardFocus="TuningValueBox_GotKeyboardFocus" PreviewMouseLeftButtonDown="TuningValueBox_PreviewMouseLeftButtonDown"/>
+                                                        <TextBlock Text="MHz" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="5,0,0,0" Width="28"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="VRAM Offset" FontSize="12.5" Foreground="#CBD5E1" VerticalAlignment="Center"/>
                                                 </DockPanel>
-                                                <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="True" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
+                                                <Slider x:Name="SliderMemOffset" Minimum="0" Maximum="1000" Value="0" IsSnapToTickEnabled="False" SmallChange="1" LargeChange="50" TickFrequency="50" ValueChanged="SliderMemOffset_ValueChanged"/>
                                             </StackPanel>
                                         </Grid>
 

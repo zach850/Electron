@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.2] — 2026-12-19
+### Added
+- **Exact Numeric Inputs for Custom Undervolt Sliders:** Replaced static value readouts on **Core V/F Offset**, **Max Boost Clock Cap**, **Power Limit**, and **VRAM Offset** with two-way synced inline numeric input boxes (click to select all, type any exact integer, `Enter` to commit, `↑`/`↓` to nudge by `1`, `Shift + ↑`/`↓` for coarse steps, `Esc` to revert) and disabled forced tick snapping.
+
+### Fixed
+- **Custom Profile Slider Sync Across All Profile Switchers:** Synced the Tuning & Fan sliders + numeric inputs whenever the active profile changes from **Alt+E Overlay**, **System Tray**, **Focus Mode**, or startup telemetry (not just Overview card clicks), and enabled text wrapping on the *Create Custom Profile* subtitle to prevent right-edge clipping.
+
 ## [v1.5.1] — 2026-12-19
 ### Added
 - **1-Click In-App Self-Updater (Windows):** Clicking **`Update vX.Y.Z`** or **`Check for Updates`** now downloads the matching Windows release package (`Portable-win-x64.zip` or `Standalone-win-x64.exe`), validates it in `%TEMP%`, swaps the binaries in-place after exit, and automatically relaunches Electron instead of redirecting to GitHub Releases.
