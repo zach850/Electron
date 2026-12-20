@@ -14,6 +14,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using ElectronLinux.Models;
 using ElectronLinux.Services;
+using ElectronLinux.Windows;
 
 namespace ElectronLinux;
 
@@ -25,6 +26,7 @@ public partial class MainWindow : Window
     private readonly List<LinuxTelemetrySnapshot> _history = new(65);
     private LinuxTelemetrySnapshot _latest = new();
     private HandheldTelemetrySnapshot _latestHh = new();
+    private LinuxMiniHudWindow? _miniHud;
     private bool _hhSyncingUi;
     private bool _hhSlidersInitialized;
 
@@ -56,7 +58,11 @@ public partial class MainWindow : Window
             _toastTimer.Stop();
         };
 
-        Closing += (_, _) => _app.CleanupHardware();
+        Closing += (_, _) =>
+        {
+            try { _miniHud?.Close(); _miniHud = null; } catch { }
+            _app.CleanupHardware();
+        };
         Opened += (_, _) =>
         {
             FitToWorkingArea();
@@ -163,6 +169,8 @@ public partial class MainWindow : Window
         ChkMangoExpanded.IsChecked = mh.ExpandedCard;
         ChkMangoGraph.IsChecked = mh.ShowFrameGraph;
         ChkMangoGraph.IsVisible = mh.ExpandedCard;
+        ChkMangoBattery.IsChecked = mh.ShowBattery;
+        ChkMangoFans.IsChecked = mh.ShowFans;
         SliderMangoOpacity.Value = Math.Clamp(mh.OpacityPct, 25, 100);
         LblMangoOpacity.Text = $"{mh.OpacityPct}%";
         HighlightMangoPos(mh.Position);
@@ -183,7 +191,7 @@ public partial class MainWindow : Window
         _history.Add(t);
         if (_history.Count > 60) _history.RemoveAt(0);
 
-        if (_app.Handheld.IsHandheld || TabHandheld.IsVisible)
+        if (_app.Handheld.IsHandheld || TabHandheld.IsVisible || _miniHud != null)
         {
             _latestHh = _app.Handheld.Poll();
             _app.Handheld.TickAutoTdp(t.GpuLoadPercent, _latestHh.ApuPowerW);
@@ -191,6 +199,9 @@ public partial class MainWindow : Window
             if (TabHandheld.IsVisible)
                 RefreshHandheldTab(_latestHh, t);
         }
+
+        if (_miniHud != null)
+            _miniHud.UpdateTelemetry(t, _latestHh);
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
         // Poll /proc off the Avalonia UI thread (non-reentrant) so UI stays 60fps silky smooth
@@ -1259,6 +1270,7 @@ public partial class MainWindow : Window
         _app.Store.Settings.MangoHud.Position = pos;
         _app.Store.Save();
         HighlightMangoPos(pos);
+        SyncMiniHudStyle();
     }
 
     private void HighlightMangoPos(string pos)
@@ -1289,6 +1301,40 @@ public partial class MainWindow : Window
         }
     }
 
+    private void BtnToggleMiniHud_Click(object? s, RoutedEventArgs e)
+    {
+        if (_miniHud != null)
+        {
+            try { _miniHud.Close(); } catch { }
+            _miniHud = null;
+            BtnToggleMiniHud.Content = "Show Mini-HUD";
+            HighlightButtonPill(BtnToggleMiniHud, false, "#22D3EE");
+            ShowToast("Floating Mini-HUD hidden.");
+            return;
+        }
+
+        _miniHud = new LinuxMiniHudWindow();
+        _miniHud.Closed += (_, _) =>
+        {
+            _miniHud = null;
+            BtnToggleMiniHud.Content = "Show Mini-HUD";
+            HighlightButtonPill(BtnToggleMiniHud, false, "#22D3EE");
+        };
+        _miniHud.ApplyStyle(_app.Store.Settings.MangoHud);
+        _miniHud.UpdateTelemetry(_latest, _latestHh);
+        _miniHud.Show();
+        BtnToggleMiniHud.Content = "Hide Mini-HUD";
+        HighlightButtonPill(BtnToggleMiniHud, true, "#22D3EE");
+        ShowToast("Electron Floating Mini-HUD active — drag anywhere or snap via Corner Position.");
+    }
+
+    private void SyncMiniHudStyle()
+    {
+        if (_miniHud == null) return;
+        _miniHud.ApplyStyle(_app.Store.Settings.MangoHud);
+        _miniHud.UpdateTelemetry(_latest, _latestHh);
+    }
+
     private void MangoOption_Changed(object? s, RoutedEventArgs e)
     {
         if (_initializing) return;
@@ -1296,7 +1342,10 @@ public partial class MainWindow : Window
         ChkMangoGraph.IsVisible = exp;
         _app.Store.Settings.MangoHud.ExpandedCard = exp;
         _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
+        _app.Store.Settings.MangoHud.ShowBattery = ChkMangoBattery.IsChecked == true;
+        _app.Store.Settings.MangoHud.ShowFans = ChkMangoFans.IsChecked == true;
         _app.Store.Save();
+        SyncMiniHudStyle();
     }
 
     private void SliderMangoOpacity_Changed(object? s, RangeBaseValueChangedEventArgs e)
@@ -1305,13 +1354,17 @@ public partial class MainWindow : Window
         if (_initializing) return;
         _app.Store.Settings.MangoHud.OpacityPct = (int)e.NewValue;
         _app.Store.Save();
+        SyncMiniHudStyle();
     }
 
     private void BtnApplyMangoHud_Click(object? s, RoutedEventArgs e)
     {
         _app.Store.Settings.MangoHud.ExpandedCard = ChkMangoExpanded.IsChecked == true;
         _app.Store.Settings.MangoHud.ShowFrameGraph = ChkMangoGraph.IsChecked == true;
+        _app.Store.Settings.MangoHud.ShowBattery = ChkMangoBattery.IsChecked == true;
+        _app.Store.Settings.MangoHud.ShowFans = ChkMangoFans.IsChecked == true;
         _app.Store.Save();
+        SyncMiniHudStyle();
         var res = _app.MangoHud.ApplyConfig(_app.Store.Settings.MangoHud);
         RefreshMangoHudUi();
         ShowToast(res.Message, !res.Ok);

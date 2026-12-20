@@ -67,6 +67,14 @@ public sealed class LinuxMangoHudService
             sb.AppendLine("vram");
             sb.AppendLine("cpu_stats");
             sb.AppendLine("cpu_temp");
+            if (cfg.ShowBattery)
+            {
+                sb.AppendLine("battery");
+                sb.AppendLine("battery_watt");
+                sb.AppendLine("battery_time");
+            }
+            if (cfg.ShowFans)
+                sb.AppendLine("fan");
 
             if (!cfg.ExpandedCard)
             {

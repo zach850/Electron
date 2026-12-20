@@ -284,10 +284,10 @@ internal sealed class Program
             string mhPath = Path.Combine(tmp, "MangoHud.conf");
             File.WriteAllText(mhPath, "# user original config\nfps\n");
             var mh = new LinuxMangoHudService(mhPath);
-            var mhApply = mh.ApplyConfig(new MangoHudSettings { Position = "top-left", ExpandedCard = false, OpacityPct = 80, ToggleKey = "F9" });
+            var mhApply = mh.ApplyConfig(new MangoHudSettings { Position = "top-left", ExpandedCard = false, ShowBattery = true, ShowFans = true, OpacityPct = 80, ToggleKey = "F9" });
             string mhText = File.ReadAllText(mhPath);
-            Assert(mhApply.Ok && mh.HasBackup && mhText.Contains("position=top-left") && mhText.Contains("horizontal") && mhText.Contains("fps_metrics=avg,0.01,0.001") && mhText.Contains("toggle_hud=F9"),
-                "MangoHud 1-line bar config (with 1% & 0.1% Lows) written with automatic backup");
+            Assert(mhApply.Ok && mh.HasBackup && mhText.Contains("position=top-left") && mhText.Contains("horizontal") && mhText.Contains("fps_metrics=avg,0.01,0.001") && mhText.Contains("toggle_hud=F9") && mhText.Contains("battery_watt") && mhText.Contains("battery_time") && mhText.Contains("fan"),
+                "MangoHud 1-line bar config (with 1%/0.1% Lows + handheld battery & fan telemetry) written with automatic backup");
             var mhExp = mh.ApplyConfig(new MangoHudSettings { Position = "top-right", ExpandedCard = true, ShowFrameGraph = true, OpacityPct = 90, ToggleKey = "F9" });
             string mhExpText = File.ReadAllText(mhPath);
             Assert(mhExp.Ok && mhExpText.Contains("present_mode") && mhExpText.Contains("frame_timing=1"),

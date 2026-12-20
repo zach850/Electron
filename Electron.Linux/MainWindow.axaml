@@ -563,12 +563,13 @@
             <StackPanel MaxWidth="920" Spacing="18">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
+                <Button x:Name="BtnToggleMiniHud" Content="Show Mini-HUD" Classes="ghost" Click="BtnToggleMiniHud_Click"/>
                 <Button Content="Apply to MangoHud" Classes="primary" Click="BtnApplyMangoHud_Click"/>
                 <Button x:Name="BtnRestoreMangoHud" Content="Restore Backup" Classes="ghost" IsVisible="False" Click="BtnRestoreMangoHud_Click"/>
               </StackPanel>
               <StackPanel>
-                <TextBlock Text="In-Game Overlay (MangoHud)" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <TextBlock Text="Zero-overhead Vulkan/OpenGL layer for Wayland, X11, and SteamOS / Gamescope." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                <TextBlock Text="Overlay &amp; Floating Mini-HUD" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="In-house Electron Desktop Mini-HUD + zero-injection MangoHud layer for fullscreen Vulkan/Gamescope games." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
               </StackPanel>
             </DockPanel>
 
@@ -600,6 +601,8 @@
                   <TextBlock Text="HUD Style &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                   <ToggleSwitch x:Name="ChkMangoExpanded" OnContent="Expanded Multi-Row Card" OffContent="Ultra-Subtle 1-Line Bar" IsCheckedChanged="MangoOption_Changed"/>
                   <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False" IsCheckedChanged="MangoOption_Changed"/>
+                  <ToggleSwitch x:Name="ChkMangoBattery" OnContent="Battery %, Watts &amp; Runtime ON" OffContent="Battery Telemetry OFF" IsCheckedChanged="MangoOption_Changed"/>
+                  <ToggleSwitch x:Name="ChkMangoFans" OnContent="Fan RPM Telemetry ON" OffContent="Fan RPM OFF" IsCheckedChanged="MangoOption_Changed"/>
                   <DockPanel>
                     <TextBlock x:Name="LblMangoOpacity" DockPanel.Dock="Right" Text="85%" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
                     <TextBlock Text="Background Opacity" FontSize="12" Foreground="#CBD5E1"/>

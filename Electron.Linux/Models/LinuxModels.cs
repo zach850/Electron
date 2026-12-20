@@ -119,6 +119,8 @@ public sealed class MangoHudSettings
     public string Position { get; set; } = "top-right"; // top-left | top-right | bottom-left | bottom-right
     public bool ExpandedCard { get; set; }
     public bool ShowFrameGraph { get; set; }
+    public bool ShowBattery { get; set; } = true;
+    public bool ShowFans { get; set; } = true;
     public int OpacityPct { get; set; } = 85;
     public string ToggleKey { get; set; } = "F9";
 }
