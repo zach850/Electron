@@ -2610,12 +2610,18 @@ public partial class MainWindow : Window
             topRow.Children.Add(titleStack);
             root.Children.Add(topRow);
 
-            // Only show an upscaler row when the game is Mod-Safe AND actually has an upgrade or backup available!
+            // Only show an upscaler row when the game is Mod-Safe, matches the active GPU vendor,
+            // AND actually has an upgrade or backup available!
             // Never clutter Anti-Cheat games with unclickable Read-Only DLL walls.
             if (game.ModSafe)
             {
+                string gpuVendor = _app.Nvml.GpuVendor;
+                bool isNvidiaRtx = gpuVendor == "nvidia" &&
+                    _app.Nvml.GpuName.Contains("RTX", StringComparison.OrdinalIgnoreCase);
+
                 foreach (var up in game.Upscalers)
                 {
+                    if (!ShouldShowUpscalerForGpu(up, game, gpuVendor, isNvidiaRtx)) continue;
                     bool hasNewer = _app.UpscalerVault.HasNewerVersion(up, out var newerVault) && newerVault != null;
                     if (!hasNewer && !up.HasBackup) continue;
 
@@ -2711,6 +2717,35 @@ public partial class MainWindow : Window
             card.Child = dp;
             GamesListPanel.Children.Add(card);
         }
+    }
+
+    private static bool ShouldShowUpscalerForGpu(
+        UpscalerDllInfo up,
+        DiscoveredGame game,
+        string gpuVendor,
+        bool isNvidiaRtx)
+    {
+        // Always show any DLL that already has a backup so the user can restore it.
+        if (up.HasBackup) return true;
+
+        bool isDlss = up.Kind is "dlss" or "dlssg" or "dlssd";
+        bool isFsr = up.Kind == "fsr";
+        bool isXess = up.Kind == "xess";
+
+        return gpuVendor switch
+        {
+            // On NVIDIA RTX GPUs, stick to DLSS and skip AMD FSR / Intel XeSS clutter.
+            // On older non-RTX NVIDIA (GTX), hide unsupported DLSS and allow FSR / XeSS.
+            "nvidia" => isNvidiaRtx ? isDlss : !isDlss,
+
+            // On AMD Radeon GPUs, never show NVIDIA-only DLSS; prefer FSR (show XeSS only if no FSR).
+            "amd" => !isDlss && (isFsr || (isXess && !game.Upscalers.Any(u => u.Kind == "fsr"))),
+
+            // On Intel Arc GPUs, never show NVIDIA-only DLSS; prefer XeSS (show FSR only if no XeSS).
+            "intel" => !isDlss && (isXess || (isFsr && !game.Upscalers.Any(u => u.Kind == "xess"))),
+
+            _ => true,
+        };
     }
 
     private static string FormatProfileShort(string id)

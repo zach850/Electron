@@ -240,6 +240,8 @@ public sealed class NvmlService : IDisposable
 
     public bool IsDirectNvmlReady => _nvmlReady || (_fallbackBackend?.IsReady ?? false);
     public bool IsNvidia => _nvmlReady;
+    public string GpuVendor => _nvmlReady ? "nvidia" : (_fallbackBackend?.VendorKey ?? "unknown");
+    public string GpuName => _gpuName;
     public int PowerDefaultW => _nvmlReady ? _powerDefaultW : (_fallbackBackend?.PowerDefaultW ?? _powerDefaultW);
     public int PowerMaxW => _nvmlReady ? _powerMaxW : (_fallbackBackend?.PowerMaxW ?? _powerMaxW);
     public string ActiveBackendLabel => _nvmlReady ? "NVIDIA NVML + NVAPI" : (_fallbackBackend?.BackendLabel ?? "Win32");
