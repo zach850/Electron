@@ -714,6 +714,34 @@ internal sealed class Program
             Assert(bfComp is { IsReady: true, ActiveGoal: "competitive" } && bfComp.CustomProposals.FirstOrDefault()?.Tier == "Comp Push",
                 "Linux SOTA Advisor auto-defaults Battlefield 6 to Competitive goal with Comp Push proposal");
 
+            // 14. v1.6–v1.7.2 Linux Engines (Silicon Auto-Calibrator, Auto-A/B Guard, Per-Game Extras, Modular HUD & 4-Pillar Health)
+            string v17CfgDir = Path.Combine(tmp, "v17_cfg");
+            var v17Store = new LinuxSettingsStore(v17CfgDir);
+            var calSvc = new LinuxSiliconCalibratorService(gpu, v17Store, diffSvc);
+            var calRes = calSvc.TryCalibrateFromExistingTelemetry();
+            Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz > 0 && calRes.KneeVoltageMv > 0,
+                $"LinuxSiliconCalibratorService calibrated from empirical knee ({calRes?.SiliconGrade}, +{calRes?.SafeMaxVfOffsetMhz} MHz, {calRes?.KneeVoltageMv} mV)");
+
+            var autoAb = new LinuxAutoAbTesterService(diffSvc, v17Store, gpu, _ => (true, "ok"), (_, _, _) => { });
+            var badAb = autoAb.Start("");
+            Assert(!badAb.Ok && !autoAb.IsRunning, "LinuxAutoAbTesterService rejects empty game name cleanly");
+            autoAb.Cancel();
+
+            v17Store.Settings.PerGameExtras["steam:bf6"] = new LinuxPerGameExtraSettings { FanPreset = "balanced", FpsCap = 144 };
+            v17Store.Settings.MangoHud.HudLayout = "stack";
+            v17Store.Settings.MangoHud.HudFontScale = "lg";
+            v17Store.Settings.MangoHud.ShowProfile = true;
+            v17Store.Save();
+            var v17Reload = new LinuxSettingsStore(v17CfgDir);
+            Assert(v17Reload.Settings.PerGameExtras.TryGetValue("steam:bf6", out var lx) && lx.FanPreset == "balanced" && lx.FpsCap == 144,
+                "LinuxSettingsStore round-trips per-game Fan Preset & FPS Cap");
+            Assert(v17Reload.Settings.MangoHud.ResolvedLayout == "stack" && v17Reload.Settings.MangoHud.HudFontScale == "lg" && v17Reload.Settings.MangoHud.ShowProfile,
+                "LinuxSettingsStore round-trips Modular Mini-HUD layout, font scale & toggles");
+            var legacyCardHud = new MangoHudSettings { ExpandedCard = true, HudLayout = "" };
+            var legacyBarHud = new MangoHudSettings { ExpandedCard = false, HudLayout = "" };
+            Assert(legacyCardHud.ResolvedLayout == "card" && legacyBarHud.ResolvedLayout == "bar",
+                "MangoHudSettings preserves legacy ExpandedCard -> card/bar backwards compatibility");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

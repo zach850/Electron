@@ -10,9 +10,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,6 +29,10 @@ jobs:
 
       - name: Restore & Build (win-x64 Release)
         run: dotnet build ElectronNative.csproj -c Release -r win-x64
+
+      - name: Run Windows Automated Tests
+        timeout-minutes: 3
+        run: dotnet run --project Tests/Electron.Windows.Tests/Electron.Windows.Tests.csproj -c Release
 
       - name: Publish Portable ZIP (win-x64)
         run: |
@@ -47,6 +56,7 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -64,7 +74,7 @@ jobs:
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -o dist/linux
           chmod +x dist/linux/Electron
-          ./dist/linux/Electron --selftest
+          timeout 90 ./dist/linux/Electron --selftest
           cp Assets/electron.png dist/linux/electron.png
           tar -czf dist/Electron-Linux-x64.tar.gz -C dist/linux Electron electron.png
 
@@ -76,6 +86,7 @@ jobs:
 
   build-decky:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -111,6 +122,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [ build-windows, build-linux, build-decky ]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Download Windows Artifacts
         uses: actions/download-artifact@v4

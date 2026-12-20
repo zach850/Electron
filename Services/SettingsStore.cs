@@ -32,11 +32,13 @@ public sealed class SettingsStore
     public string DataDirectory { get; }
     public PersistedSettings Settings { get; private set; }
 
-    public SettingsStore()
+    public SettingsStore(string? dataDirOverride = null)
     {
-        DataDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "ElectronNative");
+        DataDirectory = string.IsNullOrWhiteSpace(dataDirOverride)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ElectronNative")
+            : dataDirOverride;
         Directory.CreateDirectory(DataDirectory);
         _settingsPath = Path.Combine(DataDirectory, "settings.json");
         Settings = Load();
