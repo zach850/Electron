@@ -837,6 +837,7 @@ public partial class MainWindow : Window
 
         _app.Store.Save();
         RenderSavedCustomProfiles();
+        RenderGamesList();
         ApplyOverviewProfile(existing.Id);
         RenderProfileDiffCard(force: true);
         ShowToast($"Created & applied '{existing.Name}' ({proposal.SummaryBadge}) — play to A/B test it!");
@@ -1991,6 +1992,7 @@ public partial class MainWindow : Window
         _app.Store.Save();
         TxtCustomProfileName.Text = "";
         RenderSavedCustomProfiles();
+        RenderGamesList();
         ApplyOverviewProfile(existing.Id);
         ShowToast($"Saved '{existing.Name}' — now pinned on your Overview Undervolting card!");
     }
@@ -2006,6 +2008,7 @@ public partial class MainWindow : Window
             _app.OptimizationGoal = "stock";
         _lastOptimizerSig = "";
         RenderSavedCustomProfiles();
+        RenderGamesList();
         UpdateNowPlayingOptimizerUi();
         ShowToast($"Removed custom profile '{item.Name}'.");
     }
