@@ -499,6 +499,44 @@ internal sealed class Program
             Assert(fuzzOk && finalSpl >= 7 && finalSpl <= 35,
                 $"200-operation randomized handheld stress fuzz passed (final SPL={finalSpl}W, always clamped 7–35W)");
 
+            // 10. AutoTDP Hysteresis, FPS/Watt A/B Diff & TDP Conflict Guard tests
+            hh.SetTdp(15, 20, 25);
+            hh.Settings.AutoTdp.Enabled = true;
+            hh.Settings.AutoTdp.TargetFps = 60;
+            hh.Settings.AutoTdp.MinW = 8;
+            hh.Settings.AutoTdp.MaxW = 28;
+            // Under-target FPS (48/60) -> fast ramp UP!
+            hh.TickAutoTdp(gpuBusyPct: 95, apuPowerW: 15.0, liveFps: 48.0, liveLow1Fps: 41.0);
+            int bumpedSpl = hh.ReadCurrentSplW();
+            Assert(bumpedSpl > 15, $"AutoTDP ramped UP fast on FPS drop (15W → {bumpedSpl}W)");
+            // Locked 60 FPS + low GPU busy (55%) for 3 ticks -> gentle ramp DOWN!
+            hh.TickAutoTdp(55, 11.0, 60.0, 58.0);
+            hh.TickAutoTdp(55, 11.0, 60.0, 58.0);
+            hh.TickAutoTdp(55, 11.0, 60.0, 58.0);
+            int cooledSpl = hh.ReadCurrentSplW();
+            Assert(cooledSpl == bumpedSpl - 1, $"AutoTDP gently stepped DOWN after 3 calm ticks ({bumpedSpl}W → {cooledSpl}W)");
+            hh.Settings.AutoTdp.Enabled = false;
+
+            // External daemon conflict detection + TDP Guard re-enforcement
+            hh.SetTdp(12, 16, 20);
+            hh.Settings.TdpGuard = false;
+            File.WriteAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value"), "25\n"); // simulated PowerStation overwrite
+            hh.CheckTdpConflict(25);
+            Assert(hh.TdpConflictDetected && hh.TdpConflictDetail.Contains("12W"),
+                $"TDP Conflict Monitor detected external overwrite ({hh.TdpConflictDetail})");
+            hh.Settings.TdpGuard = true;
+            hh.CheckTdpConflict(25);
+            Assert(hh.ReadCurrentSplW() == 12, "TDP Guard automatically restored 12W after external overwrite");
+
+            // FPS/Watt A/B Efficiency Diff
+            hh.StartEfficiencyRecording("A", "15W", 15);
+            hh.RecordEfficiencyTick(new HandheldTelemetrySnapshot { OnAcPower = false, BatteryDrawW = 20.0, ApuPowerW = 15.0, EnergyFullWh = 80.0 }, 62, 60, fps: 54.0, low1Fps: 48.0);
+            hh.StartEfficiencyRecording("B", "25W", 25);
+            hh.RecordEfficiencyTick(new HandheldTelemetrySnapshot { OnAcPower = false, BatteryDrawW = 31.0, ApuPowerW = 25.0, EnergyFullWh = 80.0 }, 74, 72, fps: 62.0, low1Fps: 56.0);
+            hh.StopEfficiencyRecording();
+            string fpsDiff = hh.GetEfficiencyDiffSummary();
+            Assert(fpsDiff.Contains("+8.0 FPS") && fpsDiff.Contains("FPS/W"), $"FPS/W A/B Efficiency Diff accurate ({fpsDiff})");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

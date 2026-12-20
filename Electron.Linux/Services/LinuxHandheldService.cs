@@ -45,6 +45,16 @@ public sealed class LinuxHandheldService : IDisposable
     private int _gpuLockedMinMhz;
     private int _gpuLockedMaxMhz;
     private string _gpuClockMode = "auto";
+    private int? _expectedSplW;
+    private int? _expectedSpptW;
+    private int? _expectedFpptW;
+    private DateTime _lastGuardUtc = DateTime.MinValue;
+    private int _autoTdpLowStreak;
+
+    public List<string> DetectedPowerDaemons { get; private set; } = new();
+    public bool TdpConflictDetected { get; private set; }
+    public string TdpConflictDetail { get; private set; } = "";
+    public string AutoTdpStatus { get; private set; } = "Off";
 
     public bool IsHandheld { get; private set; }
     public string DeviceName { get; private set; } = "";
@@ -84,6 +94,7 @@ public sealed class LinuxHandheldService : IDisposable
         _configPath = Path.Combine(cfgDir, "handheld.json");
 
         DiscoverHardware();
+        DetectedPowerDaemons = DetectPowerDaemons();
         Settings = LoadSettings();
         EnsureDefaultFanPoints();
         _activePresetId = Settings.BatteryProfile.PresetId;
@@ -538,8 +549,9 @@ public sealed class LinuxHandheldService : IDisposable
             curve2 = ReadHardwareCurve(_asusCurveHwmonDir, 2);
         }
 
-        // AC/Battery auto-switch check
+        // AC/Battery auto-switch + TDP conflict check
         CheckAcAutoSwitch(onAc);
+        CheckTdpConflict(spl);
 
         return new HandheldTelemetrySnapshot
         {
@@ -592,6 +604,10 @@ public sealed class LinuxHandheldService : IDisposable
             HardwareFanCurveEnabled = hwCurveEn,
             ActiveFan1Curve = curve1,
             ActiveFan2Curve = curve2,
+            DetectedPowerDaemons = DetectedPowerDaemons,
+            TdpConflictDetected = TdpConflictDetected,
+            TdpConflictDetail = TdpConflictDetail,
+            AutoTdpStatus = AutoTdpStatus,
         };
     }
 
@@ -736,6 +752,7 @@ public sealed class LinuxHandheldService : IDisposable
                     WriteText(fSppt, clampedSppt.ToString(CultureInfo.InvariantCulture));
                     WriteText(fFppt, clampedFppt.ToString(CultureInfo.InvariantCulture));
                 }
+                RecordExpectedTdp(clampedSpl, clampedSppt, clampedFppt);
                 return (true, $"ASUS Armoury TDP set: {clampedSpl}W / {clampedSppt}W / {clampedFppt}W");
             }
 
@@ -756,6 +773,7 @@ public sealed class LinuxHandheldService : IDisposable
                     if (File.Exists(fSppt)) WriteText(fSppt, clampedSppt.ToString(CultureInfo.InvariantCulture));
                     if (File.Exists(fFppt)) WriteText(fFppt, clampedFppt.ToString(CultureInfo.InvariantCulture));
                 }
+                RecordExpectedTdp(clampedSpl, clampedSppt, clampedFppt);
                 return (true, $"ASUS WMI TDP set: {clampedSpl}W / {clampedSppt}W / {clampedFppt}W");
             }
 
@@ -1096,6 +1114,129 @@ public sealed class LinuxHandheldService : IDisposable
         catch (Exception ex) { return (false, ex.Message); }
     }
 
+    // ==================== AUTOTDP & CONFLICT GUARD ====================
+
+    private void RecordExpectedTdp(int spl, int sppt, int fppt)
+    {
+        _expectedSplW = spl;
+        _expectedSpptW = sppt;
+        _expectedFpptW = fppt;
+        TdpConflictDetected = false;
+        TdpConflictDetail = "";
+    }
+
+    private static List<string> DetectPowerDaemons()
+    {
+        var found = new List<string>();
+        string wants = "/etc/systemd/system/multi-user.target.wants";
+        var map = new (string Unit, string Label)[]
+        {
+            ("powerstation.service", "PowerStation (Bazzite/Steam TDP)"),
+            ("hhd.service", "Handheld Daemon (HHD)"),
+            ("tuned.service", "TuneD"),
+            ("power-profiles-daemon.service", "power-profiles-daemon"),
+            ("asusd.service", "asusd"),
+        };
+        if (Directory.Exists(wants))
+        {
+            foreach (var (unit, label) in map)
+            {
+                if (File.Exists(Path.Combine(wants, unit)))
+                    found.Add(label);
+            }
+        }
+        return found;
+    }
+
+    public void CheckTdpConflict(int actualSplW)
+    {
+        if (_expectedSplW == null || !SupportsTdpControl) return;
+        if (actualSplW == _expectedSplW.Value) return;
+
+        string culprit = DetectedPowerDaemons.Count > 0 ? DetectedPowerDaemons[0] : "Steam TDP / External Daemon";
+        TdpConflictDetected = true;
+        TdpConflictDetail = $"{culprit} overwrote {_expectedSplW.Value}W → {actualSplW}W";
+
+        if (Settings.TdpGuard && HasWritePrivilege() && (DateTime.UtcNow - _lastGuardUtc).TotalSeconds >= 2.0)
+        {
+            _lastGuardUtc = DateTime.UtcNow;
+            int target = _expectedSplW.Value;
+            var r = SetTdp(target, _expectedSpptW, _expectedFpptW);
+            if (r.Ok) TdpConflictDetail = $"TDP Guard blocked {culprit} (restored {target}W)";
+        }
+    }
+
+    public void TickAutoTdp(int gpuBusyPct, double apuPowerW, double liveFps = 0, double liveLow1Fps = 0)
+    {
+        var cfg = Settings.AutoTdp;
+        if (!cfg.Enabled || !SupportsTdpControl || !HasWritePrivilege())
+        {
+            AutoTdpStatus = "Off";
+            return;
+        }
+
+        int minW = SafeClamp(cfg.MinW, SplMinW, SplMaxW);
+        int maxW = SafeClamp(cfg.MaxW, minW, SplMaxW);
+        int targetFps = SafeClamp(cfg.TargetFps, 24, 144);
+        int curSpl = ReadCurrentSplW();
+        int nextSpl = curSpl;
+
+        if (liveFps > 0.5)
+        {
+            double deficit = targetFps - liveFps;
+            bool lowStutter = liveLow1Fps > 0 && liveLow1Fps < targetFps * 0.85;
+            if (deficit > 1.5 || lowStutter)
+            {
+                _autoTdpLowStreak = 0;
+                int stepUp = deficit >= 10 ? 4 : (deficit >= 5 ? 3 : 2);
+                nextSpl = Math.Min(maxW, curSpl + stepUp);
+                AutoTdpStatus = $"{liveFps:F0}/{targetFps} FPS → {nextSpl}W";
+            }
+            else if (liveFps >= targetFps - 0.5 && (liveLow1Fps <= 0 || liveLow1Fps >= targetFps * 0.92) && gpuBusyPct < 82)
+            {
+                if (++_autoTdpLowStreak >= 3 && curSpl > minW)
+                {
+                    _autoTdpLowStreak = 0;
+                    nextSpl = Math.Max(minW, curSpl - 1);
+                }
+                AutoTdpStatus = $"Locked {liveFps:F0} FPS • {nextSpl}W";
+            }
+            else
+            {
+                _autoTdpLowStreak = 0;
+                AutoTdpStatus = $"Steady {liveFps:F0}/{targetFps} FPS • {curSpl}W";
+            }
+        }
+        else
+        {
+            bool powerLimited = gpuBusyPct >= 93 && (apuPowerW <= 0.1 || apuPowerW >= curSpl - 1.8);
+            if (powerLimited && curSpl < maxW)
+            {
+                _autoTdpLowStreak = 0;
+                nextSpl = Math.Min(maxW, curSpl + 2);
+                AutoTdpStatus = $"GPU {gpuBusyPct}% → {nextSpl}W";
+            }
+            else if (gpuBusyPct <= 72 && curSpl > minW)
+            {
+                if (++_autoTdpLowStreak >= 3)
+                {
+                    _autoTdpLowStreak = 0;
+                    nextSpl = Math.Max(minW, curSpl - 1);
+                }
+                AutoTdpStatus = $"GPU {gpuBusyPct}% • {nextSpl}W";
+            }
+            else
+            {
+                _autoTdpLowStreak = 0;
+                AutoTdpStatus = $"GPU {gpuBusyPct}% • {curSpl}W";
+            }
+        }
+
+        nextSpl = SafeClamp(nextSpl, minW, maxW);
+        if (nextSpl != curSpl)
+            SetTdp(nextSpl, Math.Min(SpptMaxW, Math.Max(SpptMinW, nextSpl + 4)), Math.Min(FpptMaxW, Math.Max(FpptMinW, nextSpl + 8)));
+    }
+
     // ==================== A/B EFFICIENCY DIFF ENGINE ====================
 
     public void StartEfficiencyRecording(string slot, string label, int targetSplW)
@@ -1109,7 +1250,7 @@ public sealed class LinuxHandheldService : IDisposable
     public void StopEfficiencyRecording() => _recordingSlot = null;
     public string? ActiveRecordingSlot => _recordingSlot;
 
-    public void RecordEfficiencyTick(HandheldTelemetrySnapshot h, double cpuTempC, double gpuTempC)
+    public void RecordEfficiencyTick(HandheldTelemetrySnapshot h, double cpuTempC, double gpuTempC, double fps = 0, double low1Fps = 0)
     {
         if (_recordingSlot == null) return;
         var slot = _recordingSlot == "A" ? SlotA : SlotB;
@@ -1124,16 +1265,31 @@ public sealed class LinuxHandheldService : IDisposable
         double wh = h.EnergyFullWh > 0 ? h.EnergyFullWh : 80.0;
         slot.EstBatteryMinutes = (int)Math.Round((wh / Math.Max(5.0, slot.AvgSystemW)) * 60.0);
         slot.Samples = n + 1;
+        if (fps > 0.5)
+        {
+            int fn = slot.FpsSamples;
+            slot.AvgFps = Math.Round((slot.AvgFps * fn + fps) / (fn + 1), 1);
+            slot.Low1Fps = Math.Round((slot.Low1Fps * fn + (low1Fps > 0 ? low1Fps : fps)) / (fn + 1), 1);
+            slot.FpsSamples = fn + 1;
+            slot.FpsPerWatt = Math.Round(slot.AvgFps / Math.Max(5.0, slot.AvgSystemW), 2);
+        }
     }
 
     public string GetEfficiencyDiffSummary()
     {
         if (SlotA == null || SlotB == null || SlotA.Samples == 0 || SlotB.Samples == 0)
-            return "Capture Profile A and Profile B to compare real wattage, temps & battery runtime.";
+            return "Capture Profile A and Profile B to compare real FPS/W, wattage, temps & battery runtime.";
 
         double dW = Math.Round(SlotB.AvgSystemW - SlotA.AvgSystemW, 1);
         double dTemp = Math.Round(SlotB.AvgCpuTempC - SlotA.AvgCpuTempC, 1);
         int dMin = SlotB.EstBatteryMinutes - SlotA.EstBatteryMinutes;
+        if (SlotA.FpsSamples > 0 && SlotB.FpsSamples > 0)
+        {
+            double dFps = Math.Round(SlotB.AvgFps - SlotA.AvgFps, 1);
+            double dLow = Math.Round(SlotB.Low1Fps - SlotA.Low1Fps, 1);
+            int pct = (int)Math.Round(dFps / Math.Max(1.0, SlotA.AvgFps) * 100.0);
+            return $"{SlotB.Label} vs {SlotA.Label}: {(dFps >= 0 ? "+" : "")}{dFps:F1} FPS ({(pct >= 0 ? "+" : "")}{pct}%, 1% {(dLow >= 0 ? "+" : "")}{dLow:F1}) · {(dW >= 0 ? "+" : "")}{dW:F1}W · {(dMin >= 0 ? "+" : "")}{dMin}m bat · {SlotB.FpsPerWatt:F2} vs {SlotA.FpsPerWatt:F2} FPS/W";
+        }
         return $"{SlotB.Label} vs {SlotA.Label}: {(dW >= 0 ? "+" : "")}{dW:F1}W total · {(dTemp >= 0 ? "+" : "")}{dTemp:F1}°C · {(dMin >= 0 ? "+" : "")}{dMin} min full-charge battery";
     }
 
@@ -1142,6 +1298,7 @@ public sealed class LinuxHandheldService : IDisposable
     private static HandheldSettings SanitizeLoadedSettings(HandheldSettings? loaded)
     {
         var s = loaded ?? new HandheldSettings();
+        s.AutoTdp ??= new HandheldAutoTdpConfig();
         s.BatteryProfile ??= new HandheldPowerProfile();
         s.AcProfile ??= new HandheldPowerProfile { PresetId = "performance", SplW = 25, SpptW = 35, FpptW = 45, ThermalProfile = "performance" };
         s.FanCurve ??= new HandheldFanCurveConfig();

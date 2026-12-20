@@ -184,6 +184,7 @@ public partial class MainWindow : Window
         if (_app.Handheld.IsHandheld || TabHandheld.IsVisible)
         {
             _latestHh = _app.Handheld.Poll();
+            _app.Handheld.TickAutoTdp(t.GpuLoadPercent, _latestHh.ApuPowerW);
             _app.Handheld.RecordEfficiencyTick(_latestHh, t.CpuTempC, t.TempC);
             if (TabHandheld.IsVisible)
                 RefreshHandheldTab(_latestHh, t);
@@ -1599,6 +1600,12 @@ public partial class MainWindow : Window
             ChkHhMcuSave.IsVisible = h.SupportsMcuPowersave;
             ChkHhBootSound.IsChecked = h.BootSound;
             ChkHhBootSound.IsVisible = h.SupportsBootSound;
+            ChkHhTdpGuard.IsChecked = _app.Handheld.Settings.TdpGuard;
+            ChkHhAutoTdp.IsChecked = _app.Handheld.Settings.AutoTdp.Enabled;
+            string daemonNote = h.DetectedPowerDaemons.Count > 0 ? $" • Daemons: {string.Join(", ", h.DetectedPowerDaemons)}" : "";
+            TxtHhAutoTdpStatus.Text = h.TdpConflictDetected
+                ? $"⚠ {h.TdpConflictDetail}"
+                : $"AutoTDP ({_app.Handheld.Settings.AutoTdp.TargetFps} FPS, {_app.Handheld.Settings.AutoTdp.MinW}–{_app.Handheld.Settings.AutoTdp.MaxW}W): {h.AutoTdpStatus}{daemonNote}";
             LblHhGpuClock.Text = h.GpuClockMode == "manual" && h.GpuClockLockedMaxMhz > 0
                 ? $"Pinned {h.GpuClockLockedMaxMhz} MHz"
                 : $"Auto (Slider {SliderHhGpuClock.Value:F0} MHz)";
@@ -1791,6 +1798,22 @@ public partial class MainWindow : Window
         if (_hhSyncingUi) return;
         var r = _app.Handheld.SetBootSound(ChkHhBootSound.IsChecked == true);
         ShowToast(r.Message, !r.Ok);
+    }
+
+    private void ChkHhTdpGuard_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        _app.Handheld.Settings.TdpGuard = ChkHhTdpGuard.IsChecked == true;
+        _app.Handheld.SaveSettings();
+        ShowToast(_app.Handheld.Settings.TdpGuard ? "TDP Guard ON — blocking PowerStation/Steam TDP overwrites." : "TDP Guard OFF (warn-only).");
+    }
+
+    private void ChkHhAutoTdp_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        _app.Handheld.Settings.AutoTdp.Enabled = ChkHhAutoTdp.IsChecked == true;
+        _app.Handheld.SaveSettings();
+        ShowToast(_app.Handheld.Settings.AutoTdp.Enabled ? $"AutoTDP ON ({_app.Handheld.Settings.AutoTdp.TargetFps} FPS, {_app.Handheld.Settings.AutoTdp.MinW}–{_app.Handheld.Settings.AutoTdp.MaxW}W)." : "AutoTDP OFF.");
     }
 
     private void BtnHhFactoryAuto_Click(object? s, RoutedEventArgs e)

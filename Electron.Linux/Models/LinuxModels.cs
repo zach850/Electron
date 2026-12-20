@@ -233,13 +233,23 @@ public sealed class HandheldGameProfile
     };
 }
 
+public sealed class HandheldAutoTdpConfig
+{
+    [JsonPropertyName("enabled")] public bool Enabled { get; set; }
+    [JsonPropertyName("targetFps")] public int TargetFps { get; set; } = 60;
+    [JsonPropertyName("minW")] public int MinW { get; set; } = 8;
+    [JsonPropertyName("maxW")] public int MaxW { get; set; } = 25;
+}
+
 public sealed class HandheldSettings
 {
     [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 1;
     [JsonPropertyName("acAutoSwitch")] public bool AcAutoSwitch { get; set; } = true;
+    [JsonPropertyName("tdpGuard")] public bool TdpGuard { get; set; }
     [JsonPropertyName("chargeLimitPct")] public int ChargeLimitPct { get; set; } = 80;
     [JsonPropertyName("bootSound")] public bool BootSound { get; set; } = true;
     [JsonPropertyName("mcuPowersave")] public bool McuPowersave { get; set; } = true;
+    [JsonPropertyName("autoTdp")] public HandheldAutoTdpConfig AutoTdp { get; set; } = new();
     [JsonPropertyName("batteryProfile")] public HandheldPowerProfile BatteryProfile { get; set; } = new()
     {
         PresetId = "balanced",
@@ -289,6 +299,10 @@ public sealed class HandheldEfficiencySlot
     public double AvgSystemW { get; set; }
     public double AvgCpuTempC { get; set; }
     public double AvgGpuTempC { get; set; }
+    public double AvgFps { get; set; }
+    public double Low1Fps { get; set; }
+    public double FpsPerWatt { get; set; }
+    public int FpsSamples { get; set; }
     public int EstBatteryMinutes { get; set; }
     public int Samples { get; set; }
 }
@@ -351,4 +365,9 @@ public sealed class HandheldTelemetrySnapshot
     public bool HardwareFanCurveEnabled { get; init; }
     public List<HandheldFanPoint> ActiveFan1Curve { get; init; } = new();
     public List<HandheldFanPoint> ActiveFan2Curve { get; init; } = new();
+
+    public List<string> DetectedPowerDaemons { get; init; } = new();
+    public bool TdpConflictDetected { get; init; }
+    public string TdpConflictDetail { get; init; } = "";
+    public string AutoTdpStatus { get; init; } = "Off";
 }

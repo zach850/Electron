@@ -21,8 +21,14 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from .frametime_monitor import FrametimeMonitor
+except ImportError:
+    from frametime_monitor import FrametimeMonitor
 
 
 FAN_CURVE_PRESETS: Dict[str, List[Dict[str, int]]] = {
@@ -73,9 +79,16 @@ def default_settings() -> Dict[str, Any]:
     return {
         "schemaVersion": 1,
         "acAutoSwitch": True,
+        "tdpGuard": False,
         "chargeLimitPct": 80,
         "bootSound": True,
         "mcuPowersave": True,
+        "autoTdp": {
+            "enabled": False,
+            "targetFps": 60,
+            "minW": 8,
+            "maxW": 25,
+        },
         "batteryProfile": {
             "presetId": "balanced",
             "splW": 17,
@@ -141,6 +154,11 @@ class HandheldEngine:
         sys_root: str = "/sys",
         config_dir: Optional[str] = None,
         mangohud_conf: Optional[str] = None,
+        runtime_dir: Optional[str] = None,
+        stats_pipe_override: Optional[str] = None,
+        mangohud_log_dir: Optional[str] = None,
+        etc_systemd_wants_dir: Optional[str] = None,
+        decky_plugins_dir: Optional[str] = None,
     ) -> None:
         self.sys_root = Path(sys_root)
         self.user_home = self._resolve_user_home()
@@ -151,7 +169,15 @@ class HandheldEngine:
             if mangohud_conf
             else (self.user_home / ".config" / "MangoHud" / "MangoHud.conf")
         )
+        self._etc_wants_dir = Path(etc_systemd_wants_dir) if etc_systemd_wants_dir else Path("/etc/systemd/system/multi-user.target.wants")
+        self._decky_plugins_dir = Path(decky_plugins_dir) if decky_plugins_dir else (self.user_home / "homebrew" / "plugins")
         self._last_mtime: float = 0.0
+
+        self.frametimes = FrametimeMonitor(
+            runtime_dir=runtime_dir,
+            stats_pipe_override=stats_pipe_override,
+            mangohud_log_dir=mangohud_log_dir,
+        )
 
         self.armoury_dir: Optional[Path] = None
         self.asus_wmi_dir: Optional[Path] = None
@@ -182,12 +208,29 @@ class HandheldEngine:
         self._applied_per_game_profile: bool = False
         self._last_ac_state: Optional[bool] = None
 
+        # Conflict monitor & TDP Guard state
+        self._expected_spl: Optional[int] = None
+        self._expected_sppt: Optional[int] = None
+        self._expected_fppt: Optional[int] = None
+        self.detected_power_daemons: List[str] = []
+        self.conflict_detected: bool = False
+        self.conflict_detail: str = ""
+        self.conflict_count: int = 0
+        self.guard_enforcements: int = 0
+        self._last_guard_ts: float = 0.0
+
+        # AutoTDP hysteresis state
+        self._autotdp_low_streak: int = 0
+        self._autotdp_mode: str = "off"
+        self._autotdp_status: str = "Off"
+
         # A/B efficiency comparison slots
         self.slot_a: Optional[Dict[str, Any]] = None
         self.slot_b: Optional[Dict[str, Any]] = None
         self.recording_slot: Optional[str] = None
 
         self._discover_hardware()
+        self.detected_power_daemons = self._detect_power_daemons()
         self.settings = self._load_settings()
 
     @staticmethod
@@ -454,9 +497,31 @@ class HandheldEngine:
             gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
             per_game_enabled = bool(gp and gp.get("enabled"))
 
+        # Poll real frametimes (zero-injection Gamescope stats.pipe / MangoHud CSV)
+        ft = self.frametimes.poll()
+        eff_sys_w = bat_draw_w if (not on_ac and bat_draw_w >= 1.5) else max(6.0, apu_w + 5.5)
+        live_fps_per_w = round(float(ft["fps"]) / eff_sys_w, 2) if ft["available"] and eff_sys_w > 0 else 0.0
+
+        # Check for external power daemon TDP overwrites
+        self.check_tdp_conflict(current_spl_override=spl)
+
         # Sample active A/B slot if recording
         if self.recording_slot:
-            self._record_eff_sample(apu_w, bat_draw_w, on_ac, cpu_temp or gpu_temp, gpu_temp, e_full_wh or 80.0)
+            self._record_eff_sample(
+                apu_w,
+                bat_draw_w,
+                on_ac,
+                cpu_temp or gpu_temp,
+                gpu_temp,
+                e_full_wh or 80.0,
+                float(ft["fps"]) if ft["available"] else 0.0,
+                float(ft["low1Fps"]) if ft["available"] else 0.0,
+            )
+
+        auto_cfg = self.settings.get("autoTdp", {})
+        auto_en = bool(auto_cfg.get("enabled", False))
+        auto_max = int(auto_cfg.get("maxW", self.spl_max))
+        saved_w = max(0, auto_max - spl) if auto_en else 0
 
         return {
             "isHandheld": self.is_handheld,
@@ -502,10 +567,35 @@ class HandheldEngine:
             "supportsMcuPowersave": supports_mcu,
             "mcuPowersave": mcu_save,
             "acAutoSwitch": bool(self.settings.get("acAutoSwitch", True)),
+            "tdpGuard": bool(self.settings.get("tdpGuard", False)),
             "activeGameId": self.active_game_id,
             "activeGameName": self.active_game_name,
             "perGameEnabled": per_game_enabled,
             "presets": self.get_presets(),
+            "frametime": {
+                "available": bool(ft["available"]),
+                "source": str(ft["source"]),
+                "fps": float(ft["fps"]),
+                "low1Fps": float(ft["low1Fps"]),
+                "frametimeMs": float(ft["frametimeMs"]),
+                "fpsPerWatt": live_fps_per_w,
+            },
+            "autoTdp": {
+                "enabled": auto_en,
+                "targetFps": int(auto_cfg.get("targetFps", 60)),
+                "minW": int(auto_cfg.get("minW", 8)),
+                "maxW": auto_max,
+                "mode": self._autotdp_mode if auto_en else "off",
+                "status": self._autotdp_status if auto_en else "Off",
+                "savedWatts": saved_w,
+            },
+            "conflicts": {
+                "detectedDaemons": list(self.detected_power_daemons),
+                "conflictDetected": self.conflict_detected,
+                "conflictDetail": self.conflict_detail,
+                "conflictCount": self.conflict_count,
+                "guardEnforcements": self.guard_enforcements,
+            },
             "efficiency": {
                 "recordingSlot": self.recording_slot,
                 "slotA": self.slot_a,
@@ -609,6 +699,12 @@ class HandheldEngine:
                 )
             else:
                 return {"ok": False, "message": "No supported handheld TDP interface detected."}
+
+            self._expected_spl = c_spl
+            self._expected_sppt = c_sppt
+            self._expected_fppt = c_fppt
+            self.conflict_detected = False
+            self.conflict_detail = ""
 
             if save:
                 slot = self._get_active_profile_slot()
@@ -791,6 +887,185 @@ class HandheldEngine:
         self._save_settings()
         return {"ok": True, "message": f"AC/Battery Auto-Switch {'ON' if enabled else 'OFF'}"}
 
+    # ==================== AUTOTDP (TARGET-FPS POWER GOVERNOR) ====================
+
+    def set_auto_tdp(
+        self,
+        enabled: bool,
+        target_fps: Optional[int] = None,
+        min_w: Optional[int] = None,
+        max_w: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        cfg = self.settings.setdefault("autoTdp", {"enabled": False, "targetFps": 60, "minW": 8, "maxW": 25})
+        cfg["enabled"] = bool(enabled)
+        if target_fps is not None:
+            cfg["targetFps"] = max(24, min(144, int(target_fps)))
+        if min_w is not None:
+            cfg["minW"] = max(self.spl_min, min(self.spl_max, int(min_w)))
+        if max_w is not None:
+            cfg["maxW"] = max(cfg["minW"], min(self.spl_max, int(max_w)))
+        if cfg["maxW"] < cfg["minW"]:
+            cfg["maxW"] = cfg["minW"]
+        self._autotdp_low_streak = 0
+        if not cfg["enabled"]:
+            self._autotdp_mode = "off"
+            self._autotdp_status = "Off"
+        else:
+            self._autotdp_status = f"Targeting {cfg['targetFps']} FPS ({cfg['minW']}–{cfg['maxW']}W)"
+        self._save_settings()
+        return {
+            "ok": True,
+            "message": (
+                f"AutoTDP ON → {cfg['targetFps']} FPS ({cfg['minW']}–{cfg['maxW']}W)"
+                if cfg["enabled"]
+                else "AutoTDP OFF (Manual TDP)"
+            ),
+        }
+
+    def tick_auto_tdp(self) -> Optional[str]:
+        """
+        Asymmetric anti-stutter hysteresis TDP governor:
+          - Prefers real Gamescope / MangoHud FPS + 1% Low frametimes when available
+          - Falls back cleanly to amdgpu GPU-busy + APU-headroom governor when no FPS pipe is active
+          - Ramps UP rapidly (+2..4W) on drops, ramps DOWN gently (-1W after 3 calm ticks) for battery life
+        """
+        cfg = self.settings.get("autoTdp", {})
+        if not cfg.get("enabled") or not self.supports_tdp:
+            self._autotdp_mode = "off"
+            self._autotdp_status = "Off"
+            return None
+
+        target_fps = max(24, min(144, int(cfg.get("targetFps", 60))))
+        min_w = max(self.spl_min, min(self.spl_max, int(cfg.get("minW", 8))))
+        max_w = max(min_w, min(self.spl_max, int(cfg.get("maxW", 25))))
+        cur_spl = self._read_current_spl()
+        gpu_busy = self._read_int(self.drm_dev / "gpu_busy_percent", 0) if self.drm_dev else 0
+        apu_w = 0.0
+        if self.drm_hwmon:
+            raw_p = self._read_int(self.drm_hwmon / "power1_average", 0) or self._read_int(self.drm_hwmon / "power1_input", 0)
+            apu_w = raw_p / 1_000_000.0
+
+        ft = self.frametimes.poll()
+        new_spl = cur_spl
+
+        if ft["available"]:
+            fps = float(ft["fps"])
+            low1 = float(ft["low1Fps"])
+            src = str(ft["source"])
+            self._autotdp_mode = f"{src}-fps"
+
+            deficit = target_fps - fps
+            low_stutter = low1 > 0 and low1 < (target_fps * 0.85)
+            if deficit > 1.5 or low_stutter:
+                self._autotdp_low_streak = 0
+                step_up = 4 if deficit >= 10.0 else (3 if deficit >= 5.0 else 2)
+                new_spl = min(max_w, cur_spl + step_up)
+                self._autotdp_status = f"{fps:.0f}/{target_fps} FPS (1% {low1:.0f}) → +{new_spl - cur_spl}W ({src})"
+            elif fps >= (target_fps - 0.5) and (low1 == 0 or low1 >= target_fps * 0.92) and gpu_busy < 82:
+                self._autotdp_low_streak += 1
+                if self._autotdp_low_streak >= 3 and cur_spl > min_w:
+                    self._autotdp_low_streak = 0
+                    new_spl = max(min_w, cur_spl - 1)
+                    self._autotdp_status = f"Locked {fps:.0f} FPS • Saving power → {new_spl}W ({src})"
+                else:
+                    self._autotdp_status = f"Locked {fps:.0f} FPS • Holding {cur_spl}W ({src})"
+            else:
+                self._autotdp_low_streak = 0
+                self._autotdp_status = f"Steady {fps:.0f}/{target_fps} FPS • {cur_spl}W ({src})"
+        else:
+            # GPU-load adaptive fallback (works even in Desktop Mode without Gamescope stats pipe)
+            self._autotdp_mode = "gpu-load"
+            power_limited = gpu_busy >= 93 and (apu_w <= 0.1 or apu_w >= cur_spl - 1.8)
+            if power_limited and cur_spl < max_w:
+                self._autotdp_low_streak = 0
+                new_spl = min(max_w, cur_spl + 2)
+                self._autotdp_status = f"GPU {gpu_busy}% (throttled) → {new_spl}W"
+            elif gpu_busy <= 72 and cur_spl > min_w:
+                self._autotdp_low_streak += 1
+                if self._autotdp_low_streak >= 3:
+                    self._autotdp_low_streak = 0
+                    new_spl = max(min_w, cur_spl - 1)
+                    self._autotdp_status = f"GPU {gpu_busy}% (headroom) → {new_spl}W"
+                else:
+                    self._autotdp_status = f"GPU {gpu_busy}% • Holding {cur_spl}W"
+            else:
+                self._autotdp_low_streak = 0
+                self._autotdp_status = f"GPU {gpu_busy}% • Steady {cur_spl}W"
+
+        # Clamp if user lowered maxW or raised minW below/above current SPL
+        new_spl = max(min_w, min(max_w, new_spl))
+        if new_spl != cur_spl:
+            sppt = min(self.sppt_max, max(self.sppt_min, new_spl + 4))
+            fppt = min(self.fppt_max, max(self.fppt_min, new_spl + 8))
+            res = self.set_tdp(new_spl, sppt, fppt, save=False)
+            if res["ok"]:
+                return f"AutoTDP: {cur_spl}W → {new_spl}W ({self._autotdp_status})"
+        return None
+
+    # ==================== POWER DAEMON CONFLICT MONITOR & TDP GUARD ====================
+
+    def _detect_power_daemons(self) -> List[str]:
+        found: List[str] = []
+        service_map = {
+            "powerstation.service": "PowerStation (Bazzite/Steam TDP)",
+            "hhd.service": "Handheld Daemon (HHD)",
+            "tuned.service": "TuneD",
+            "power-profiles-daemon.service": "power-profiles-daemon",
+            "asusd.service": "asusd",
+        }
+        if self._etc_wants_dir.is_dir():
+            for unit, label in service_map.items():
+                if (self._etc_wants_dir / unit).exists():
+                    found.append(label)
+
+        if self._decky_plugins_dir.is_dir():
+            for p_name, label in [
+                ("SimpleDeckyTDP", "SimpleDeckyTDP plugin"),
+                ("PowerTools", "PowerTools plugin"),
+            ]:
+                if (self._decky_plugins_dir / p_name).is_dir():
+                    found.append(label)
+        return found
+
+    def set_tdp_guard(self, enabled: bool) -> Dict[str, Any]:
+        self.settings["tdpGuard"] = bool(enabled)
+        self._save_settings()
+        return {
+            "ok": True,
+            "message": "TDP Guard ON (auto-enforces Electron wattage)" if enabled else "TDP Guard OFF (warn-only mode)",
+        }
+
+    def dismiss_tdp_conflict(self) -> Dict[str, Any]:
+        self.conflict_detected = False
+        self.conflict_detail = ""
+        self._expected_spl = self._read_current_spl()
+        return {"ok": True, "message": "Conflict warning dismissed"}
+
+    def check_tdp_conflict(self, current_spl_override: Optional[int] = None) -> Optional[str]:
+        if self._expected_spl is None or not self.supports_tdp:
+            return None
+        actual = current_spl_override if current_spl_override is not None else self._read_current_spl()
+        if actual == self._expected_spl:
+            return None
+
+        # External daemon (PowerStation / Steam TDP slider / HHD) overwrote SPL!
+        culprit = self.detected_power_daemons[0] if self.detected_power_daemons else "Steam TDP / External Daemon"
+        self.conflict_detected = True
+        self.conflict_count += 1
+        self.conflict_detail = f"{culprit} overwrote {self._expected_spl}W → {actual}W"
+
+        if self.settings.get("tdpGuard", False):
+            now = time.monotonic()
+            if (now - self._last_guard_ts) >= 2.0:
+                self._last_guard_ts = now
+                target_spl = self._expected_spl
+                res = self.set_tdp(target_spl, self._expected_sppt, self._expected_fppt, save=False)
+                if res["ok"]:
+                    self.guard_enforcements += 1
+                    self.conflict_detail = f"TDP Guard blocked {culprit} ({actual}W → restored {target_spl}W)"
+                    return self.conflict_detail
+        return self.conflict_detail
+
     # ==================== PER-GAME & AC AUTO-SWITCH ====================
 
     def set_active_game(self, app_id: Optional[str], name: str = "") -> Dict[str, Any]:
@@ -880,6 +1155,10 @@ class HandheldEngine:
             "avgApuW": 0.0,
             "avgSystemW": 0.0,
             "avgTempC": 0.0,
+            "avgFps": 0.0,
+            "low1Fps": 0.0,
+            "fpsPerWatt": 0.0,
+            "fpsSamples": 0,
             "estBatteryMinutes": 0,
             "samples": 0,
         }
@@ -895,7 +1174,15 @@ class HandheldEngine:
         return {"ok": True, "message": "Efficiency recording stopped"}
 
     def _record_eff_sample(
-        self, apu_w: float, bat_draw_w: float, on_ac: bool, cpu_t: int, gpu_t: int, full_wh: float
+        self,
+        apu_w: float,
+        bat_draw_w: float,
+        on_ac: bool,
+        cpu_t: int,
+        gpu_t: int,
+        full_wh: float,
+        fps: float = 0.0,
+        low1_fps: float = 0.0,
     ) -> None:
         slot = self.slot_a if self.recording_slot == "A" else self.slot_b
         if not slot:
@@ -907,13 +1194,28 @@ class HandheldEngine:
         slot["avgTempC"] = round((slot["avgTempC"] * n + max(cpu_t, gpu_t)) / (n + 1), 1)
         slot["estBatteryMinutes"] = round((full_wh / max(5.0, slot["avgSystemW"])) * 60.0)
         slot["samples"] = n + 1
+        if fps > 0.5:
+            fn = slot["fpsSamples"]
+            slot["avgFps"] = round((slot["avgFps"] * fn + fps) / (fn + 1), 1)
+            slot["low1Fps"] = round((slot["low1Fps"] * fn + (low1_fps or fps)) / (fn + 1), 1)
+            slot["fpsSamples"] = fn + 1
+            slot["fpsPerWatt"] = round(slot["avgFps"] / max(5.0, slot["avgSystemW"]), 2)
 
     def get_efficiency_diff(self) -> str:
         if not self.slot_a or not self.slot_b or self.slot_a["samples"] == 0 or self.slot_b["samples"] == 0:
-            return "Record Slot A & Slot B to compare real wattage, temps & battery runtime."
+            return "Record Slot A & Slot B to compare real FPS/W, wattage, temps & battery runtime."
         dw = round(self.slot_b["avgSystemW"] - self.slot_a["avgSystemW"], 1)
         dt = round(self.slot_b["avgTempC"] - self.slot_a["avgTempC"], 1)
         dm = self.slot_b["estBatteryMinutes"] - self.slot_a["estBatteryMinutes"]
+        if self.slot_a["fpsSamples"] > 0 and self.slot_b["fpsSamples"] > 0:
+            dfps = round(self.slot_b["avgFps"] - self.slot_a["avgFps"], 1)
+            dlow = round(self.slot_b["low1Fps"] - self.slot_a["low1Fps"], 1)
+            pct = round((dfps / max(1.0, self.slot_a["avgFps"])) * 100.0)
+            return (
+                f"{self.slot_b['label']} vs {self.slot_a['label']}: "
+                f"{dfps:+.1f} FPS ({pct:+d}%, 1% {dlow:+.1f}) · {dw:+.1f}W · {dm:+d}m bat · "
+                f"{self.slot_b['fpsPerWatt']:.2f} vs {self.slot_a['fpsPerWatt']:.2f} FPS/W"
+            )
         return f"{self.slot_b['label']} vs {self.slot_a['label']}: {dw:+.1f}W · {dt:+.1f}°C · {dm:+d} min battery"
 
     # ==================== MANGOHUD HANDHELD PRESETS ====================
@@ -1014,9 +1316,15 @@ class HandheldEngine:
         base = default_settings()
         if not isinstance(raw, dict):
             return base
-        for k in ("schemaVersion", "acAutoSwitch", "chargeLimitPct", "bootSound", "mcuPowersave"):
+        for k in ("schemaVersion", "acAutoSwitch", "tdpGuard", "chargeLimitPct", "bootSound", "mcuPowersave"):
             if k in raw and raw[k] is not None:
                 base[k] = raw[k]
+        if isinstance(raw.get("autoTdp"), dict):
+            at = copy.deepcopy(base["autoTdp"])
+            for ak, av in raw["autoTdp"].items():
+                if av is not None:
+                    at[ak] = av
+            base["autoTdp"] = at
         for pk in ("batteryProfile", "acProfile"):
             if isinstance(raw.get(pk), dict):
                 merged = copy.deepcopy(base[pk])

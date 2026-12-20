@@ -321,6 +321,9 @@
                   </DockPanel>
                   <ToggleSwitch x:Name="ChkHhMcuSave" OnContent="MCU Power Save ON" OffContent="MCU Power Save OFF" IsCheckedChanged="ChkHhMcuSave_Changed"/>
                   <ToggleSwitch x:Name="ChkHhBootSound" OnContent="Boot POST Sound ON" OffContent="Boot POST Sound OFF" IsCheckedChanged="ChkHhBootSound_Changed"/>
+                  <ToggleSwitch x:Name="ChkHhTdpGuard" OnContent="TDP Guard ON (Block Steam/PowerStation)" OffContent="TDP Guard OFF (Warn-Only)" IsCheckedChanged="ChkHhTdpGuard_Changed"/>
+                  <ToggleSwitch x:Name="ChkHhAutoTdp" OnContent="AutoTDP Dynamic Governor ON" OffContent="AutoTDP Dynamic Governor OFF" IsCheckedChanged="ChkHhAutoTdp_Changed"/>
+                  <TextBlock x:Name="TxtHhAutoTdpStatus" Text="AutoTDP: Off • Synced with Electron.Decky" FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap"/>
                 </StackPanel>
               </Border>
             </Grid>

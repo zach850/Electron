@@ -26,8 +26,39 @@ interface EffSlot {
   avgApuW: number;
   avgSystemW: number;
   avgTempC: number;
+  avgFps: number;
+  low1Fps: number;
+  fpsPerWatt: number;
+  fpsSamples: number;
   estBatteryMinutes: number;
   samples: number;
+}
+
+interface FrametimeState {
+  available: boolean;
+  source: string;
+  fps: number;
+  low1Fps: number;
+  frametimeMs: number;
+  fpsPerWatt: number;
+}
+
+interface AutoTdpState {
+  enabled: boolean;
+  targetFps: number;
+  minW: number;
+  maxW: number;
+  mode: string;
+  status: string;
+  savedWatts: number;
+}
+
+interface ConflictState {
+  detectedDaemons: string[];
+  conflictDetected: boolean;
+  conflictDetail: string;
+  conflictCount: number;
+  guardEnforcements: number;
 }
 
 interface HandheldState {
@@ -74,10 +105,14 @@ interface HandheldState {
   supportsMcuPowersave: boolean;
   mcuPowersave: boolean;
   acAutoSwitch: boolean;
+  tdpGuard: boolean;
   activeGameId: string | null;
   activeGameName: string;
   perGameEnabled: boolean;
   presets: PresetDef[];
+  frametime: FrametimeState;
+  autoTdp: AutoTdpState;
+  conflicts: ConflictState;
   efficiency: {
     recordingSlot: string | null;
     slotA: EffSlot | null;
@@ -107,6 +142,18 @@ const setPerGameEnabled = callable<[app_id: string, name: string, enabled: boole
 const startEffSlot = callable<[slot: string, label?: string], ActionResult>("start_efficiency_slot");
 const stopEffSlot = callable<[], ActionResult>("stop_efficiency_slot");
 const applyMangoHudPreset = callable<[preset: string], ActionResult>("apply_mangohud_preset");
+const setAutoTdp = callable<[enabled: boolean, target_fps?: number, min_w?: number, max_w?: number], ActionResult>("set_auto_tdp");
+const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
+const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
+
+const TARGET_FPS_OPTIONS = [
+  { data: 30, label: "30 FPS (Max Battery)" },
+  { data: 40, label: "40 FPS (40Hz / 120Hz)" },
+  { data: 45, label: "45 FPS (Smooth)" },
+  { data: 60, label: "60 FPS (Standard)" },
+  { data: 90, label: "90 FPS (High Refresh)" },
+  { data: 120, label: "120 FPS (VRR Max)" },
+];
 
 const EPP_OPTIONS = [
   { data: "power", label: "Power (Max Battery)" },
@@ -154,11 +201,14 @@ function Content() {
   const [splDraft, setSplDraft] = useState<number>(17);
   const [spptDraft, setSpptDraft] = useState<number>(22);
   const [fpptDraft, setFpptDraft] = useState<number>(25);
+  const [autoMinDraft, setAutoMinDraft] = useState<number>(8);
+  const [autoMaxDraft, setAutoMaxDraft] = useState<number>(25);
   const [gpuPinMhz, setGpuPinMhz] = useState(1600);
   const [mangoPreset, setMangoPreset] = useState("minimal");
 
   const slidingUntilRef = useRef<number>(0);
   const tdpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoTdpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gpuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(async (forceSyncSliders = false) => {
@@ -169,6 +219,10 @@ function Content() {
         setSplDraft(next.splW);
         setSpptDraft(next.spptW);
         setFpptDraft(next.fpptW);
+        if (next.autoTdp) {
+          setAutoMinDraft(next.autoTdp.minW);
+          setAutoMaxDraft(next.autoTdp.maxW);
+        }
         if (next.gpuLockedMaxMhz > 0) setGpuPinMhz(next.gpuLockedMaxMhz);
       }
     } catch {
@@ -184,9 +238,21 @@ function Content() {
     return () => {
       clearInterval(id);
       if (tdpTimerRef.current) clearTimeout(tdpTimerRef.current);
+      if (autoTdpTimerRef.current) clearTimeout(autoTdpTimerRef.current);
       if (gpuTimerRef.current) clearTimeout(gpuTimerRef.current);
     };
   }, [refresh]);
+
+  const scheduleAutoTdpRange = (targetFps: number, minW: number, maxW: number) => {
+    slidingUntilRef.current = Date.now() + 900;
+    setAutoMinDraft(minW);
+    setAutoMaxDraft(maxW);
+    if (autoTdpTimerRef.current) clearTimeout(autoTdpTimerRef.current);
+    autoTdpTimerRef.current = setTimeout(async () => {
+      await setAutoTdp(true, targetFps, minW, maxW);
+      refresh(true);
+    }, 220);
+  };
 
   const scheduleTdpWrite = (spl: number, sppt: number, fppt: number) => {
     slidingUntilRef.current = Date.now() + 900;
@@ -265,8 +331,56 @@ function Content() {
               </strong></div>
               <div>Fans: <strong style={{ color: "#C4B5FD" }}>{st.fan1Rpm} / {st.fan2Rpm}</strong></div>
             </div>
+            {st.frametime?.available && (
+              <div
+                style={{
+                  marginTop: "6px",
+                  paddingTop: "6px",
+                  borderTop: "1px solid #182740",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: "11px",
+                  color: "#CBD5E1",
+                }}
+              >
+                <span>
+                  <strong style={{ color: "#34D399" }}>{st.frametime.fps.toFixed(0)} FPS</strong> (1% {st.frametime.low1Fps.toFixed(0)})
+                </span>
+                <span>
+                  <strong style={{ color: "#22D3EE" }}>{st.frametime.fpsPerWatt.toFixed(2)}</strong> FPS/W
+                </span>
+              </div>
+            )}
           </div>
         </PanelSectionRow>
+
+        {st.conflicts?.conflictDetected && (
+          <PanelSectionRow>
+            <div
+              style={{
+                background: "#261A09",
+                border: "1px solid #F59E0B",
+                borderRadius: "8px",
+                padding: "8px 10px",
+                width: "100%",
+                boxSizing: "border-box",
+                fontSize: "11px",
+                color: "#FDE68A",
+              }}
+            >
+              <div style={{ fontWeight: 700, marginBottom: "4px" }}>⚠ TDP Conflict Detected</div>
+              <div style={{ marginBottom: "6px" }}>{st.conflicts.conflictDetail}</div>
+              <Focusable style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }} flow-children="horizontal">
+                <ButtonItem layout="below" bottomSeparator="none" onClick={async () => notify(await setTdpGuard(true))}>
+                  <span style={{ fontSize: "11px", color: "#34D399" }}>Enable Guard</span>
+                </ButtonItem>
+                <ButtonItem layout="below" bottomSeparator="none" onClick={async () => notify(await dismissTdpConflict())}>
+                  <span style={{ fontSize: "11px", color: "#CBD5E1" }}>Dismiss</span>
+                </ButtonItem>
+              </Focusable>
+            </div>
+          </PanelSectionRow>
+        )}
 
         {running.appId && (
           <PanelSectionRow>
@@ -277,6 +391,61 @@ function Content() {
               onChange={async (v) => notify(await setPerGameEnabled(running.appId!, running.name, v))}
             />
           </PanelSectionRow>
+        )}
+      </PanelSection>
+
+      {/* AutoTDP (Target-FPS Dynamic Power Governor) */}
+      <PanelSection title="AutoTDP (Target FPS)">
+        <PanelSectionRow>
+          <ToggleField
+            label="AutoTDP Power Governor"
+            description={
+              st.autoTdp?.enabled
+                ? `${st.autoTdp.status}${st.autoTdp.savedWatts > 0 ? ` • Saving ${st.autoTdp.savedWatts}W` : ""}`
+                : "Auto-lowers watts to the minimum needed for target FPS"
+            }
+            checked={Boolean(st.autoTdp?.enabled)}
+            onChange={async (v) =>
+              notify(await setAutoTdp(v, st.autoTdp?.targetFps ?? 60, autoMinDraft, autoMaxDraft))
+            }
+          />
+        </PanelSectionRow>
+
+        {st.autoTdp?.enabled && (
+          <>
+            <PanelSectionRow>
+              <DropdownItem
+                label="Target FPS"
+                rgOptions={TARGET_FPS_OPTIONS}
+                selectedOption={st.autoTdp.targetFps}
+                onChange={async (opt) =>
+                  notify(await setAutoTdp(true, Number(opt.data), autoMinDraft, autoMaxDraft))
+                }
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <SliderField
+                label={`Min TDP Floor: ${autoMinDraft}W`}
+                value={autoMinDraft}
+                min={st.splMinW}
+                max={Math.min(st.splMaxW, autoMaxDraft)}
+                step={1}
+                showValue={false}
+                onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, v, Math.max(v, autoMaxDraft))}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <SliderField
+                label={`Max TDP Ceiling: ${autoMaxDraft}W`}
+                value={autoMaxDraft}
+                min={Math.max(st.splMinW, autoMinDraft)}
+                max={st.splMaxW}
+                step={1}
+                showValue={false}
+                onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, Math.min(v, autoMinDraft), v)}
+              />
+            </PanelSectionRow>
+          </>
         )}
       </PanelSection>
 
@@ -423,13 +592,37 @@ function Content() {
         )}
       </PanelSection>
 
-      {/* A/B Battery-Life & Efficiency Diff */}
-      <PanelSection title="A/B Efficiency Diff">
+      {/* A/B Battery-Life & FPS/Watt Efficiency Diff */}
+      <PanelSection title="A/B FPS/Watt Diff">
         <PanelSectionRow>
           <div style={{ fontSize: "11.5px", color: "#CBD5E1", lineHeight: "1.4" }}>
             {st.efficiency.diffSummary}
           </div>
         </PanelSectionRow>
+        {(st.efficiency.slotA || st.efficiency.slotB) && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "10.5px", color: "#94A3B8", width: "100%", lineHeight: "1.45" }}>
+              {st.efficiency.slotA && (
+                <div>
+                  <strong style={{ color: "#34D399" }}>A ({st.efficiency.slotA.label}):</strong>{" "}
+                  {st.efficiency.slotA.fpsSamples > 0
+                    ? `${st.efficiency.slotA.avgFps.toFixed(0)} FPS (${st.efficiency.slotA.fpsPerWatt.toFixed(2)} FPS/W) • `
+                    : ""}
+                  {st.efficiency.slotA.avgSystemW.toFixed(1)}W • {fmtRuntime(st.efficiency.slotA.estBatteryMinutes)}
+                </div>
+              )}
+              {st.efficiency.slotB && (
+                <div>
+                  <strong style={{ color: "#22D3EE" }}>B ({st.efficiency.slotB.label}):</strong>{" "}
+                  {st.efficiency.slotB.fpsSamples > 0
+                    ? `${st.efficiency.slotB.avgFps.toFixed(0)} FPS (${st.efficiency.slotB.fpsPerWatt.toFixed(2)} FPS/W) • `
+                    : ""}
+                  {st.efficiency.slotB.avgSystemW.toFixed(1)}W • {fmtRuntime(st.efficiency.slotB.estBatteryMinutes)}
+                </div>
+              )}
+            </div>
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <Focusable style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", width: "100%" }} flow-children="horizontal">
             <ButtonItem layout="below" bottomSeparator="none" onClick={async () => notify(await startEffSlot("A", `${st.splW}W`))}>
@@ -453,8 +646,21 @@ function Content() {
         )}
       </PanelSection>
 
-      {/* Battery Care, Hardware & MangoHud */}
-      <PanelSection title="Battery Care & Overlay">
+      {/* Battery Care, Guard & Overlay */}
+      <PanelSection title="Battery Care, Guard & Overlay">
+        <PanelSectionRow>
+          <ToggleField
+            label="TDP Guard (Block Daemon Overwrites)"
+            description={
+              st.conflicts?.detectedDaemons?.length
+                ? `Detected: ${st.conflicts.detectedDaemons.join(", ")}`
+                : "Re-applies Electron TDP if Steam/PowerStation overwrites it"
+            }
+            checked={Boolean(st.tdpGuard)}
+            onChange={async (v) => notify(await setTdpGuard(v))}
+          />
+        </PanelSectionRow>
+
         <PanelSectionRow>
           <ToggleField
             label="AC / Battery Auto-Switch"

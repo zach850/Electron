@@ -170,7 +170,21 @@ public sealed class LinuxHealthAuditService
                 Status = deckyInstalled ? "optimal" : "warn",
                 CurrentValue = deckyInstalled ? "Installed in ~/homebrew/plugins/Electron" : "Not deployed yet",
                 RecommendedValue = "Installed for Quick Access Menu (...) control",
-                Impact = "Gives instant in-game TDP, 8-point EC fans, per-game profiles & A/B efficiency diff inside Steam Gaming Mode.",
+                Impact = "Gives instant in-game AutoTDP, 8-point EC fans, per-game profiles & FPS/W A/B diff inside Steam Gaming Mode.",
+                CanAutoFix = false,
+            });
+
+            bool hasConflictDaemon = hh.DetectedPowerDaemons.Any(d => d.Contains("PowerStation", StringComparison.OrdinalIgnoreCase) || d.Contains("HHD", StringComparison.OrdinalIgnoreCase));
+            items.Add(new LinuxHealthItem
+            {
+                Id = "tdp-daemon-coordination",
+                Title = "Handheld TDP Daemon Coordination",
+                Status = hh.TdpConflictDetected ? "warn" : "optimal",
+                CurrentValue = hasConflictDaemon
+                    ? $"{string.Join(", ", hh.DetectedPowerDaemons)} • Guard {( _handheld.Settings.TdpGuard ? "ON" : "Warn-Only" )}"
+                    : "No competing TDP daemons detected",
+                RecommendedValue = "Disable Steam Per-Game TDP Slider or enable TDP Guard",
+                Impact = "Prevents Bazzite's PowerStation / Steam Performance slider from silently overwriting Electron's TDP or AutoTDP target.",
                 CanAutoFix = false,
             });
         }

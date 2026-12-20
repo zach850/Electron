@@ -293,6 +293,87 @@ class TestHandheldEngine(unittest.TestCase):
         t1.start(); t2.start(); t1.join(); t2.join()
         self.assertEqual(errors, [])
 
+    def test_gamescope_frametimes_autotdp_fps_per_watt_and_conflict_guard(self) -> None:
+        """Full end-to-end test for Gamescope stats.pipe, AutoTDP, FPS/W A/B diff & TDP Guard."""
+        import os
+
+        # Create real non-blocking Gamescope stats FIFO + mock PowerStation systemd unit
+        gs_dir = self.base / "runtime" / "gamescope-stats"
+        gs_dir.mkdir(parents=True)
+        fifo = gs_dir / "stats.pipe"
+        os.mkfifo(fifo)
+
+        wants_dir = self.base / "systemd-wants"
+        wants_dir.mkdir()
+        (wants_dir / "powerstation.service").write_text("")
+
+        eng = HandheldEngine(
+            sys_root=str(self.sys_root),
+            config_dir=str(self.base / "at-cfg"),
+            stats_pipe_override=str(fifo),
+            etc_systemd_wants_dir=str(wants_dir),
+        )
+        self.assertIn("PowerStation (Bazzite/Steam TDP)", eng.detected_power_daemons)
+
+        # Open write end non-blocking after monitor opens read end
+        eng.frametimes.poll()  # opens O_RDONLY | O_NONBLOCK
+        wfd = os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            # 1. Stream heavy scene: 46 FPS (frametime ~21.74 ms) -> AutoTDP must ramp UP fast!
+            eng.set_tdp(15, 20, 25)
+            eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28)
+            os.write(wfd, ("frametime_ms=21.74\n" * 20).encode())
+            msg_up = eng.tick_auto_tdp()
+            self.assertIsNotNone(msg_up)
+            bumped = eng._read_current_spl()
+            self.assertGreater(bumped, 15)
+
+            # 2. Stream light scene: locked 60 FPS (16.67 ms) + low GPU busy (50%) -> step DOWN after 3 calm ticks!
+            (self.sys_root / "class/drm/card1/device/gpu_busy_percent").write_text("50\n")
+            eng.frametimes.reset()
+            os.write(wfd, ("frametime_ms=16.67\n" * 30).encode())
+            eng.tick_auto_tdp()
+            eng.tick_auto_tdp()
+            msg_dn = eng.tick_auto_tdp()
+            self.assertIsNotNone(msg_dn)
+            self.assertEqual(eng._read_current_spl(), bumped - 1)
+
+            # 3. Real FPS/Watt A/B Efficiency Diff
+            eng.set_auto_tdp(False)
+            eng.frametimes.reset()
+            os.write(wfd, ("frametime_ms=18.52\n" * 20).encode())  # 54.0 FPS at 20W total = 2.70 FPS/W
+            eng.start_efficiency_slot("A", "15W")
+            eng.get_state()
+
+            (self.sys_root / "class/power_supply/BAT0/power_now").write_text("31000000\n")
+            eng.frametimes.reset()
+            os.write(wfd, ("frametime_ms=16.13\n" * 20).encode())  # 62.0 FPS at 31W total = 2.00 FPS/W
+            eng.start_efficiency_slot("B", "25W")
+            eng.get_state()
+            eng.stop_efficiency_slot()
+            diff = eng.get_efficiency_diff()
+            self.assertIn("+8.0 FPS", diff)
+            self.assertIn("FPS/W", diff)
+        finally:
+            os.close(wfd)
+            eng.frametimes.close()
+
+        # 4. External PowerStation overwrite detection & TDP Guard restoration
+        eng.set_tdp(12, 16, 20)
+        arm_spl = self.sys_root / "class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value"
+        arm_spl.write_text("25\n")  # simulate PowerStation overwrite
+        eng.set_tdp_guard(False)
+        warn = eng.check_tdp_conflict()
+        self.assertIsNotNone(warn)
+        self.assertTrue(eng.conflict_detected)
+        self.assertIn("PowerStation", eng.conflict_detail)
+
+        eng.set_tdp_guard(True)
+        guard_msg = eng.check_tdp_conflict()
+        self.assertIsNotNone(guard_msg)
+        self.assertEqual(arm_spl.read_text().strip(), "12")
+        self.assertEqual(eng.guard_enforcements, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
