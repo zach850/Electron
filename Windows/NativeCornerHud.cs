@@ -96,6 +96,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private static readonly Color AmberColor = Color.FromArgb(255, 251, 191, 36);      // #FBBF24
     private static readonly Color HotColor = Color.FromArgb(255, 251, 113, 133);       // #FB7185
     private static readonly Color CpuColor = Color.FromArgb(255, 252, 211, 77);        // #FCD34D
+    private static readonly Color CyanColor = Color.FromArgb(255, 56, 189, 248);       // #38BDF8
     private static readonly Color SparkColor = Color.FromArgb(136, 34, 211, 238);      // #8822D3EE
 
     private readonly SolidBrush _brSep = new(SepColor);
@@ -107,6 +108,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private readonly SolidBrush _brAmber = new(AmberColor);
     private readonly SolidBrush _brHot = new(HotColor);
     private readonly SolidBrush _brCpu = new(CpuColor);
+    private readonly SolidBrush _brCyan = new(CyanColor);
     private readonly Pen _penSpark = new(SparkColor, 1.3f);
 
     private static readonly StringFormat TypoFormat = CreateTypoFormat();
@@ -132,8 +134,17 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private readonly List<int> _gpuHistory = new(65);
     private string _position = "top-right";
     private double _targetOpacity = 1.0;
-    private bool _detailedLayout;
-    private bool _showSparkline = true;
+    private string _layout = "bar"; // "bar" | "stack" | "card"
+    private float _fontScale = 1.0f;
+    private bool _showFps = true;
+    private bool _showLows = true;
+    private bool _showGpu = true;
+    private bool _showPower = true;
+    private bool _showCpu = true;
+    private bool _showVram = true;
+    private bool _showProfile;
+    private bool _showSparkline;
+    private string _activeProfileLabel = "Stock";
     private bool _visible;
     private int _x = int.MinValue;
     private int _y = int.MinValue;
@@ -189,14 +200,15 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         _fontCardRow1Norm?.Dispose();
         _fontCardSub?.Dispose();
 
-        // Exact WPF DIP-equivalent sizes scaled by DPI
-        _fontStrip = new Font("Segoe UI", 11.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontStripMed = new Font("Segoe UI Semibold", 11.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontStripFps = new Font("Segoe UI Semibold", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontCardFps = new Font("Segoe UI Semibold", 14.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontCardRow1 = new Font("Segoe UI Semibold", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontCardRow1Norm = new Font("Segoe UI", 11.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-        _fontCardSub = new Font("Segoe UI", 10.0f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+        // Exact WPF DIP-equivalent sizes scaled by DPI & user S/M/L preference
+        float sc = _dpiScale * _fontScale;
+        _fontStrip = new Font("Segoe UI", 11.0f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontStripMed = new Font("Segoe UI Semibold", 11.0f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontStripFps = new Font("Segoe UI Semibold", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardFps = new Font("Segoe UI Semibold", 14.0f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardRow1 = new Font("Segoe UI Semibold", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardRow1Norm = new Font("Segoe UI", 11.5f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+        _fontCardSub = new Font("Segoe UI", 10.0f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
     }
 
     private int S(double px) => Math.Max(1, (int)Math.Round(px * _dpiScale));
@@ -246,13 +258,45 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         }
     }
 
+    public void SetActiveProfileLabel(string label)
+    {
+        string clean = string.IsNullOrWhiteSpace(label) ? "Stock" : label.Trim();
+        if (_activeProfileLabel == clean) return;
+        _activeProfileLabel = clean;
+        if (_visible && _showProfile)
+        {
+            RecalcBoundsAndPosition(showIfVisible: false);
+            RequestRepaint();
+        }
+    }
+
     public void ApplyConfig(OverlayConfig cfg)
     {
         EnsureCreated();
         _position = cfg.Position;
         _targetOpacity = Math.Clamp(cfg.Opacity, 0.45, 1.0);
-        _detailedLayout = cfg.DetailedLayout;
+        _layout = cfg.ResolvedLayout;
+        _showFps = cfg.ShowFps;
+        _showLows = cfg.ShowLows;
+        _showGpu = cfg.ShowGpu;
+        _showPower = cfg.ShowPower;
+        _showCpu = cfg.ShowCpu;
+        _showVram = cfg.ShowVram;
+        _showProfile = cfg.ShowProfile;
         _showSparkline = cfg.ShowSparkline;
+
+        float nextScale = (cfg.HudFontScale ?? "md").Trim().ToLowerInvariant() switch
+        {
+            "sm" => 0.88f,
+            "lg" => 1.18f,
+            _ => 1.0f,
+        };
+        if (Math.Abs(nextScale - _fontScale) > 0.01f)
+        {
+            _fontScale = nextScale;
+            RebuildFonts();
+        }
+
         ApplyNativeOpacityAndStyles(_targetOpacity);
         RecalcBoundsAndPosition(showIfVisible: _visible);
         if (_visible) RequestRepaint();
@@ -299,48 +343,126 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private float MeasureW(Graphics g, string text, Font font)
         => g.MeasureString(text, font, 2000, TypoFormat).Width;
 
+    private List<(string Label, string Value, Brush ValueBrush)> BuildStackRows()
+    {
+        var t = _snapshot;
+        var rows = new List<(string, string, Brush)>(8);
+        if (_showFps && t.FpsCurrent > 0)
+            rows.Add(("FPS", $"{t.FpsCurrent:F0}", _brGreen));
+        if (_showLows && t.FpsCurrent > 0)
+        {
+            string lows = t.FpsZeroPointOnePercentLow > 0
+                ? $"{t.FpsOnePercentLow:F0} / {t.FpsZeroPointOnePercentLow:F0}"
+                : $"{t.FpsOnePercentLow:F0}";
+            rows.Add(("LOW", lows, _brSub));
+        }
+        if (_showGpu)
+            rows.Add(("GPU", $"{t.GpuLoadPercent}% · {t.TempC}°C", TempBrush(t.TempC)));
+        if (_showPower)
+        {
+            string pw = t.VoltageMv > 0 ? $"{t.PowerDrawW:F0}W · {t.VoltageMv:F0}mV" : $"{t.PowerDrawW:F0}W";
+            rows.Add(("PWR", pw, _brSoftText));
+        }
+        if (_showCpu)
+        {
+            string cp = t.CpuTempAvailable ? $"{t.CpuLoadPercent}% · {t.CpuTempC:F0}°C" : $"{t.CpuLoadPercent}%";
+            var cBr = t.CpuTempAvailable && t.CpuTempC >= 85 ? _brHot : (t.CpuTempAvailable && t.CpuTempC >= 78 ? _brAmber : _brSoftText);
+            rows.Add(("CPU", cp, cBr));
+        }
+        if (_showVram)
+            rows.Add(("VRAM", $"{t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G", _brSub));
+        if (_showProfile)
+            rows.Add(("PROF", _activeProfileLabel, _brCyan));
+        if (rows.Count == 0)
+            rows.Add(("GPU", $"{t.TempC}°C", TempBrush(t.TempC)));
+        return rows;
+    }
+
     private (int W, int H) MeasureDesiredSize()
     {
-        if (!_detailedLayout)
+        var g = _measureG!;
+        var t = _snapshot;
+
+        if (_layout == "bar")
         {
-            var g = _measureG!;
-            var t = _snapshot;
-            float w = Sf(13); // Left padding = 13px for smooth rounded corners
+            float w = Sf(13);
+            bool any = false;
+            void AddSep() { if (any) w += MeasureW(g, " · ", _fontStrip); any = true; }
 
-            if (t.FpsCurrent > 0)
+            if (_showFps && t.FpsCurrent > 0)
             {
-                w += MeasureW(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps) + Sf(8);
+                w += MeasureW(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps);
+                if (_showLows)
+                {
+                    string lStr = t.FpsZeroPointOnePercentLow > 0
+                        ? $" ({t.FpsOnePercentLow:F0}/{t.FpsZeroPointOnePercentLow:F0})"
+                        : $" ({t.FpsOnePercentLow:F0})";
+                    w += MeasureW(g, lStr, _fontStrip);
+                }
+                w += Sf(8);
             }
-            w += MeasureW(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed);
-            w += MeasureW(g, " · ", _fontStrip);
-            w += MeasureW(g, $"{t.TempC}°C", _fontStripMed);
-
-            if (t.CpuTempAvailable)
+            if (_showGpu)
             {
-                w += MeasureW(g, " · ", _fontStrip);
-                w += MeasureW(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed);
+                AddSep();
+                w += MeasureW(g, $"GPU {t.GpuLoadPercent}% · {t.TempC}°C", _fontStripMed);
             }
+            if (_showCpu)
+            {
+                AddSep();
+                string cp = t.CpuTempAvailable ? $"CPU {t.CpuTempC:F0}°C" : $"CPU {t.CpuLoadPercent}%";
+                w += MeasureW(g, cp, _fontStripMed);
+            }
+            if (_showPower)
+            {
+                AddSep();
+                w += MeasureW(g, $"{t.PowerDrawW:F0}W", _fontStrip);
+            }
+            if (_showVram)
+            {
+                AddSep();
+                w += MeasureW(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip);
+            }
+            if (_showProfile)
+            {
+                AddSep();
+                w += MeasureW(g, _activeProfileLabel, _fontStripMed);
+            }
+            if (!any && !(_showFps && t.FpsCurrent > 0))
+            {
+                w += MeasureW(g, $"{t.TempC}°C", _fontStripMed);
+            }
+            if (_showSparkline)
+                w += Sf(54);
+            w += Sf(14);
 
-            w += MeasureW(g, " · ", _fontStrip);
-            w += MeasureW(g, $"{t.PowerDrawW:F0}W", _fontStrip);
-            w += MeasureW(g, " · ", _fontStrip);
-            w += MeasureW(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip);
-            w += Sf(14); // Right padding = 13px + 1px safety
-
-            int h = (int)Math.Ceiling(_fontStripFps.Height + Sf(10)); // Clean breathing room for 8px corners
-            return ((int)Math.Ceiling(w), Math.Max(S(26), h));
+            int h = (int)Math.Ceiling(_fontStripFps.Height + Sf(10 * _fontScale));
+            return ((int)Math.Ceiling(w), Math.Max(S(24), h));
+        }
+        else if (_layout == "stack")
+        {
+            var rows = BuildStackRows();
+            float maxLbl = 0, maxVal = 0;
+            foreach (var r in rows)
+            {
+                maxLbl = Math.Max(maxLbl, MeasureW(g, r.Label, _fontCardSub));
+                maxVal = Math.Max(maxVal, MeasureW(g, r.Value, _fontStripMed));
+            }
+            float w = Sf(11) + maxLbl + Sf(10) + maxVal + Sf(11);
+            float h = Sf(7) + rows.Count * (_fontStripMed.Height + Sf(3)) + Sf(5);
+            if (_showSparkline) h += Sf(22);
+            return (Math.Max(S(136), (int)Math.Ceiling(w)), (int)Math.Ceiling(h));
         }
         else
         {
-            int w = S(224);
-            float h = Sf(7); // Top padding
-            if (_snapshot.FpsCurrent > 0) h += _fontCardFps.Height + Sf(4);
-            h += _fontCardRow1.Height + Sf(3);
-            h += _fontCardSub.Height + Sf(2);
-            h += _fontCardSub.Height;
+            int w = S(226 * _fontScale);
+            float h = Sf(7);
+            if (_showFps && t.FpsCurrent > 0) h += _fontCardFps.Height + Sf(4);
+            if (_showGpu || _showPower) h += _fontCardRow1.Height + Sf(3);
+            if (_showGpu || _showVram) h += _fontCardSub.Height + Sf(2);
+            if (_showCpu || _showProfile) h += _fontCardSub.Height;
             if (_showSparkline) h += Sf(5 + 18);
-            h += Sf(7); // Bottom padding
-            return (w, (int)Math.Ceiling(h));
+            h += Sf(7);
+            return (w, Math.Max(S(40), (int)Math.Ceiling(h)));
         }
     }
 
@@ -415,8 +537,10 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 g.Clear(BgColor); // Win11 DWM provides the smooth rounded hairline border natively!
 
-                if (!_detailedLayout)
+                if (_layout == "bar")
                     DrawWhisperStrip(g);
+                else if (_layout == "stack")
+                    DrawVerticalStack(g);
                 else
                     DrawCompactCard(g);
             }
@@ -439,6 +563,19 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         return x + MeasureW(g, text, font);
     }
 
+    private void DrawSparklineAt(Graphics g, float x, float y, float sw, float sh)
+    {
+        if (_gpuHistory.Count < 2) return;
+        var pts = new PointF[_gpuHistory.Count];
+        for (int i = 0; i < _gpuHistory.Count; i++)
+        {
+            float px = x + ((float)i / (_gpuHistory.Count - 1)) * sw;
+            float py = y + sh - (Math.Clamp(_gpuHistory[i], 0, 100) / 100f * (sh - 2)) - 1f;
+            pts[i] = new PointF(px, py);
+        }
+        g.DrawLines(_penSpark, pts);
+    }
+
     private void DrawWhisperStrip(Graphics g)
     {
         var t = _snapshot;
@@ -446,28 +583,94 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         float yFps = (_height - _fontStripFps.Height) * 0.5f;
         float yMed = (_height - _fontStripMed.Height) * 0.5f;
         float yReg = (_height - _fontStrip.Height) * 0.5f;
+        bool any = false;
 
-        if (t.FpsCurrent > 0)
+        void DrawSep()
+        {
+            if (any) x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
+            any = true;
+        }
+
+        if (_showFps && t.FpsCurrent > 0)
         {
             x = DrawSeg(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps, _brGreen, x, yFps);
+            if (_showLows)
+            {
+                string lStr = t.FpsZeroPointOnePercentLow > 0
+                    ? $" ({t.FpsOnePercentLow:F0}/{t.FpsZeroPointOnePercentLow:F0})"
+                    : $" ({t.FpsOnePercentLow:F0})";
+                x = DrawSeg(g, lStr, _fontStrip, _brSub, x, yReg);
+            }
             x += Sf(8);
         }
 
-        x = DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed, _brBrightText, x, yMed);
-        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
-        x = DrawSeg(g, $"{t.TempC}°C", _fontStripMed, TempBrush(t.TempC), x, yMed);
-
-        if (t.CpuTempAvailable)
+        if (_showGpu)
         {
+            DrawSep();
+            x = DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed, _brBrightText, x, yMed);
             x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
-            var cpuBr = t.CpuTempC >= 85 ? _brHot : t.CpuTempC >= 78 ? _brAmber : _brSoftText;
-            x = DrawSeg(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed, cpuBr, x, yMed);
+            x = DrawSeg(g, $"{t.TempC}°C", _fontStripMed, TempBrush(t.TempC), x, yMed);
         }
 
-        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
-        x = DrawSeg(g, $"{t.PowerDrawW:F0}W", _fontStrip, _brSub, x, yReg);
-        x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
-        DrawSeg(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip, _brSub, x, yReg);
+        if (_showCpu)
+        {
+            DrawSep();
+            if (t.CpuTempAvailable)
+            {
+                var cpuBr = t.CpuTempC >= 85 ? _brHot : t.CpuTempC >= 78 ? _brAmber : _brSoftText;
+                x = DrawSeg(g, $"CPU {t.CpuTempC:F0}°C", _fontStripMed, cpuBr, x, yMed);
+            }
+            else
+            {
+                x = DrawSeg(g, $"CPU {t.CpuLoadPercent}%", _fontStripMed, _brSoftText, x, yMed);
+            }
+        }
+
+        if (_showPower)
+        {
+            DrawSep();
+            x = DrawSeg(g, $"{t.PowerDrawW:F0}W", _fontStrip, _brSub, x, yReg);
+        }
+
+        if (_showVram)
+        {
+            DrawSep();
+            x = DrawSeg(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip, _brSub, x, yReg);
+        }
+
+        if (_showProfile)
+        {
+            DrawSep();
+            x = DrawSeg(g, _activeProfileLabel, _fontStripMed, _brCyan, x, yMed);
+        }
+
+        if (!any && !(_showFps && t.FpsCurrent > 0))
+            x = DrawSeg(g, $"{t.TempC}°C", _fontStripMed, TempBrush(t.TempC), x, yMed);
+
+        if (_showSparkline)
+        {
+            float sw = Sf(44);
+            float sh = Math.Max(Sf(12), _height - Sf(10));
+            DrawSparklineAt(g, _width - Sf(12) - sw, (_height - sh) * 0.5f, sw, sh);
+        }
+    }
+
+    private void DrawVerticalStack(Graphics g)
+    {
+        var rows = BuildStackRows();
+        float padX = Sf(11);
+        float y = Sf(7);
+        foreach (var r in rows)
+        {
+            float yLbl = y + (_fontStripMed.Height - _fontCardSub.Height) * 0.5f;
+            DrawSeg(g, r.Label, _fontCardSub, _brMuted, padX, yLbl);
+            float vw = MeasureW(g, r.Value, _fontStripMed);
+            DrawSeg(g, r.Value, _fontStripMed, r.ValueBrush, _width - padX - vw, y);
+            y += _fontStripMed.Height + Sf(3);
+        }
+
+        if (_showSparkline)
+            DrawSparklineAt(g, padX, y + Sf(2), _width - (padX * 2), Sf(16));
     }
 
     private void DrawCompactCard(Graphics g)
@@ -476,16 +679,18 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         float padX = Sf(11);
         float y = Sf(7);
 
-        // Optional Live FPS Strip (exact layout + 0.1% Low & Frametime)
-        if (t.FpsCurrent > 0)
+        if (_showFps && t.FpsCurrent > 0)
         {
             float x = DrawSeg(g, $"{t.FpsCurrent:F0}", _fontCardFps, _brGreen, padX, y);
             float ySub = y + (_fontCardFps.Height - _fontCardSub.Height) - Sf(1.5);
             x = DrawSeg(g, " FPS  ", _fontCardSub, _brSub, x, ySub);
-            string lows = t.FpsZeroPointOnePercentLow > 0
-                ? $"1% {t.FpsOnePercentLow:F0} · 0.1% {t.FpsZeroPointOnePercentLow:F0}"
-                : $"1% {t.FpsOnePercentLow:F0}";
-            DrawSeg(g, lows, _fontCardSub, _brSub, x, ySub);
+            if (_showLows)
+            {
+                string lows = t.FpsZeroPointOnePercentLow > 0
+                    ? $"1% {t.FpsOnePercentLow:F0} · 0.1% {t.FpsZeroPointOnePercentLow:F0}"
+                    : $"1% {t.FpsOnePercentLow:F0}";
+                DrawSeg(g, lows, _fontCardSub, _brSub, x, ySub);
+            }
 
             string ft = $"{t.FrametimeMs:F1} ms";
             float ftW = MeasureW(g, ft, _fontCardSub);
@@ -494,54 +699,66 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             y += _fontCardFps.Height + Sf(4);
         }
 
-        // Row 1: GPU (left) | Temp (center) | Power (right)
-        DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontCardRow1, _brBrightText, padX, y);
+        if (_showGpu || _showPower)
+        {
+            if (_showGpu)
+            {
+                DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontCardRow1, _brBrightText, padX, y);
+                string tempStr = $"{t.TempC}°C";
+                float tempW = MeasureW(g, tempStr, _fontCardRow1);
+                DrawSeg(g, tempStr, _fontCardRow1, TempBrush(t.TempC), (_width - tempW) * 0.5f, y);
+            }
+            if (_showPower)
+            {
+                string pwrStr = $"{t.PowerDrawW:F0}W";
+                float pwrW = MeasureW(g, pwrStr, _fontCardRow1Norm);
+                DrawSeg(g, pwrStr, _fontCardRow1Norm, _brSoftText, _width - padX - pwrW, y);
+            }
+            y += _fontCardRow1.Height + Sf(3);
+        }
 
-        string tempStr = $"{t.TempC}°C";
-        float tempW = MeasureW(g, tempStr, _fontCardRow1);
-        DrawSeg(g, tempStr, _fontCardRow1, TempBrush(t.TempC), (_width - tempW) * 0.5f, y);
+        if (_showGpu || _showVram)
+        {
+            if (_showGpu)
+            {
+                string clkStr = t.VoltageMv > 0 ? $"{t.CoreClockMhz} MHz · {t.VoltageMv:F0}mV" : $"{t.CoreClockMhz} MHz";
+                DrawSeg(g, clkStr, _fontCardSub, _brSub, padX, y);
+            }
+            if (_showVram)
+            {
+                string vramStr = $"VRAM {t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G";
+                float vramW = MeasureW(g, vramStr, _fontCardSub);
+                DrawSeg(g, vramStr, _fontCardSub, _brSub, _width - padX - vramW, y);
+            }
+            y += _fontCardSub.Height + Sf(2);
+        }
 
-        string pwrStr = $"{t.PowerDrawW:F0}W";
-        float pwrW = MeasureW(g, pwrStr, _fontCardRow1Norm);
-        DrawSeg(g, pwrStr, _fontCardRow1Norm, _brSoftText, _width - padX - pwrW, y);
-        y += _fontCardRow1.Height + Sf(3);
+        if (_showCpu || _showProfile)
+        {
+            if (_showCpu)
+            {
+                string cpuPart = t.CpuTempAvailable ? $"CPU {t.CpuLoadPercent}% {t.CpuTempC:F0}°C" : $"CPU {t.CpuLoadPercent}%";
+                string left3 = t.HotspotTempC > 0 ? $"HS {t.HotspotTempC:F0}°C · {cpuPart}" : $"{cpuPart} · FAN {t.FanPercent}%";
+                DrawSeg(g, left3, _fontCardSub, _brMuted, padX, y);
+            }
+            if (_showProfile)
+            {
+                float prW = MeasureW(g, _activeProfileLabel, _fontCardSub);
+                DrawSeg(g, _activeProfileLabel, _fontCardSub, _brCyan, _width - padX - prW, y);
+            }
+            else if (_showCpu)
+            {
+                string ramStr = $"RAM {t.RamUsedGb:F1}G";
+                float ramW = MeasureW(g, ramStr, _fontCardSub);
+                DrawSeg(g, ramStr, _fontCardSub, _brMuted, _width - padX - ramW, y);
+            }
+            y += _fontCardSub.Height;
+        }
 
-        // Row 2: Clocks/Voltage | VRAM
-        string clkStr = t.VoltageMv > 0 ? $"{t.CoreClockMhz} MHz · {t.VoltageMv:F0}mV" : $"{t.CoreClockMhz} MHz";
-        DrawSeg(g, clkStr, _fontCardSub, _brSub, padX, y);
-
-        string vramStr = $"VRAM {t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G";
-        float vramW = MeasureW(g, vramStr, _fontCardSub);
-        DrawSeg(g, vramStr, _fontCardSub, _brSub, _width - padX - vramW, y);
-        y += _fontCardSub.Height + Sf(2);
-
-        // Row 3: Hotspot / CPU | RAM
-        string cpuPart = t.CpuTempAvailable ? $"CPU {t.CpuLoadPercent}% {t.CpuTempC:F0}°C" : $"CPU {t.CpuLoadPercent}%";
-        string left3 = t.HotspotTempC > 0 ? $"HS {t.HotspotTempC:F0}°C · {cpuPart}" : $"{cpuPart} · FAN {t.FanPercent}%";
-        DrawSeg(g, left3, _fontCardSub, _brMuted, padX, y);
-
-        string ramStr = $"RAM {t.RamUsedGb:F1}G";
-        float ramW = MeasureW(g, ramStr, _fontCardSub);
-        DrawSeg(g, ramStr, _fontCardSub, _brMuted, _width - padX - ramW, y);
-        y += _fontCardSub.Height;
-
-        // Optional Subtle Sparkline (no clunky box — clean floating translucent polyline)
         if (_showSparkline)
         {
             y += Sf(5);
-            float sw = _width - (padX * 2);
-            float sh = Sf(18);
-            if (_gpuHistory.Count >= 2)
-            {
-                var pts = new PointF[_gpuHistory.Count];
-                for (int i = 0; i < _gpuHistory.Count; i++)
-                {
-                    float px = padX + ((float)i / (_gpuHistory.Count - 1)) * sw;
-                    float py = y + sh - (Math.Clamp(_gpuHistory[i], 0, 100) / 100f * (sh - 2)) - 1f;
-                    pts[i] = new PointF(px, py);
-                }
-                g.DrawLines(_penSpark, pts);
-            }
+            DrawSparklineAt(g, padX, y, _width - (padX * 2), Sf(18));
         }
     }
 
@@ -570,6 +787,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         _brAmber.Dispose();
         _brHot.Dispose();
         _brCpu.Dispose();
+        _brCyan.Dispose();
         _penSpark.Dispose();
     }
 }

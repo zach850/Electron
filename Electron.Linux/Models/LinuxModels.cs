@@ -143,11 +143,22 @@ public sealed class MangoHudSettings
 {
     public string Position { get; set; } = "top-right"; // top-left | top-right | bottom-left | bottom-right
     public bool ExpandedCard { get; set; }
+    public string HudLayout { get; set; } = ""; // "" -> ExpandedCard ? "card" : "bar"; "bar" | "stack" | "card"
+    public string HudFontScale { get; set; } = "md"; // "sm" | "md" | "lg"
+    public bool ShowGpu { get; set; } = true;
+    public bool ShowPower { get; set; } = true;
+    public bool ShowCpu { get; set; } = true;
+    public bool ShowVram { get; set; } = true;
+    public bool ShowProfile { get; set; } = false;
     public bool ShowFrameGraph { get; set; }
     public bool ShowBattery { get; set; } = true;
     public bool ShowFans { get; set; } = true;
     public int OpacityPct { get; set; } = 85;
     public string ToggleKey { get; set; } = "F9";
+
+    public string ResolvedLayout => string.IsNullOrWhiteSpace(HudLayout)
+        ? (ExpandedCard ? "card" : "bar")
+        : HudLayout.Trim().ToLowerInvariant();
 }
 
 public sealed class LinuxGameInfo

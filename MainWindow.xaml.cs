@@ -141,6 +141,14 @@ public partial class MainWindow : Window
             RenderVfCurveGraph(_app.LatestTelemetry);
             ShowToast($"Silicon calibrated: {res.Summary}");
         });
+        _app.AutoAb.StateChanged += () => Dispatcher.BeginInvoke(RefreshFocusLiveStatus);
+        _app.AutoAb.TestCompleted += verdict => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshFocusLiveStatus();
+            RenderGamesList();
+            RenderProfileDiffCard(force: true);
+            ShowToast(verdict.Summary);
+        });
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         Deactivated += (_, _) => CancelHotkeyRecordingIfActive();
         StateChanged += (_, _) =>
@@ -259,12 +267,10 @@ public partial class MainWindow : Window
         BtnRecordPanelKey.Content = ov.PanelHotkey;
         SideHudKey.Text = ov.HudHotkey;
         SidePanelKey.Text = ov.PanelHotkey;
-        ChkHudDetailed.IsChecked = ov.DetailedLayout;
-        ChkHudSparkline.IsChecked = ov.ShowSparkline;
-        ChkHudSparkline.Visibility = ov.DetailedLayout ? Visibility.Visible : Visibility.Collapsed;
         SliderHudOpacity.Value = Math.Round(ov.Opacity * 100);
         LblHudOpacity.Text = ov.Opacity >= 0.99 ? "100% · Hardware MPO" : $"{Math.Round(ov.Opacity * 100)}% · Constant-Alpha";
         HighlightPositionButton(ov.Position);
+        RefreshModularHudPills();
 
         var fc = _app.Nvml.FanCurve;
         SliderFanLow.Value = fc.FanLowPct;
@@ -1837,6 +1843,45 @@ public partial class MainWindow : Window
         ApplyVfCurveDrag(e.GetPosition(VfCurveCanvas));
     }
 
+    private double StockCurveClockAtMv(double mv, int stockPeak)
+    {
+        // Realistic convex GPU V/F curve (steep at low mV, flattens into high-mV voltage wall)
+        double dist = Math.Clamp((1085.0 - mv) / 335.0, 0, 1.1);
+        return stockPeak - (Math.Pow(dist, 1.32) * 620.0);
+    }
+
+    private (double MinV, double MaxV, double MinF, double MaxF, int StockPeak) GetVfAxisBounds(TelemetrySnapshot t)
+    {
+        int stockPeak = _app.Nvml.GetSmartUndervoltRecommendation().StockMaxBoostMhz;
+        if (stockPeak <= 0) stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050;
+        double minF = Math.Max(1200, stockPeak - 720);
+        double maxF = stockPeak + 140;
+        return (750, 1100, minF, maxF, stockPeak);
+    }
+
+    private void BtnSnapToKnee_Click(object sender, RoutedEventArgs e)
+    {
+        var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
+        if (knee == null) return;
+        int learned = _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz;
+        int vf = learned > 0 ? Math.Clamp((int)(Math.Round((learned - 15) / 15.0) * 15), 60, 195) : 105;
+        int cap = (int)(Math.Round((knee.KneeBaseClockMhz + vf) / 15.0) * 15);
+        cap = (int)Math.Clamp(cap, 1500, SliderClock.Maximum);
+
+        _syncingTuningInputs = true;
+        try
+        {
+            SliderVfOffset.Value = Math.Clamp(vf, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+            SliderClock.Value = cap;
+            UpdateTuningBoxFromSlider(SliderVfOffset);
+            UpdateTuningBoxFromSlider(SliderClock);
+        }
+        finally { _syncingTuningInputs = false; }
+
+        RenderVfCurveGraph(_app.LatestTelemetry);
+        ShowToast($"Snapped to measured knee: +{vf} MHz V/F · {cap} MHz Cap — click Apply Only or Save.");
+    }
+
     private void VfCurveCanvas_MouseUp(object sender, MouseButtonEventArgs e)
     {
         if (!_draggingVfCurve) return;
@@ -1849,26 +1894,23 @@ public partial class MainWindow : Window
     private void ApplyVfCurveDrag(Point pos)
     {
         double w = VfCurveCanvas.ActualWidth > 20 ? VfCurveCanvas.ActualWidth : 820;
-        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 122;
+        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 146;
         var t = _app.LatestTelemetry;
-
-        double minV = 700, maxV = 1100;
-        double maxF = Math.Max(2200, (t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050) + 150);
-        double minF = 200;
+        var (minV, maxV, minF, maxF, stockPeak) = GetVfAxisBounds(t);
 
         double xNorm = Math.Clamp(pos.X / w, 0, 1);
-        double yNorm = Math.Clamp((h - 8 - pos.Y) / (h - 14), 0, 1);
+        double yNorm = Math.Clamp((h - 14 - pos.Y) / (h - 26), 0, 1);
 
-        int targetMv = (int)Math.Round(minV + xNorm * (maxV - minV));
+        int targetMv = (int)Math.Clamp(Math.Round(minV + xNorm * (maxV - minV)), 780, 1085);
         int rawClock = (int)(Math.Round((minF + yNorm * (maxF - minF)) / 15.0) * 15);
-        int targetClock = (int)Math.Clamp(rawClock, Math.Max(1200, SliderClock.Minimum), SliderClock.Maximum);
+        int targetClock = (int)Math.Clamp(rawClock, 1500, Math.Min(SliderClock.Maximum, stockPeak));
 
-        // Estimate stock curve clock at targetMv anchored to GPU's stock max boost (~1075 mV)
-        int stockPeak = _app.Nvml.GetSmartUndervoltRecommendation().StockMaxBoostMhz;
-        if (stockPeak <= 0) stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050;
-        double stockAtTargetMv = stockPeak - ((1075.0 - targetMv) * 1.85);
+        double stockAtTargetMv = StockCurveClockAtMv(targetMv, stockPeak);
         int rawVf = (int)(Math.Round((targetClock - stockAtTargetMv) / 15.0) * 15);
-        int targetVf = (int)Math.Clamp(rawVf, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+        int safeMaxVf = _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz > 0
+            ? Math.Min(210, _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz + 15)
+            : 195;
+        int targetVf = (int)Math.Clamp(rawVf, 0, Math.Min(safeMaxVf, SliderVfOffset.Maximum));
 
         _syncingTuningInputs = true;
         try
@@ -1883,94 +1925,101 @@ public partial class MainWindow : Window
             _syncingTuningInputs = false;
         }
 
-        if (TxtVfDragHint != null)
-            TxtVfDragHint.Text = $"Target: {targetClock} MHz @ ~{targetMv} mV ({targetVf:+#;-#;0} V/F)";
         RenderVfCurveGraph(t);
     }
 
     private void RenderVfCurveGraph(TelemetrySnapshot t)
     {
         double w = VfCurveCanvas.ActualWidth > 20 ? VfCurveCanvas.ActualWidth : 820;
-        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 122;
-
-        // 100% REAL hardware data + measured Kneedle knee + interactive target point:
-        // X-axis: 700 mV -> 1100 mV | Y-axis: 200 MHz -> maxClk + 150 MHz
-        double minV = 700, maxV = 1100;
-        double maxF = Math.Max(2200, (t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050) + 150);
-        double minF = 200;
+        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 146;
+        var (minV, maxV, minF, maxF, stockPeak) = GetVfAxisBounds(t);
 
         double ToX(double mv) => Math.Clamp((mv - minV) / (maxV - minV), 0, 1) * w;
-        double ToY(double mhz) => h - Math.Clamp((mhz - minF) / (maxF - minF), 0, 1) * (h - 14) - 8;
+        double ToY(double mhz) => h - 14 - Math.Clamp((mhz - minF) / (maxF - minF), 0, 1) * (h - 26);
 
-        // 1) Dashed horizontal line showing the real active Boost Clock Cap (if set)
+        if (TxtVfMaxMhz != null) TxtVfMaxMhz.Text = $"{maxF:F0} MHz";
+        if (TxtVfMinMhz != null) TxtVfMinMhz.Text = $"{minF:F0} MHz";
+
         int clockCap = (int)Math.Round(SliderClock.Value);
         int vfOff = (int)Math.Round(SliderVfOffset.Value);
-        var capPts = new PointCollection();
+
+        // 1) Dashed Stock V/F Reference Curve + Glowing Flat-Top Tuned Curve (always visible, even at desktop idle!)
+        var stockPts = new PointCollection();
+        var tunedPts = new PointCollection();
+        double elbowMv = 1085;
+        bool foundElbow = false;
+
+        for (int mv = (int)minV; mv <= (int)maxV; mv += 10)
+        {
+            double sClk = StockCurveClockAtMv(mv, stockPeak);
+            double tClk = sClk + vfOff;
+            if (clockCap > 0 && tClk >= clockCap)
+            {
+                if (!foundElbow)
+                {
+                    elbowMv = mv;
+                    foundElbow = true;
+                }
+                tClk = clockCap;
+            }
+            stockPts.Add(new Point(ToX(mv), ToY(sClk)));
+            tunedPts.Add(new Point(ToX(mv), ToY(tClk)));
+        }
+        VfStockLine.Points = stockPts;
+        VfActiveLine.Points = tunedPts;
+
+        // 2) Draggable Target Handle Dot right at the curve's flat-top elbow!
         if (clockCap > 0)
         {
-            double capY = ToY(clockCap);
-            capPts.Add(new Point(0, capY));
-            capPts.Add(new Point(w, capY));
-
-            // Interactive target handle dot at estimated voltage for (clockCap, vfOff)
-            int stockPeak = _app.Nvml.GetSmartUndervoltRecommendation().StockMaxBoostMhz;
-            if (stockPeak <= 0) stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050;
-            double estTargetMv = Math.Clamp(1075.0 - ((stockPeak - (clockCap - vfOff)) / 1.85), 720, 1085);
+            double dotX = ToX(elbowMv);
+            double dotY = ToY(clockCap);
             VfTargetDot.Visibility = Visibility.Visible;
-            Canvas.SetLeft(VfTargetDot, ToX(estTargetMv) - 6);
-            Canvas.SetTop(VfTargetDot, capY - 6);
-            if (TxtVfDragHint != null && !_draggingVfCurve)
-                TxtVfDragHint.Text = $"Target: {clockCap} MHz @ ~{estTargetMv:F0} mV ({vfOff:+#;-#;0} V/F)";
+            Canvas.SetLeft(VfTargetDot, dotX - 6.5);
+            Canvas.SetTop(VfTargetDot, dotY - 6.5);
+            if (TxtVfDragHint != null)
+                TxtVfDragHint.Text = $"Flat-Top Undervolt: {clockCap} MHz @ ~{elbowMv:F0} mV ({vfOff:+#;-#;0} V/F)  •  Drag to adjust";
         }
         else
         {
-            VfTargetDot.Visibility = Visibility.Collapsed;
-            if (TxtVfDragHint != null && !_draggingVfCurve)
-                TxtVfDragHint.Text = "";
+            double dotX = ToX(950);
+            double dotY = ToY(StockCurveClockAtMv(950, stockPeak) + vfOff);
+            VfTargetDot.Visibility = Visibility.Visible;
+            Canvas.SetLeft(VfTargetDot, dotX - 6.5);
+            Canvas.SetTop(VfTargetDot, dotY - 6.5);
+            if (TxtVfDragHint != null)
+                TxtVfDragHint.Text = vfOff == 0
+                    ? "Factory Stock Curve  •  Drag anywhere to set flat undervolt cap & V/F offset"
+                    : $"Uncapped +{vfOff} MHz V/F Shift  •  Drag to add a flat voltage/clock cap";
         }
-        VfStockLine.Points = capPts;
 
-        // 2) Measured Empirical Kneedle Pareto Knee marker (from ProfileDiffService)
+        // 3) Measured Empirical Kneedle Pareto Knee marker (clamped to realistic <= 1020 mV display)
         var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
-        if (knee != null && knee.KneeVoltageMv >= 700 && knee.KneeBaseClockMhz >= 500)
+        if (knee != null && knee.KneeVoltageMv >= 750 && knee.KneeBaseClockMhz >= minF)
         {
             double kx = ToX(knee.KneeVoltageMv);
             double ky = ToY(knee.KneeBaseClockMhz + Math.Max(0, vfOff));
             VfKneeMarker.Visibility = Visibility.Visible;
-            Canvas.SetLeft(VfKneeMarker, kx - 5.5);
-            Canvas.SetTop(VfKneeMarker, ky - 5.5);
+            Canvas.SetLeft(VfKneeMarker, kx - 5);
+            Canvas.SetTop(VfKneeMarker, ky - 5);
             TxtVfKneeLabel.Text = $"Knee {knee.KneeVoltageMv}mV";
             TxtVfKneeLabel.Visibility = Visibility.Visible;
-            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx + 8, 4, w - 76));
-            Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 16, 2, h - 18));
+            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 36, 4, w - 76));
+            Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 18, 16, h - 28));
+            if (BtnSnapToKnee != null) BtnSnapToKnee.Visibility = Visibility.Visible;
         }
         else
         {
             VfKneeMarker.Visibility = Visibility.Collapsed;
             TxtVfKneeLabel.Visibility = Visibility.Collapsed;
+            if (BtnSnapToKnee != null) BtnSnapToKnee.Visibility = Visibility.Collapsed;
         }
 
-        // 3) Real observed (VoltageMv, CoreClockMhz) operating history sorted by voltage
-        var realPoints = _app.TelemetryHistory
-            .Where(s => s.VoltageMv >= 650 && s.CoreClockMhz >= 200)
-            .GroupBy(s => (int)Math.Round(s.VoltageMv / 10.0) * 10)
-            .Select(g => (Mv: (double)g.Key, Mhz: g.Average(x => x.CoreClockMhz)))
-            .OrderBy(p => p.Mv)
-            .ToList();
-
-        var activePts = new PointCollection();
-        foreach (var pt in realPoints)
-        {
-            activePts.Add(new Point(ToX(pt.Mv), ToY(pt.Mhz)));
-        }
-        VfActiveLine.Points = activePts;
-
-        // 4) Live real-time operating point dot
-        if (t.VoltageMv >= 650 && t.CoreClockMhz >= 100)
+        // 4) Live operating dot (only plotted inside gaming range >= minF; idle shown cleanly in header)
+        if (t.VoltageMv >= minV && t.CoreClockMhz >= minF)
         {
             VfLiveDot.Visibility = Visibility.Visible;
-            Canvas.SetLeft(VfLiveDot, ToX(t.VoltageMv) - 5);
-            Canvas.SetTop(VfLiveDot, ToY(Math.Max(minF, t.CoreClockMhz)) - 5);
+            Canvas.SetLeft(VfLiveDot, ToX(t.VoltageMv) - 4.5);
+            Canvas.SetTop(VfLiveDot, ToY(t.CoreClockMhz) - 4.5);
         }
         else
         {
@@ -2329,6 +2378,8 @@ public partial class MainWindow : Window
         if (slider == SliderVfOffset && TxtVfOffsetValue != null)
         {
             TxtVfOffsetValue.Text = $"{(v >= 0 ? "+" : "")}{v}";
+            if (SubTabProfiles?.Visibility == Visibility.Visible && !_draggingVfCurve)
+                RenderVfCurveGraph(_app.LatestTelemetry);
         }
         else if (slider == SliderMemOffset && TxtMemOffsetValue != null)
         {
@@ -2342,6 +2393,8 @@ public partial class MainWindow : Window
         {
             TxtClockValue.Text = v <= 0 ? "Stock" : $"{v}";
             if (LblClockUnit != null) LblClockUnit.Text = v <= 0 ? "" : "MHz";
+            if (SubTabProfiles?.Visibility == Visibility.Visible && !_draggingVfCurve)
+                RenderVfCurveGraph(_app.LatestTelemetry);
         }
     }
 
@@ -3584,14 +3637,91 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HudOption_Changed(object sender, RoutedEventArgs e)
+    private void BtnHudLayout_Click(object sender, RoutedEventArgs e)
     {
-        if (_initializing) return;
-        bool detailed = ChkHudDetailed.IsChecked == true;
-        ChkHudSparkline.Visibility = detailed ? Visibility.Visible : Visibility.Collapsed;
-        _app.Store.Settings.Overlay.DetailedLayout = detailed;
-        _app.Store.Settings.Overlay.ShowSparkline = ChkHudSparkline.IsChecked == true;
+        if (sender is not Button b || b.Tag is not string layout) return;
+        var ov = _app.Store.Settings.Overlay;
+        ov.HudLayout = layout;
+        ov.DetailedLayout = layout == "card";
+        RefreshModularHudPills();
         _app.ApplyOverlayConfig();
+    }
+
+    private void BtnHudScale_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string scale) return;
+        _app.Store.Settings.Overlay.HudFontScale = scale;
+        RefreshModularHudPills();
+        _app.ApplyOverlayConfig();
+    }
+
+    private void BtnHudMetric_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string metric) return;
+        var ov = _app.Store.Settings.Overlay;
+        switch (metric)
+        {
+            case "fps": ov.ShowFps = !ov.ShowFps; break;
+            case "lows": ov.ShowLows = !ov.ShowLows; break;
+            case "graph": ov.ShowSparkline = !ov.ShowSparkline; break;
+            case "gpu": ov.ShowGpu = !ov.ShowGpu; break;
+            case "power": ov.ShowPower = !ov.ShowPower; break;
+            case "cpu": ov.ShowCpu = !ov.ShowCpu; break;
+            case "vram": ov.ShowVram = !ov.ShowVram; break;
+            case "profile": ov.ShowProfile = !ov.ShowProfile; break;
+        }
+        RefreshModularHudPills();
+        _app.ApplyOverlayConfig();
+    }
+
+    private void RefreshModularHudPills()
+    {
+        var ov = _app.Store.Settings.Overlay;
+        string lay = ov.ResolvedLayout;
+        string sc = (ov.HudFontScale ?? "md").Trim().ToLowerInvariant();
+
+        static void StylePill(Button? btn, bool on, Color accent)
+        {
+            if (btn == null) return;
+            btn.BorderBrush = new SolidColorBrush(on ? accent : Color.FromRgb(35, 48, 71));
+            btn.Background = new SolidColorBrush(on ? Color.FromArgb(40, accent.R, accent.G, accent.B) : Color.FromRgb(18, 26, 43));
+            btn.Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+
+        var cyan = Color.FromRgb(34, 211, 238);
+        var green = Color.FromRgb(52, 211, 153);
+        StylePill(BtnHudBar, lay == "bar", cyan);
+        StylePill(BtnHudStack, lay == "stack", cyan);
+        StylePill(BtnHudCard, lay == "card", cyan);
+        StylePill(BtnHudSizeSm, sc == "sm", cyan);
+        StylePill(BtnHudSizeMd, sc == "md", cyan);
+        StylePill(BtnHudSizeLg, sc == "lg", cyan);
+
+        StylePill(BtnMetricFps, ov.ShowFps, green);
+        StylePill(BtnMetricLows, ov.ShowLows, green);
+        StylePill(BtnMetricGraph, ov.ShowSparkline, green);
+        StylePill(BtnMetricGpu, ov.ShowGpu, green);
+        StylePill(BtnMetricPower, ov.ShowPower, green);
+        StylePill(BtnMetricCpu, ov.ShowCpu, green);
+        StylePill(BtnMetricVram, ov.ShowVram, green);
+        StylePill(BtnMetricProfile, ov.ShowProfile, green);
+    }
+
+    private void BtnAutoAb_Click(object sender, RoutedEventArgs e)
+    {
+        if (_app.AutoAb.IsRunning)
+        {
+            _app.AutoAb.Cancel();
+            ShowToast("Auto-A/B test cancelled.");
+            RefreshFocusLiveStatus();
+            return;
+        }
+        string? liveGame = !string.IsNullOrWhiteSpace(_app.ActiveGame?.Name)
+            ? _app.ActiveGame!.Name
+            : _app.FocusMode.ActiveGameName;
+        var res = _app.AutoAb.Start(liveGame ?? "", _selectedAdvisorGoal);
+        ShowToast(res.Message, !res.Ok);
+        RefreshFocusLiveStatus();
     }
 
     private void SliderHudOpacity_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -4273,13 +4403,38 @@ public partial class MainWindow : Window
 
     private void RefreshFocusLiveStatus()
     {
-        if (_app.FocusMode.IsSessionActive)
+        string? activeGame = !string.IsNullOrWhiteSpace(_app.ActiveGame?.Name)
+            ? _app.ActiveGame!.Name
+            : _app.FocusMode.ActiveGameName;
+        bool inGame = !string.IsNullOrWhiteSpace(activeGame);
+
+        if (_app.AutoAb.IsRunning)
         {
-            TxtFocusLiveTitle.Text = $"Profile Active — {_app.FocusMode.ActiveGameName}";
+            TxtFocusLiveTitle.Text = _app.AutoAb.StatusText;
+            TxtFocusLiveTitle.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            TxtFocusLiveSub.Text = "Hands-free Welch + Kneedle A/B test running...";
+            FocusStatusCard.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            if (BtnAutoAb != null)
+            {
+                BtnAutoAb.Content = "Cancel A/B";
+                BtnAutoAb.Visibility = Visibility.Visible;
+            }
+            return;
+        }
+
+        if (BtnAutoAb != null)
+        {
+            BtnAutoAb.Content = "Auto-A/B";
+            BtnAutoAb.Visibility = inGame && _app.Nvml.IsDirectNvmlReady ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (_app.FocusMode.IsSessionActive || inGame)
+        {
+            TxtFocusLiveTitle.Text = $"Profile Active — {activeGame}";
             TxtFocusLiveTitle.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
             TxtFocusLiveSub.Text = _app.FocusMode.LastActions.Count > 0
                 ? string.Join("  •  ", _app.FocusMode.LastActions)
-                : "Game detected — profile applied.";
+                : "Game detected — profile active.";
             FocusStatusCard.BorderBrush = new SolidColorBrush(Color.FromRgb(52, 211, 153));
         }
         else

@@ -33,9 +33,16 @@ public sealed class LinuxMiniHudWindow : Window
     private readonly TextBlock _eFanRow;
 
     private string _corner = "top-right";
-    private bool _expanded;
+    private string _layout = "bar"; // "bar" | "stack" | "card"
+    private double _fontSize = 11.5;
+    private bool _showGpu = true;
+    private bool _showPower = true;
+    private bool _showCpu = true;
+    private bool _showVram = true;
+    private bool _showProfile;
     private bool _showBattery = true;
     private bool _showFans = true;
+    private string _activeProfileLabel = "Stock";
     private bool _userDragged;
 
     public LinuxMiniHudWindow()
@@ -113,18 +120,37 @@ public sealed class LinuxMiniHudWindow : Window
         SizeChanged += (_, _) => { if (!_userDragged) PositionToCorner(); };
     }
 
+    public void SetActiveProfileLabel(string label)
+    {
+        _activeProfileLabel = string.IsNullOrWhiteSpace(label) ? "Stock" : label.Trim();
+    }
+
     public void ApplyStyle(MangoHudSettings cfg)
     {
         bool cornerChanged = !_corner.Equals(cfg.Position, StringComparison.OrdinalIgnoreCase);
         _corner = cfg.Position;
-        _expanded = cfg.ExpandedCard;
+        _layout = cfg.ResolvedLayout;
+        _showGpu = cfg.ShowGpu;
+        _showPower = cfg.ShowPower;
+        _showCpu = cfg.ShowCpu;
+        _showVram = cfg.ShowVram;
+        _showProfile = cfg.ShowProfile;
         _showBattery = cfg.ShowBattery;
         _showFans = cfg.ShowFans;
+        _fontSize = (cfg.HudFontScale ?? "md").Trim().ToLowerInvariant() switch
+        {
+            "sm" => 10.2,
+            "lg" => 13.5,
+            _ => 11.5,
+        };
+        foreach (var tb in new[] { _cPower, _cGpu, _cCpu, _cBat, _cFans, _eHeader, _eGpuRow, _eCpuRow, _eBatRow, _eFanRow })
+            tb.FontSize = _fontSize;
 
         byte alpha = (byte)Math.Clamp(Math.Round(cfg.OpacityPct * 255.0 / 100.0), 64, 248);
         _shell.Background = new SolidColorBrush(Color.FromArgb(alpha, 9, 14, 24));
-        _compactRow.IsVisible = !_expanded;
-        _expandedCol.IsVisible = _expanded;
+        bool barMode = _layout == "bar";
+        _compactRow.IsVisible = barMode;
+        _expandedCol.IsVisible = !barMode;
 
         if (cornerChanged)
         {
@@ -138,13 +164,17 @@ public sealed class LinuxMiniHudWindow : Window
         double w = hh.IsHandheld && !hh.OnAcPower && hh.BatteryDrawW > 0 ? hh.BatteryDrawW : (hh.IsHandheld ? hh.ApuPowerW : gpu.PowerDrawW);
         int lim = hh.IsHandheld ? hh.SplW : gpu.PowerLimitW;
 
-        // Calm neutral CPU color rule (amber >=78C, red >=85C)
         string cpuColor = gpu.CpuTempC >= 85 ? "#FB7185" : gpu.CpuTempC >= 78 ? "#F59E0B" : "#E2E8F0";
         string gpuColor = gpu.TempC >= 82 ? "#FB7185" : gpu.TempC >= 74 ? "#F59E0B" : "#34D399";
 
+        _cPower.IsVisible = _showPower;
         _cPower.Text = lim > 0 ? $"{w:F1}W / {lim}W" : $"{w:F1}W";
-        _cGpu.Text = $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C";
+        _cGpu.IsVisible = _showGpu;
+        _cGpu.Text = _showVram
+            ? $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C ({gpu.VramUsedMb / 1024.0:F1}G)"
+            : $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C";
         _cGpu.Foreground = Brush(gpuColor);
+        _cCpu.IsVisible = _showCpu;
         _cCpu.Text = gpu.CpuTempAvailable ? $"CPU {gpu.CpuLoadPercent}% {gpu.CpuTempC:F0}°C" : $"CPU {gpu.CpuLoadPercent}%";
         _cCpu.Foreground = Brush(cpuColor);
 
@@ -160,24 +190,32 @@ public sealed class LinuxMiniHudWindow : Window
         }
 
         bool showFan = _showFans && (hh.SupportsHardwareFanCurve || gpu.FanPercent > 0);
-        _cFans.IsVisible = showFan;
-        if (showFan)
+        _cFans.IsVisible = showFan || _showProfile;
+        if (showFan || _showProfile)
         {
-            _cFans.Text = hh.SupportsHardwareFanCurve
-                ? $"• {hh.Fan1Rpm}/{hh.Fan2Rpm} RPM"
-                : $"• Fan {gpu.FanPercent}%";
+            string fStr = showFan ? (hh.SupportsHardwareFanCurve ? $"• {hh.Fan1Rpm}/{hh.Fan2Rpm} RPM" : $"• Fan {gpu.FanPercent}%") : "";
+            string pStr = _showProfile ? $" • {_activeProfileLabel}" : "";
+            _cFans.Text = (fStr + pStr).Trim();
         }
 
-        if (_expanded)
+        if (_layout != "bar")
         {
-            string modeTag = hh.IsHandheld
-                ? (hh.OnAcPower ? "AC" : "BAT") + (hh.AutoTdpStatus != "Off" ? $" • AutoTDP" : "")
-                : gpu.GpuVendor;
-            _eHeader.Text = $"⚡ Electron  •  {w:F1}W{(lim > 0 ? $" / {lim}W" : "")}  •  {modeTag}";
-            _eGpuRow.Text = $"GPU  {gpu.GpuLoadPercent}%  •  {gpu.CoreClockMhz} MHz  •  {gpu.TempC}°C  •  VRAM {gpu.VramUsedMb / 1024.0:F1}G";
+            bool isStack = _layout == "stack";
+            string modeTag = _showProfile ? _activeProfileLabel : (hh.IsHandheld ? (hh.OnAcPower ? "AC" : "BAT") : gpu.GpuVendor);
+            _eHeader.IsVisible = _showPower || _showProfile;
+            _eHeader.Text = isStack
+                ? $"{(_showPower ? $"PWR {w:F0}W" : "Electron")}{(_showProfile ? $" · {_activeProfileLabel}" : "")}"
+                : $"⚡ Electron  •  {w:F1}W{(lim > 0 ? $" / {lim}W" : "")}  •  {modeTag}";
+
+            _eGpuRow.IsVisible = _showGpu || _showVram;
+            _eGpuRow.Text = isStack
+                ? $"GPU {gpu.GpuLoadPercent}% · {gpu.TempC}°C{(_showVram ? $" · {gpu.VramUsedMb / 1024.0:F1}G" : "")}"
+                : $"GPU  {gpu.GpuLoadPercent}%  •  {gpu.CoreClockMhz} MHz  •  {gpu.TempC}°C{(_showVram ? $"  •  VRAM {gpu.VramUsedMb / 1024.0:F1}G" : "")}";
             _eGpuRow.Foreground = Brush(gpuColor);
+
+            _eCpuRow.IsVisible = _showCpu;
             _eCpuRow.Text = gpu.CpuTempAvailable
-                ? $"CPU  {gpu.CpuLoadPercent}%  •  {gpu.CpuClockMhz} MHz  •  {gpu.CpuTempC:F0}°C  •  RAM {gpu.RamUsedGb:F1}G"
+                ? (isStack ? $"CPU {gpu.CpuLoadPercent}% · {gpu.CpuTempC:F0}°C" : $"CPU  {gpu.CpuLoadPercent}%  •  {gpu.CpuClockMhz} MHz  •  {gpu.CpuTempC:F0}°C  •  RAM {gpu.RamUsedGb:F1}G")
                 : $"CPU  {gpu.CpuLoadPercent}%  •  RAM {gpu.RamUsedGb:F1}G";
             _eCpuRow.Foreground = Brush(cpuColor);
             _eBatRow.IsVisible = showBat;
@@ -210,7 +248,7 @@ public sealed class LinuxMiniHudWindow : Window
             var wa = screen.WorkingArea;
             double scale = Math.Max(1.0, screen.Scaling);
             int wPx = Math.Max(220, (int)Math.Round((Bounds.Width > 20 ? Bounds.Width : 380) * scale));
-            int hPx = Math.Max(34, (int)Math.Round((Bounds.Height > 16 ? Bounds.Height : (_expanded ? 115 : 36)) * scale));
+            int hPx = Math.Max(34, (int)Math.Round((Bounds.Height > 16 ? Bounds.Height : (_layout != "bar" ? 115 : 36)) * scale));
             int pad = (int)Math.Round(16 * scale);
 
             int x = _corner.Contains("left", StringComparison.OrdinalIgnoreCase) ? wa.X + pad : wa.Right - wPx - pad;

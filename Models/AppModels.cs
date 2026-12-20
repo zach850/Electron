@@ -193,9 +193,22 @@ public sealed class OverlayConfig
     public string HudHotkey { get; set; } = "F9";
     public string PanelHotkey { get; set; } = "Alt+E";
     public string Position { get; set; } = "top-right"; // top-left | top-right | bottom-left | bottom-right
-    public bool DetailedLayout { get; set; } = false; // false = ultra-subtle single-line strip (default!)
+    public bool DetailedLayout { get; set; } = false; // legacy compat: synced with HudLayout == "card"
+    public string HudLayout { get; set; } = ""; // "" -> derives from DetailedLayout; "bar" | "stack" | "card"
+    public string HudFontScale { get; set; } = "md"; // "sm" | "md" | "lg"
+    public bool ShowFps { get; set; } = true;
+    public bool ShowLows { get; set; } = true;
+    public bool ShowGpu { get; set; } = true;
+    public bool ShowPower { get; set; } = true;
+    public bool ShowCpu { get; set; } = true;
+    public bool ShowVram { get; set; } = true;
+    public bool ShowProfile { get; set; } = false;
     public bool ShowSparkline { get; set; } = false;
     public double Opacity { get; set; } = 1.0; // 1.0 = pure Hardware MPO (zero WS_EX_LAYERED DirectFlip penalty!)
+
+    public string ResolvedLayout => string.IsNullOrWhiteSpace(HudLayout)
+        ? (DetailedLayout ? "card" : "bar")
+        : HudLayout.Trim().ToLowerInvariant();
 }
 
 public sealed class FocusModeConfig

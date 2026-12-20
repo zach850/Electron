@@ -539,33 +539,38 @@
               <Border Classes="card" Padding="16,14">
                 <StackPanel Spacing="8">
                   <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                      <TextBlock Text="Drag to set Cap &amp; V/F" FontSize="10.5" Foreground="#94A3B8"/>
-                      <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8"/>
-                      <TextBlock Text="--- Cap" FontSize="10.5" Foreground="#A78BFA"/>
-                      <TextBlock Text="● Live" FontSize="10.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                      <Button x:Name="BtnSnapToKnee" Content="Snap to Knee" Classes="ghost" Padding="8,2" FontSize="10.5" IsVisible="False" Click="BtnSnapToKnee_Click"/>
+                      <TextBlock Text="--- Stock" FontSize="10.5" Foreground="#64748B" VerticalAlignment="Center"/>
+                      <TextBlock Text="━━ Tuned" FontSize="10.5" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+                      <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8" VerticalAlignment="Center"/>
+                      <TextBlock Text="● Target" FontSize="10.5" FontWeight="SemiBold" Foreground="#A78BFA" VerticalAlignment="Center"/>
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                       <TextBlock Text="Interactive V/F Curve" FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                       <TextBlock x:Name="TxtVfCurvePoint" Text="" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
                     </StackPanel>
                   </DockPanel>
-                  <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="132" Padding="10,8">
+                  <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="156" Padding="10,8">
                     <Grid>
+                      <Border BorderBrush="#141E30" BorderThickness="0,1,0,1" VerticalAlignment="Center" Height="50" IsHitTestVisible="False"/>
+                      <Border BorderBrush="#141E30" BorderThickness="1,0,1,0" HorizontalAlignment="Center" Width="280" IsHitTestVisible="False"/>
                       <Canvas x:Name="VfCurveCanvas" ClipToBounds="True" Background="Transparent" Cursor="Cross"
                               PointerPressed="VfCurveCanvas_PointerPressed"
                               PointerMoved="VfCurveCanvas_PointerMoved"
                               PointerReleased="VfCurveCanvas_PointerReleased">
-                        <Polyline x:Name="VfStockLine" Stroke="#A78BFA" StrokeThickness="1.6" StrokeDashArray="5,4"/>
-                        <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.2"/>
-                        <Ellipse x:Name="VfKneeMarker" Width="11" Height="11" Fill="#0E2A38" Stroke="#38BDF8" StrokeThickness="2" IsVisible="False"/>
+                        <Polyline x:Name="VfStockLine" Stroke="#475569" StrokeThickness="1.5" StrokeDashArray="4,4"/>
+                        <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.4"/>
+                        <Ellipse x:Name="VfKneeMarker" Width="10" Height="10" Fill="#0E2A38" Stroke="#38BDF8" StrokeThickness="2" IsVisible="False"/>
                         <TextBlock x:Name="TxtVfKneeLabel" FontSize="10" FontWeight="SemiBold" Foreground="#38BDF8" IsVisible="False"/>
-                        <Ellipse x:Name="VfTargetDot" Width="12" Height="12" Fill="#A78BFA" Stroke="#FFFFFF" StrokeThickness="2" IsVisible="False"/>
-                        <Ellipse x:Name="VfLiveDot" Width="10" Height="10" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
+                        <Ellipse x:Name="VfTargetDot" Width="13" Height="13" Fill="#A78BFA" Stroke="#FFFFFF" StrokeThickness="2" IsVisible="False"/>
+                        <Ellipse x:Name="VfLiveDot" Width="9" Height="9" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
                       </Canvas>
-                      <TextBlock x:Name="TxtVfDragHint" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#C4B5FD" VerticalAlignment="Top" HorizontalAlignment="Left" IsHitTestVisible="False"/>
-                      <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"/>
-                      <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+                      <TextBlock x:Name="TxtVfDragHint" Text="Drag anywhere on the curve to set Target Clock &amp; Undervolt" FontSize="10.5" FontWeight="SemiBold" Foreground="#C4B5FD" VerticalAlignment="Top" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                      <TextBlock x:Name="TxtVfMaxMhz" Text="2200 MHz" FontSize="9.5" Foreground="#475569" VerticalAlignment="Top" HorizontalAlignment="Right" IsHitTestVisible="False"/>
+                      <TextBlock x:Name="TxtVfMinMhz" Text="1400 MHz" FontSize="9.5" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,0,14" IsHitTestVisible="False"/>
+                      <TextBlock Text="750 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                      <TextBlock Text="925 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                       <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
                     </Grid>
                   </Border>
@@ -676,14 +681,29 @@
 
               <Border Grid.Column="2" Classes="card">
                 <StackPanel Spacing="10">
-                  <TextBlock Text="HUD Style &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                  <UniformGrid Columns="2" Rows="1">
-                    <Button x:Name="BtnStyleBar" Content="1-Line Bar" Classes="ghost" Margin="0,0,6,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="bar" Click="BtnMangoStyle_Click"/>
-                    <Button x:Name="BtnStyleCard" Content="Expanded Card" Classes="ghost" Margin="0,0,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Tag="card" Click="BtnMangoStyle_Click"/>
-                  </UniformGrid>
-                  <ToggleSwitch x:Name="ChkMangoGraph" OnContent="Frametime Graph ON" OffContent="Frametime Graph OFF" IsVisible="False" IsCheckedChanged="MangoOption_Changed"/>
-                  <ToggleSwitch x:Name="ChkMangoBattery" OnContent="Battery %, Watts &amp; Runtime ON" OffContent="Battery Telemetry OFF" IsCheckedChanged="MangoOption_Changed"/>
-                  <ToggleSwitch x:Name="ChkMangoFans" OnContent="Fan RPM Telemetry ON" OffContent="Fan RPM OFF" IsCheckedChanged="MangoOption_Changed"/>
+                  <TextBlock Text="Modular HUD Builder &amp; Hotkey" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4">
+                      <Button x:Name="BtnHudSizeSm" Content="S" Classes="ghost" Padding="8,3" FontSize="11" Tag="sm" Click="BtnHudScale_Click"/>
+                      <Button x:Name="BtnHudSizeMd" Content="M" Classes="ghost" Padding="8,3" FontSize="11" Tag="md" Click="BtnHudScale_Click"/>
+                      <Button x:Name="BtnHudSizeLg" Content="L" Classes="ghost" Padding="8,3" FontSize="11" Tag="lg" Click="BtnHudScale_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                      <Button x:Name="BtnStyleBar" Content="Bar" Classes="ghost" Padding="10,3" FontSize="11" Tag="bar" Click="BtnMangoStyle_Click"/>
+                      <Button x:Name="BtnStyleStack" Content="Stack" Classes="ghost" Padding="10,3" FontSize="11" Tag="stack" Click="BtnMangoStyle_Click"/>
+                      <Button x:Name="BtnStyleCard" Content="Card" Classes="ghost" Padding="10,3" FontSize="11" Tag="card" Click="BtnMangoStyle_Click"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <WrapPanel>
+                    <Button x:Name="BtnLMetricGpu" Content="GPU" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="gpu" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricPower" Content="Power" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="power" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricCpu" Content="CPU" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="cpu" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricVram" Content="VRAM" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="vram" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricProfile" Content="Profile" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="profile" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricGraph" Content="Graph" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="graph" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricBat" Content="Battery" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,5,4" Tag="bat" Click="BtnHudMetric_Click"/>
+                    <Button x:Name="BtnLMetricFans" Content="Fans" Classes="ghost" Padding="8,3" FontSize="10.5" Margin="0,0,0,4" Tag="fans" Click="BtnHudMetric_Click"/>
+                  </WrapPanel>
                   <DockPanel>
                     <TextBlock x:Name="LblMangoOpacity" DockPanel.Dock="Right" Text="85%" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
                     <TextBlock Text="Background Opacity" FontSize="12" Foreground="#CBD5E1"/>
@@ -712,7 +732,10 @@
 
             <Border Classes="card" Padding="15,10">
               <DockPanel>
-                <TextBlock x:Name="TxtGamesFocusSub" DockPanel.Dock="Right" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                  <TextBlock x:Name="TxtGamesFocusSub" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                  <Button x:Name="BtnAutoAb" Content="Auto-A/B" Classes="primary" Padding="10,3" FontSize="11" IsVisible="False" Click="BtnAutoAb_Click"/>
+                </StackPanel>
                 <TextBlock x:Name="TxtGamesFocusTitle" Text="Standby — Auto-Switching Active" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
               </DockPanel>
             </Border>

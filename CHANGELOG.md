@@ -2,6 +2,14 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.0] — 2026-12-19
+### Added (Windows & Linux)
+- **Hands-Free Live Auto-A/B Match Tester (`AutoAbTesterService` / `LinuxAutoAbTesterService`):** 1-click **`Auto-A/B`** button appears on the live Games banner whenever a game is running — safely cycles through 2–3 profiles (60s of active combat each, pausing cleanly in menus and automatically skipping profiles with ≥60s already logged), runs Welch's t-test + Kneedle V/F knee, and **automatically assigns the verified winner** to that game.
+- **Modular Mini-HUD Builder (`NativeCornerHud` + `LinuxMiniHudWindow`):** Full customization in the Overlay tab while staying 100% zero-injection (`0%` GPU / Win32 Hardware MPO): choose **Layout (`Bar` · `Stack` · `Card`)**, **Size (`S` · `M` · `L`)**, and toggle individual metrics live (`FPS`, `1% / 0.1%`, `Graph`, `GPU`, `Power`, `CPU`, `VRAM`, `Profile`, plus `Battery` & `Fans` on Linux).
+
+### Improved
+- **Interactive V/F Curve Overhaul (Windows & Linux):** Always renders the dashed **Stock V/F Curve** alongside your live **Flat-Top Tuned Undervolt Curve** (even at desktop idle), zooms the Y-axis to the real gaming range (`1400–2240 MHz`) with subtle gridlines, clamps drag bounds to realistic undervolt targets (`+0` to Crash Guard ceiling, `≥1500 MHz`), live-bends the curve when moving sliders, and adds a 1-click **`Snap to Knee`** button.
+
 ## [v1.6.2] — 2026-12-19
 ### Improved
 - **In-Game-Only Smart Profile Advisor (Windows & Linux):** Hides the Smart Profile Advisor card when no game is running so **`Your Games`** sits cleanly at the top in Standby, and auto-shows it strictly for the active game while playing.
