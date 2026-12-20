@@ -486,6 +486,18 @@
                                         </DockPanel>
 
                                         <DockPanel Margin="0,0,0,16">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                                <TextBlock Text="Apply To" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <Button x:Name="BtnCustomProfileScope" Content="All Games ▾" Style="{StaticResource GhostButton}" Padding="10,6" FontSize="11.5"
+                                                        Click="BtnCustomProfileScope_Click" ToolTip="Choose All Games (Global) or restrict this custom profile to a single game"/>
+                                                <Popup x:Name="PopupProfileScope" PlacementTarget="{Binding ElementName=BtnCustomProfileScope}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                                                    <Border Background="#0D1322" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="10" Padding="6" MinWidth="210" MaxHeight="260" Margin="0,4,0,0">
+                                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                            <StackPanel x:Name="ProfileScopeOptionsPanel"/>
+                                                        </ScrollViewer>
+                                                    </Border>
+                                                </Popup>
+                                            </StackPanel>
                                             <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                             <TextBox x:Name="TxtCustomProfileName" Style="{StaticResource DarkTextBox}" Text="" ToolTip="e.g. BF6 Cool, Silent Night, Max OC"/>
                                         </DockPanel>

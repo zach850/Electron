@@ -523,6 +523,10 @@
                 <TextBlock Text="Tune V/F offset, boost cap, and power limit, name it, and pin it directly to your Overview card." FontSize="12" Foreground="#94A3B8"/>
 
                 <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="10,0,0,0">
+                    <TextBlock Text="Apply To" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                    <Button x:Name="BtnCustomProfileScope" Content="All Games ▾" Classes="ghost" Padding="10,5" FontSize="11.5" Click="BtnCustomProfileScope_Click"/>
+                  </StackPanel>
                   <TextBlock Text="Profile Name" FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,10,0"/>
                   <TextBox x:Name="TxtCustomProfileName" Classes="dark" Watermark="e.g. Cool &amp; Quiet, Max OC"/>
                 </DockPanel>

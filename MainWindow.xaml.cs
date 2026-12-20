@@ -78,6 +78,7 @@ public partial class MainWindow : Window
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
     private string? _selectedDiffGame;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
+    private string? _selectedCustomProfileScope;
 
     public MainWindow(App app)
     {
@@ -820,6 +821,7 @@ public partial class MainWindow : Window
             existing.MaxClockMhz = proposal.MaxClockMhz;
             existing.PowerLimitW = proposal.PowerLimitW;
             existing.MemVfOffsetMhz = proposal.MemVfOffsetMhz;
+            existing.ScopedGame = gameName;
         }
         else
         {
@@ -831,16 +833,17 @@ public partial class MainWindow : Window
                 MaxClockMhz = proposal.MaxClockMhz,
                 PowerLimitW = proposal.PowerLimitW,
                 MemVfOffsetMhz = proposal.MemVfOffsetMhz,
+                ScopedGame = gameName,
             };
             list.Add(existing);
         }
 
         _app.Store.Save();
         RenderSavedCustomProfiles();
-        RenderGamesList();
-        ApplyOverviewProfile(existing.Id);
+        // Scope to this game only & auto-assign it (applies immediately if this game is running; won't interrupt another game!)
+        AssignProfileToGameByTitle(gameName, existing.Id, existing.Name);
         RenderProfileDiffCard(force: true);
-        ShowToast($"Created & applied '{existing.Name}' ({proposal.SummaryBadge}) — play to A/B test it!");
+        ShowToast($"Created '{existing.Name}' for {gameName} only ({proposal.SummaryBadge}) — auto-applies on launch!");
     }
 
     private void RenderSessionHistory()
@@ -1251,9 +1254,14 @@ public partial class MainWindow : Window
         string voltStr = t.VoltageMv > 0 ? $" · {t.VoltageMv:F0} mV" : "";
         SetText(TxtOptimizerDiagnosis, $"{plan.LiveDiagnosis}   ({vfStr}{memStr}{voltStr})");
 
-        var customProfiles = _app.Store.Settings.CustomProfiles;
-        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.OptimizationGoal, customProfiles);
-        bool isCustomActive = customProfiles.Any(c => c.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase));
+        var allCustomProfiles = _app.Store.Settings.CustomProfiles;
+        // Show all global custom profiles + any game-only custom profile when that game is running (or currently active)
+        var visibleCustomProfiles = allCustomProfiles.Where(cp =>
+            !cp.IsGameScoped ||
+            cp.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase) ||
+            (game != null && cp.MatchesGame(game.Name, game.ExeName))).ToList();
+        var forecasts = _app.GameOptimizer.EstimateAllProfiles(t, _app.Nvml, _app.OptimizationGoal, visibleCustomProfiles);
+        bool isCustomActive = allCustomProfiles.Any(c => c.Id.Equals(_app.OptimizationGoal, StringComparison.OrdinalIgnoreCase));
         string activeProf = isCustomActive ? _app.OptimizationGoal : NvmlService.NormalizeProfileId(_app.OptimizationGoal);
 
         // Structural signature only — live Watts/mV update in-place without rebuilding WPF cards!
@@ -2038,6 +2046,70 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetCustomProfileScope(string? scopeGame)
+    {
+        _selectedCustomProfileScope = string.IsNullOrWhiteSpace(scopeGame) ? null : scopeGame.Trim();
+        if (BtnCustomProfileScope != null)
+        {
+            BtnCustomProfileScope.Content = _selectedCustomProfileScope == null
+                ? "All Games ▾"
+                : $"Only: {_selectedCustomProfileScope} ▾";
+            BtnCustomProfileScope.BorderBrush = new SolidColorBrush(_selectedCustomProfileScope == null
+                ? Color.FromRgb(35, 48, 71)
+                : Color.FromRgb(245, 158, 11));
+        }
+    }
+
+    private void BtnCustomProfileScope_Click(object sender, RoutedEventArgs e)
+    {
+        if (ProfileScopeOptionsPanel == null || PopupProfileScope == null) return;
+        ProfileScopeOptionsPanel.Children.Clear();
+
+        void AddOption(string label, string? value)
+        {
+            bool selected = string.Equals(_selectedCustomProfileScope ?? "", value ?? "", StringComparison.OrdinalIgnoreCase);
+            var b = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource("GhostButton"),
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(10, 5, 10, 5),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 1, 0, 1),
+                BorderBrush = new SolidColorBrush(selected ? Color.FromRgb(34, 211, 238) : Colors.Transparent),
+                Background = new SolidColorBrush(selected ? Color.FromRgb(16, 39, 58) : Colors.Transparent),
+                Foreground = new SolidColorBrush(selected ? Color.FromRgb(248, 250, 252) : Color.FromRgb(203, 213, 225)),
+            };
+            b.Click += (_, _) =>
+            {
+                SetCustomProfileScope(value);
+                PopupProfileScope.IsOpen = false;
+            };
+            ProfileScopeOptionsPanel.Children.Add(b);
+        }
+
+        AddOption("All Games (Global)", null);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_app.ActiveGame != null && seen.Add(CustomGpuProfile.NormalizeGameToken(_app.ActiveGame.Name)))
+            AddOption($"Only: {_app.ActiveGame.Name} (Active)", _app.ActiveGame.Name);
+
+        foreach (var g in _app.DiscoveredGames.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (seen.Add(CustomGpuProfile.NormalizeGameToken(g.Name)))
+                AddOption($"Only: {g.Name}", g.Name);
+        }
+
+        foreach (var exe in _app.Store.Settings.Focus.CustomExes)
+        {
+            string disp = CustomGpuProfile.NormalizeGameToken(exe);
+            if (!string.IsNullOrWhiteSpace(disp) && seen.Add(disp))
+                AddOption($"Only: {disp}", disp);
+        }
+
+        PopupProfileScope.IsOpen = true;
+    }
+
     private void BtnSaveCustomProfile_Click(object sender, RoutedEventArgs e)
     {
         CommitAllTuningTextBoxes();
@@ -2058,6 +2130,7 @@ public partial class MainWindow : Window
             existing.MaxClockMhz = (int)Math.Round(SliderClock.Value);
             existing.PowerLimitW = (int)Math.Round(SliderPower.Value);
             existing.MemVfOffsetMhz = (int)Math.Round(SliderMemOffset.Value);
+            existing.ScopedGame = _selectedCustomProfileScope;
         }
         else
         {
@@ -2069,16 +2142,30 @@ public partial class MainWindow : Window
                 MaxClockMhz = (int)Math.Round(SliderClock.Value),
                 PowerLimitW = (int)Math.Round(SliderPower.Value),
                 MemVfOffsetMhz = (int)Math.Round(SliderMemOffset.Value),
+                ScopedGame = _selectedCustomProfileScope,
             };
             list.Add(existing);
         }
 
         _app.Store.Save();
         TxtCustomProfileName.Text = "";
+        string? savedScope = existing.ScopedGame;
+        SetCustomProfileScope(null);
         RenderSavedCustomProfiles();
-        RenderGamesList();
-        ApplyOverviewProfile(existing.Id);
-        ShowToast($"Saved '{existing.Name}' — now pinned on your Overview Undervolting card!");
+        _lastOptimizerSig = "";
+
+        if (!string.IsNullOrWhiteSpace(savedScope))
+        {
+            AssignProfileToGameByTitle(savedScope, existing.Id, existing.Name);
+            UpdateNowPlayingOptimizerUi();
+            ShowToast($"Saved '{existing.Name}' for {savedScope} only — auto-applies on launch!");
+        }
+        else
+        {
+            RenderGamesList();
+            ApplyOverviewProfile(existing.Id);
+            ShowToast($"Saved '{existing.Name}' — now pinned on your Overview Undervolting card!");
+        }
     }
 
     private void DeleteCustomProfile(string profileId)
@@ -2118,9 +2205,10 @@ public partial class MainWindow : Window
                 ToolTip = $"Click to load '{cp.Name}' into sliders ({cp.CoreVfOffsetMhz:+#;-#;0} MHz · {(cp.MaxClockMhz > 0 ? cp.MaxClockMhz + " MHz" : "Uncapped")} · {cp.PowerLimitW}W)",
             };
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            string scopeTag = cp.IsGameScoped ? $" · {cp.ScopedGame} only" : "";
             var lbl = new TextBlock
             {
-                Text = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {(cp.MaxClockMhz > 0 ? cp.MaxClockMhz + "MHz" : "Max")})",
+                Text = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {(cp.MaxClockMhz > 0 ? cp.MaxClockMhz + "MHz" : "Max")}{scopeTag})",
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36)),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -2129,6 +2217,7 @@ public partial class MainWindow : Window
             pill.MouseLeftButtonUp += (_, _) =>
             {
                 TxtCustomProfileName.Text = cp.Name;
+                SetCustomProfileScope(cp.ScopedGame);
                 SliderVfOffset.Value = Math.Clamp(cp.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
                 SliderClock.Value = Math.Clamp(cp.MaxClockMhz, SliderClock.Minimum, SliderClock.Maximum);
                 SliderPower.Value = Math.Clamp(cp.PowerLimitW > 0 ? cp.PowerLimitW : _app.Nvml.PowerDefaultW, SliderPower.Minimum, SliderPower.Maximum);
@@ -3166,15 +3255,13 @@ public partial class MainWindow : Window
 
         // Unified per-game tuning options (every game defaults cleanly to Stock!)
         const string fallbackId = "stock";
-        var choices = new List<(string Id, string Label, Color Accent)>
+        var baseChoices = new List<(string Id, string Label, Color Accent)>
         {
             ("stock", "Stock", Color.FromRgb(226, 232, 240)),
             ("quiet-uv", "Quiet", Color.FromRgb(56, 189, 248)),
             ("balanced-uv", "Balanced", Color.FromRgb(52, 211, 153)),
             ("max-power", "Max Power", Color.FromRgb(167, 139, 250)),
         };
-        foreach (var cp in _app.Store.Settings.CustomProfiles)
-            choices.Add((cp.Id, cp.Name, Color.FromRgb(245, 158, 11)));
 
         WrapPanel BuildProfilePills(string exeKey, string gameName, out bool hasOverride)
         {
@@ -3186,8 +3273,16 @@ public partial class MainWindow : Window
             hasOverride = !string.IsNullOrWhiteSpace(rawCur) && !isOrphanCustom;
             string curId = !hasOverride ? fallbackId : (isCustomCur ? rawCur : NvmlService.NormalizeProfileId(rawCur));
 
+            var rowChoices = new List<(string Id, string Label, Color Accent)>(baseChoices);
+            foreach (var cp in _app.Store.Settings.CustomProfiles)
+            {
+                // Show global custom profiles everywhere, and game-scoped custom profiles ONLY on their matching game!
+                if (cp.MatchesGame(gameName, exeKey) || cp.Id.Equals(curId, StringComparison.OrdinalIgnoreCase))
+                    rowChoices.Add((cp.Id, cp.Name, Color.FromRgb(245, 158, 11)));
+            }
+
             var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            foreach (var ch in choices)
+            foreach (var ch in rowChoices)
             {
                 bool active = ch.Id.Equals(curId, StringComparison.OrdinalIgnoreCase);
                 var btn = new Button

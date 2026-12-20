@@ -159,7 +159,18 @@ public partial class InGameOverlayWindow : Window
 
     private void RenderOverlayProfileDiff()
     {
-        var (game, rows) = _app.ProfileDiff.GetComparison();
+        // Always scope the in-game Alt+E live diff strictly to the currently running game
+        // (never display a previous game's diff while playing a different title!).
+        string? liveGame = _app.ActiveGame?.Name;
+        if (string.IsNullOrWhiteSpace(liveGame) && !string.IsNullOrWhiteSpace(_app.LatestTelemetry.ActivePresentProcess))
+        {
+            string proc = _app.LatestTelemetry.ActivePresentProcess;
+            liveGame = proc.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? proc[..^4] : proc;
+        }
+
+        var (game, rows) = !string.IsNullOrWhiteSpace(liveGame)
+            ? _app.ProfileDiff.GetComparison(gameName: liveGame)
+            : _app.ProfileDiff.GetComparison();
         if (rows.Count < 2)
         {
             if (OvProfileDiffStrip.Visibility != Visibility.Collapsed)

@@ -1139,8 +1139,8 @@ public sealed class ProfileDiffService
     {
         if (!string.IsNullOrWhiteSpace(requestedGame))
         {
-            var exact = _store.Games.FirstOrDefault(g => g.GameName.Equals(requestedGame, StringComparison.OrdinalIgnoreCase));
-            if (exact != null) return exact;
+            // Explicit game requested: never fall back to a different game's diff!
+            return _store.Games.FirstOrDefault(g => g.GameName.Equals(requestedGame, StringComparison.OrdinalIgnoreCase));
         }
 
         if (!string.IsNullOrWhiteSpace(_store.ActiveGameName))

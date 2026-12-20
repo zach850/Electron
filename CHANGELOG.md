@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.6] — 2026-12-19
+### Added
+- **Game-Scoped Custom Profiles (Windows & Linux):** Added `ScopedGame` + **`Apply To: All Games ▾`** picker in Custom Profile Builder. Custom profiles created from the Smart Profile Advisor (e.g. `BF6 Sweet Spot` / `BF6 Max Push`) are automatically scoped and assigned to that single game only — appearing exclusively on that game's row (and on Overview while that game is active) with zero pill clutter on other titles.
+
+### Fixed
+- **In-Game `Alt+E` Live Diff Game Scoping (Windows & Linux):** Scoped the `Alt+E` live A/B diff strictly to the currently running game so switching into a newly played game (with only 1 profile recorded so far) never falls back to showing a previous game's diff.
+
 ## [v1.5.5] — 2026-12-19
 ### Added (Full Linux Parity)
 - **Linux 1-Click In-App Self-Updater & Confirmation Dialog (`Electron.Linux`):** Clicking **`Update vX.Y.Z`** opens a dark Avalonia confirmation modal (`Not Now` / `Update to vX.Y.Z`), downloads `Electron-Linux-x64.tar.gz` with live progress, validates the ELF header, atomically swaps the binary (elevating via `pkexec` only when needed), and relaunches automatically.

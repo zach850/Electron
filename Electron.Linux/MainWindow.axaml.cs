@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     private bool _isUpdating;
     private string? _selectedDiffGame;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
+    private string? _selectedCustomProfileScope;
     private int _perGameTick;
     private int _perGamePolling;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
@@ -737,6 +738,10 @@ public partial class MainWindow : Window
 
         foreach (var cp in _app.Store.Settings.CustomProfiles)
         {
+            bool visibleOnOverview = !cp.IsGameScoped ||
+                cp.Id.Equals(_app.Store.Settings.ActiveProfileId, StringComparison.OrdinalIgnoreCase) ||
+                (_app.PerGameProfiles.IsSessionActive && cp.MatchesGame(_app.PerGameProfiles.ActiveGameName));
+            if (!visibleOnOverview) continue;
             string capStr = cp.MaxClockMhz > 0 ? $"{cp.MaxClockMhz} MHz" : "Uncapped";
             AddCard(cp.Id, cp.Name, $"{cp.CoreVfOffsetMhz:+#;-#;0} • {capStr} • {cp.PowerLimitW}W", "#FBBF24", true);
         }
@@ -1490,6 +1495,41 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetLinuxCustomProfileScope(string? scopeGame)
+    {
+        _selectedCustomProfileScope = string.IsNullOrWhiteSpace(scopeGame) ? null : scopeGame.Trim();
+        if (BtnCustomProfileScope != null)
+        {
+            BtnCustomProfileScope.Content = _selectedCustomProfileScope == null
+                ? "All Games ▾"
+                : $"Only: {_selectedCustomProfileScope} ▾";
+            BtnCustomProfileScope.BorderBrush = BrushHex(_selectedCustomProfileScope == null ? "#233047" : "#F59E0B");
+        }
+    }
+
+    private void BtnCustomProfileScope_Click(object? s, RoutedEventArgs e)
+    {
+        if (BtnCustomProfileScope == null) return;
+        var flyout = new MenuFlyout();
+        void AddOpt(string label, string? val)
+        {
+            var mi = new MenuItem { Header = label };
+            mi.Click += (_, _) => SetLinuxCustomProfileScope(val);
+            flyout.Items.Add(mi);
+        }
+        AddOpt("All Games (Global)", null);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_app.PerGameProfiles.IsSessionActive && !string.IsNullOrWhiteSpace(_app.PerGameProfiles.ActiveGameName) &&
+            seen.Add(CustomGpuProfile.NormalizeGameToken(_app.PerGameProfiles.ActiveGameName)))
+            AddOpt($"Only: {_app.PerGameProfiles.ActiveGameName} (Active)", _app.PerGameProfiles.ActiveGameName);
+        foreach (var g in _games.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (seen.Add(CustomGpuProfile.NormalizeGameToken(g.Name)))
+                AddOpt($"Only: {g.Name}", g.Name);
+        }
+        flyout.ShowAt(BtnCustomProfileScope);
+    }
+
     private void BtnSaveCustomProfile_Click(object? s, RoutedEventArgs e)
     {
         CommitAllCustomTuningBoxes();
@@ -1506,6 +1546,7 @@ public partial class MainWindow : Window
             ex.CoreVfOffsetMhz = (int)Math.Round(SliderVfOffset.Value);
             ex.MaxClockMhz = (int)Math.Round(SliderClockCap.Value);
             ex.PowerLimitW = (int)Math.Round(SliderPowerLimit.Value);
+            ex.ScopedGame = _selectedCustomProfileScope;
         }
         else
         {
@@ -1516,22 +1557,50 @@ public partial class MainWindow : Window
                 CoreVfOffsetMhz = (int)Math.Round(SliderVfOffset.Value),
                 MaxClockMhz = (int)Math.Round(SliderClockCap.Value),
                 PowerLimitW = (int)Math.Round(SliderPowerLimit.Value),
+                ScopedGame = _selectedCustomProfileScope,
             };
             list.Add(ex);
         }
         _app.Store.Save();
         TxtCustomProfileName.Text = "";
+        string? savedScope = ex.ScopedGame;
+        SetLinuxCustomProfileScope(null);
         RenderSavedCustomProfiles();
-        var res = _app.Gpu.ApplyProfile(ex.Id, list);
-        if (res.Ok)
+
+        if (!string.IsNullOrWhiteSpace(savedScope))
         {
-            _app.Store.Settings.ActiveProfileId = ex.Id;
-            _app.Store.Save();
-            _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
+            var matched = _games.FirstOrDefault(g => ex.MatchesGame(g.Name));
+            if (matched != null)
+                _app.PerGameProfiles.SetAssignedProfileId(matched, ex.Id);
+
+            bool activeMatch = _app.PerGameProfiles.IsSessionActive && ex.MatchesGame(_app.PerGameProfiles.ActiveGameName);
+            if (activeMatch)
+            {
+                var res = _app.Gpu.ApplyProfile(ex.Id, list);
+                if (res.Ok)
+                {
+                    _app.Store.Settings.ActiveProfileId = ex.Id;
+                    _app.Store.Save();
+                    _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
+                }
+            }
+            RenderProfilesGrid();
+            RenderGamesList();
+            ShowToast($"Saved '{ex.Name}' for {savedScope} only — auto-applies on launch!");
         }
-        RenderProfilesGrid();
-        RenderGamesList();
-        ShowToast(res.Ok ? $"Saved & applied '{ex.Name}'!" : $"Saved '{ex.Name}' ({res.Message})", !res.Ok);
+        else
+        {
+            var res = _app.Gpu.ApplyProfile(ex.Id, list);
+            if (res.Ok)
+            {
+                _app.Store.Settings.ActiveProfileId = ex.Id;
+                _app.Store.Save();
+                _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
+            }
+            RenderProfilesGrid();
+            RenderGamesList();
+            ShowToast(res.Ok ? $"Saved & applied '{ex.Name}'!" : $"Saved '{ex.Name}' ({res.Message})", !res.Ok);
+        }
     }
 
     private void BtnApplyCustomProfile_Click(object? s, RoutedEventArgs e)
@@ -1556,9 +1625,10 @@ public partial class MainWindow : Window
         SavedCustomProfilesPanel.Children.Clear();
         foreach (var cp in _app.Store.Settings.CustomProfiles.ToList())
         {
+            string scopeTag = cp.IsGameScoped ? $" · {cp.ScopedGame} only" : "";
             var pill = new Button
             {
-                Content = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {cp.PowerLimitW}W)",
+                Content = $"{cp.Name} ({cp.CoreVfOffsetMhz:+#;-#;0} / {cp.PowerLimitW}W{scopeTag})",
                 Margin = new Thickness(0, 0, 6, 6),
                 BorderBrush = BrushHex("#78440F"),
                 Foreground = BrushHex("#FBBF24"),
@@ -1567,6 +1637,7 @@ public partial class MainWindow : Window
             pill.Click += (_, _) =>
             {
                 TxtCustomProfileName.Text = cp.Name;
+                SetLinuxCustomProfileScope(cp.ScopedGame);
                 SliderVfOffset.Value = Math.Clamp(cp.CoreVfOffsetMhz, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
                 SliderClockCap.Value = Math.Clamp(cp.MaxClockMhz, SliderClockCap.Minimum, SliderClockCap.Maximum);
                 SliderPowerLimit.Value = Math.Clamp(cp.PowerLimitW, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
@@ -1991,7 +2062,7 @@ public partial class MainWindow : Window
                         Foreground = BrushHex(hex),
                     };
                     createBtn.Classes.Add("ghost");
-                    createBtn.Click += (_, _) => CreateAndTryLinuxCustomProfile(capP);
+                    createBtn.Click += (_, _) => CreateAndTryLinuxCustomProfile(game, capP);
                     actionRow.Children.Add(createBtn);
                 }
 
@@ -2012,7 +2083,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CreateAndTryLinuxCustomProfile(LinuxProfileDiffService.ProposedCustomProfile proposal)
+    private void CreateAndTryLinuxCustomProfile(string gameName, LinuxProfileDiffService.ProposedCustomProfile proposal)
     {
         var list = _app.Store.Settings.CustomProfiles;
         var ex = list.FirstOrDefault(p => p.Name.Equals(proposal.Name, StringComparison.OrdinalIgnoreCase));
@@ -2022,6 +2093,7 @@ public partial class MainWindow : Window
             ex.MaxClockMhz = proposal.MaxClockMhz;
             ex.PowerLimitW = proposal.PowerLimitW;
             ex.MemVfOffsetMhz = proposal.MemVfOffsetMhz;
+            ex.ScopedGame = gameName;
         }
         else
         {
@@ -2033,26 +2105,34 @@ public partial class MainWindow : Window
                 MaxClockMhz = proposal.MaxClockMhz,
                 PowerLimitW = proposal.PowerLimitW,
                 MemVfOffsetMhz = proposal.MemVfOffsetMhz,
+                ScopedGame = gameName,
             };
             list.Add(ex);
         }
 
         _app.Store.Save();
         RenderSavedCustomProfiles();
-        var res = _app.Gpu.ApplyProfile(ex.Id, list);
-        if (res.Ok)
+
+        var matched = _games.FirstOrDefault(g => ex.MatchesGame(g.Name));
+        if (matched != null)
+            _app.PerGameProfiles.SetAssignedProfileId(matched, ex.Id);
+
+        bool activeMatch = _app.PerGameProfiles.IsSessionActive && ex.MatchesGame(_app.PerGameProfiles.ActiveGameName);
+        if (activeMatch)
         {
-            _app.Store.Settings.ActiveProfileId = ex.Id;
-            _app.Store.Save();
-            _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
-            SyncCustomSlidersToProfile(ex.Id);
+            var res = _app.Gpu.ApplyProfile(ex.Id, list);
+            if (res.Ok)
+            {
+                _app.Store.Settings.ActiveProfileId = ex.Id;
+                _app.Store.Save();
+                _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
+                SyncCustomSlidersToProfile(ex.Id);
+            }
         }
         RenderProfilesGrid();
         RenderGamesList();
         RenderProfileDiffCard(force: true);
-        ShowToast(res.Ok
-            ? $"Created & applied '{ex.Name}' ({proposal.SummaryBadge})!"
-            : $"Created '{ex.Name}' ({res.Message})", !res.Ok);
+        ShowToast($"Created '{ex.Name}' for {gameName} only ({proposal.SummaryBadge}) — auto-applies on launch!");
     }
 
     private void RenderGamesList()
@@ -2082,7 +2162,10 @@ public partial class MainWindow : Window
                 ("max-power", "Max Power", "#A78BFA"),
             };
             foreach (var cp in _app.Store.Settings.CustomProfiles)
-                choices.Add((cp.Id, cp.Name, "#F59E0B"));
+            {
+                if (cp.MatchesGame(g.Name) || cp.Id.Equals(curProf, StringComparison.OrdinalIgnoreCase))
+                    choices.Add((cp.Id, cp.Name, "#F59E0B"));
+            }
 
             var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             foreach (var ch in choices)

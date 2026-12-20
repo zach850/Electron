@@ -62,6 +62,31 @@ public sealed class CustomGpuProfile
     public int MaxClockMhz { get; set; }
     public int PowerLimitW { get; set; }
     public int MemVfOffsetMhz { get; set; }
+    /// <summary>When set (e.g. "Battlefield 6"), this custom profile only applies to that game.</summary>
+    public string? ScopedGame { get; set; }
+
+    public bool IsGameScoped => !string.IsNullOrWhiteSpace(ScopedGame);
+
+    public bool MatchesGame(string? gameName, string? exeName = null)
+    {
+        if (!IsGameScoped) return true;
+        string normScope = NormalizeGameToken(ScopedGame!);
+        if (!string.IsNullOrWhiteSpace(gameName) &&
+            NormalizeGameToken(gameName).Equals(normScope, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(exeName) &&
+            NormalizeGameToken(exeName).Equals(normScope, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    public static string NormalizeGameToken(string s)
+    {
+        string clean = s.Replace("™", "").Replace("®", "").Replace("©", "").Trim();
+        if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            clean = clean[..^4].Trim();
+        return clean;
+    }
 }
 
 public sealed class FanCurveConfig

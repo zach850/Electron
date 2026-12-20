@@ -64,21 +64,22 @@ public sealed class GameOptimizerService
         ActiveGameInfo? activeGame)
     {
         if (string.IsNullOrWhiteSpace(gameName)) return null;
+        string normTarget = CustomGpuProfile.NormalizeGameToken(gameName);
 
         if (activeGame != null &&
-            activeGame.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase) &&
+            CustomGpuProfile.NormalizeGameToken(activeGame.Name).Equals(normTarget, StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(activeGame.ExeName))
             return activeGame.ExeName;
 
         var libMatch = library.FirstOrDefault(g =>
-            g.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase) &&
+            CustomGpuProfile.NormalizeGameToken(g.Name).Equals(normTarget, StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(g.ExeName));
         if (libMatch?.ExeName != null)
             return libMatch.ExeName;
 
         foreach (var kv in KnownGames)
         {
-            if (kv.Value.Title.Equals(gameName, StringComparison.OrdinalIgnoreCase))
+            if (CustomGpuProfile.NormalizeGameToken(kv.Value.Title).Equals(normTarget, StringComparison.OrdinalIgnoreCase))
                 return kv.Key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? kv.Key : kv.Key + ".exe";
         }
 
