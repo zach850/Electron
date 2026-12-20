@@ -39,19 +39,19 @@ public static class LinuxDaemonClient
             return _cachedAvail;
 
         _lastAvailCheckUtc = DateTime.UtcNow;
-        if (!File.Exists(SocketPath))
+        if (!Path.Exists(SocketPath))
         {
             _cachedAvail = false;
             return false;
         }
-        var r = Call("ping", timeoutMs: 700);
+        var r = Call("ping", timeoutMs: 1200);
         _cachedAvail = r.Ok;
         return _cachedAvail;
     }
 
     public static (bool Ok, string Message) Call(string cmd, object? args = null, int timeoutMs = 4000)
     {
-        if (!OperatingSystem.IsLinux() || !File.Exists(SocketPath))
+        if (!OperatingSystem.IsLinux() || !Path.Exists(SocketPath))
             return (false, "Electron background tuning daemon is not running.");
 
         try
@@ -166,13 +166,13 @@ public static class LinuxDaemonClient
             if (p.ExitCode != 0)
                 return (false, $"Daemon install failed: {(string.IsNullOrEmpty(stderr) ? $"exit {p.ExitCode}" : stderr)}");
 
-            // Wait up to 6s for daemon socket to come online
-            var deadline = DateTime.UtcNow.AddSeconds(6);
+            // Wait up to 15s for first-time single-file extraction + daemon socket startup
+            var deadline = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < deadline)
             {
                 if (IsAvailable(forceCheck: true))
                     return (true, "Background Tuning Daemon active! Zero password prompts on future launches.");
-                Thread.Sleep(150);
+                Thread.Sleep(200);
             }
             return (false, "Daemon service started, but socket did not respond yet. Check: systemctl status electron-daemon");
         }

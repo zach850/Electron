@@ -115,6 +115,8 @@ internal sealed class Program
         foreach (var it in health.Items)
             Console.WriteLine($"  [{it.Status.ToUpperInvariant(),-7}] {it.Title}: {it.CurrentValue}");
         Console.WriteLine($"Games Found : {games.Count} games, {ues.Count} Proton UE configs | hwmon fans={fans.GetChannelsSnapshot().Count}");
+        var daemonPing = LinuxDaemonClient.Call("ping", timeoutMs: 1200);
+        Console.WriteLine($"Daemon IPC  : Available={LinuxDaemonClient.IsAvailable(forceCheck: true)} ({(daemonPing.Ok ? daemonPing.Message : "not running")})");
         return 0;
     }
 
