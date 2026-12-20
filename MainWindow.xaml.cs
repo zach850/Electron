@@ -1678,7 +1678,7 @@ public partial class MainWindow : Window
     private void BtnAdminElevate_Click(object sender, RoutedEventArgs e) => _app.RestartAsAdministrator();
     private async void BtnUpdateAvailable_Click(object sender, RoutedEventArgs e)
     {
-        await RunInAppUpdateAsync(_latestUpdate);
+        await RunInAppUpdateAsync(_latestUpdate, confirmBeforeInstall: true);
     }
 
     private void BtnTopHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
@@ -1697,22 +1697,103 @@ public partial class MainWindow : Window
         BtnCheckUpdatesNow.IsEnabled = false;
         BtnCheckUpdatesNow.Content = "Checking...";
         var upd = await UpdateCheckService.CheckOnceAsync();
+        BtnCheckUpdatesNow.IsEnabled = true;
+        BtnCheckUpdatesNow.Content = "Check for Updates";
         if (upd.HasUpdate)
         {
             _latestUpdate = upd;
             BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
             BtnUpdateAvailable.Visibility = Visibility.Visible;
-            await RunInAppUpdateAsync(upd);
+            if (ConfirmInstallUpdate(upd))
+            {
+                await RunInAppUpdateAsync(upd, confirmBeforeInstall: false);
+            }
+            else
+            {
+                ShowToast($"Update {upd.LatestTag} ready — click 'Update {upd.LatestTag}' in the top bar anytime.");
+            }
         }
         else
         {
-            BtnCheckUpdatesNow.IsEnabled = true;
-            BtnCheckUpdatesNow.Content = "Check for Updates";
             ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
         }
     }
 
-    private async Task RunInAppUpdateAsync(UpdateInfo? prechecked)
+    private bool ConfirmInstallUpdate(UpdateInfo upd)
+    {
+        bool confirmed = false;
+        var dlg = new Window
+        {
+            Owner = this,
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            WindowStyle = WindowStyle.None,
+            AllowsTransparency = true,
+            Background = Brushes.Transparent,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+
+        var card = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(13, 19, 34)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(20),
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"Install Electron {upd.LatestTag}?",
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Color.FromRgb(248, 250, 252)),
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = $"A newer version ({upd.LatestTag}) is available. You're currently on v{UpdateCheckService.CurrentVersion}.\n\nElectron will download the update, install it in place, and restart automatically. All profiles, fan curves, and settings stay saved.",
+            FontSize = 12.5,
+            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 18),
+        });
+
+        var btnRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var cancelBtn = new Button
+        {
+            Content = "Not Now",
+            Style = (Style)FindResource("GhostButton"),
+            Padding = new Thickness(14, 7, 14, 7),
+            Margin = new Thickness(0, 0, 8, 0),
+            IsCancel = true,
+        };
+        cancelBtn.Click += (_, _) => { confirmed = false; dlg.Close(); };
+
+        var installBtn = new Button
+        {
+            Content = $"Update to {upd.LatestTag}",
+            Style = (Style)FindResource("PrimaryButton"),
+            Padding = new Thickness(14, 7, 14, 7),
+            IsDefault = true,
+        };
+        installBtn.Click += (_, _) => { confirmed = true; dlg.Close(); };
+
+        btnRow.Children.Add(cancelBtn);
+        btnRow.Children.Add(installBtn);
+        stack.Children.Add(btnRow);
+        card.Child = stack;
+        dlg.Content = card;
+        dlg.ShowDialog();
+        return confirmed;
+    }
+
+    private async Task RunInAppUpdateAsync(UpdateInfo? prechecked, bool confirmBeforeInstall = true)
     {
         if (_isUpdating) return;
         _isUpdating = true;
@@ -1736,6 +1817,9 @@ public partial class MainWindow : Window
             }
 
             _latestUpdate = upd;
+            if (confirmBeforeInstall && !ConfirmInstallUpdate(upd))
+                return;
+
             ShowToast($"Downloading Electron {upd.LatestTag}...");
 
             var res = await UpdateCheckService.DownloadAndApplyUpdateAsync(upd, status =>
