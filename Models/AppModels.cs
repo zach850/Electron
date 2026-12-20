@@ -306,19 +306,47 @@ public sealed class GameSessionRecord
     public int DurationSeconds { get; init; }
     public double AvgFps { get; init; }
     public double OnePercentLowFps { get; init; }
+    public double ZeroPointOnePctLowFps { get; init; }
     public double AvgFrametimeMs { get; init; }
     public double AvgGpuTempC { get; init; }
     public int MaxGpuTempC { get; init; }
     public double MaxHotspotC { get; init; }
     public double AvgPowerW { get; init; }
     public double AvgVoltageMv { get; init; }
+    public int AvgClockMhz { get; init; }
     public int StutterCount { get; init; }
     public int CpuStutters { get; init; }
     public int GpuStutters { get; init; }
     public int VramStutters { get; init; }
     public double WorstSpikeMs { get; init; }
     public string StutterDiagnosis { get; init; } = "Smooth — no stutters detected";
+    /// <summary>24-bucket downsampled FPS timeline across the match (~96 bytes).</summary>
+    public List<int> FpsSparkline { get; init; } = new();
+    /// <summary>Bucket indices (0..23) where frametime hitches occurred.</summary>
+    public List<int> HitchBuckets { get; init; } = new();
     public double EnergyWh => Math.Round(AvgPowerW * (DurationSeconds / 3600.0), 2);
+}
+
+public sealed class SiliconCalibrationResult
+{
+    public bool IsCalibrated { get; set; }
+    public string GpuName { get; set; } = "";
+    public string SiliconGrade { get; set; } = "Standard"; // Platinum | Gold | Silver | Standard
+    public int SafeMaxVfOffsetMhz { get; set; }
+    public int RecommendedCapMhz { get; set; }
+    public int KneeVoltageMv { get; set; }
+    public int StepsCompleted { get; set; }
+    public DateTime CalibratedAtUtc { get; set; }
+    public string Summary { get; set; } = "";
+}
+
+public sealed class PerGameExtraSettings
+{
+    /// <summary>"" = Keep Current | "auto" | "silent" | "balanced" | "cool"</summary>
+    public string FanPreset { get; set; } = "";
+    /// <summary>0 = Keep Current / Uncapped, else target FPS cap (e.g. 120, 144, 240, 357).</summary>
+    public int FpsCap { get; set; }
+    public bool HasAnyOverride => !string.IsNullOrWhiteSpace(FanPreset) || FpsCap > 0;
 }
 
 public sealed class CustomGpuProfile

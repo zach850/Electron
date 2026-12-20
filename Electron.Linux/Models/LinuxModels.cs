@@ -200,11 +200,53 @@ public sealed class LinuxHardwareSpecs
     public double RamTotalGb { get; init; }
 }
 
+public sealed class LinuxSiliconCalibrationResult
+{
+    public bool IsCalibrated { get; set; }
+    public string GpuName { get; set; } = "";
+    public string SiliconGrade { get; set; } = "Standard";
+    public int SafeMaxVfOffsetMhz { get; set; } // +MHz NVIDIA, -mV AMD
+    public int RecommendedCapMhz { get; set; }
+    public int KneeVoltageMv { get; set; }
+    public int StepsCompleted { get; set; }
+    public DateTime CalibratedAtUtc { get; set; }
+    public string Summary { get; set; } = "";
+}
+
+public sealed class LinuxPerGameExtraSettings
+{
+    public string FanPreset { get; set; } = ""; // "" | "auto" | "silent" | "balanced" | "cool"
+    public int FpsCap { get; set; } // 0 = Default
+    public bool HasAnyOverride => !string.IsNullOrWhiteSpace(FanPreset) || FpsCap > 0;
+}
+
+public sealed class LinuxGameSessionRecord
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N")[..8];
+    public string GameName { get; init; } = "";
+    public string GpuProfile { get; init; } = "Stock";
+    public DateTime StartedAt { get; init; } = DateTime.Now;
+    public DateTime EndedAt { get; init; } = DateTime.Now;
+    public int DurationSeconds { get; init; }
+    public double AvgFps { get; init; }
+    public double AvgPowerW { get; init; }
+    public double AvgTempC { get; init; }
+    public int MaxTempC { get; init; }
+    public int AvgClockMhz { get; init; }
+    public int HitchCount { get; init; }
+    public string StutterSummary { get; init; } = "";
+    public List<int> FpsSparkline { get; init; } = new();
+    public List<int> HitchBuckets { get; init; } = new();
+}
+
 public sealed class LinuxAppSettings
 {
     public string ActiveProfileId { get; set; } = "stock";
     public List<CustomGpuProfile> CustomProfiles { get; set; } = new();
     public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LinuxPerGameExtraSettings> PerGameExtras { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public LinuxSiliconCalibrationResult SiliconCalibration { get; set; } = new();
+    public List<LinuxGameSessionRecord> RecentSessions { get; set; } = new();
     public FanCurveConfig GpuFanCurve { get; set; } = new();
     public PcFanConfig PcFans { get; set; } = new();
     public MangoHudSettings MangoHud { get; set; } = new();

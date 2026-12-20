@@ -80,6 +80,8 @@ public partial class MainWindow : Window
     private string? _selectedAdvisorGoal;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
+    private string? _expandedGameExtrasKey;
+    private bool _draggingVfCurve;
 
     public MainWindow(App app)
     {
@@ -119,7 +121,16 @@ public partial class MainWindow : Window
         {
             PopulateSmartUndervoltCards();
             RefreshWatchdogStatusLabel();
+            RefreshCalibratorUi();
             ShowToast(msg, isError: false);
+        });
+        _app.Calibrator.StateChanged += () => Dispatcher.BeginInvoke(RefreshCalibratorUi);
+        _app.Calibrator.CalibrationCompleted += res => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshCalibratorUi();
+            RenderProfileDiffCard(force: true);
+            RenderVfCurveGraph(_app.LatestTelemetry);
+            ShowToast($"Silicon calibrated: {res.Summary}");
         });
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         Deactivated += (_, _) => CancelHotkeyRecordingIfActive();
@@ -980,8 +991,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        foreach (var s in _app.SessionLogger.History.Take(8))
+        var history = _app.SessionLogger.History;
+        for (int idx = 0; idx < Math.Min(8, history.Count); idx++)
         {
+            var s = history[idx];
+            var prevSameGame = history.Skip(idx + 1).FirstOrDefault(p =>
+                FormatSessionGameName(p.GameName).Equals(FormatSessionGameName(s.GameName), StringComparison.OrdinalIgnoreCase) &&
+                p.AvgFps > 0);
+
             var row = new Border
             {
                 Background = new SolidColorBrush(Color.FromRgb(10, 15, 26)),
@@ -992,19 +1009,119 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 0, 7),
             };
             var dp = new DockPanel();
-            var left = new StackPanel();
-            left.Children.Add(new TextBlock
+
+            // Right: vs. Last Match delta pill + duration/date
+            var rightStack = new StackPanel
             {
-                Text = $"{FormatSessionGameName(s.GameName)}  •  {FormatSessionProfileName(s.GpuProfile)}",
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(12, 0, 0, 0),
+            };
+            if (prevSameGame != null && s.AvgFps > 0)
+            {
+                double fpsD = Math.Round(s.AvgFps - prevSameGame.AvgFps, 0);
+                double wD = Math.Round(s.AvgPowerW - prevSameGame.AvgPowerW, 0);
+                var deltaParts = new List<string>();
+                if (Math.Abs(fpsD) >= 1) deltaParts.Add($"{fpsD:+0;-0} FPS");
+                if (Math.Abs(wD) >= 3) deltaParts.Add($"{wD:+0;-0}W");
+                if (deltaParts.Count > 0)
+                {
+                    bool good = fpsD >= 0 && wD <= 5;
+                    var col = good ? Color.FromRgb(52, 211, 153) : Color.FromRgb(251, 113, 133);
+                    var pill = MakePill($"vs last: {string.Join(" · ", deltaParts)}", col, good ? Color.FromRgb(14, 46, 39) : Color.FromRgb(54, 15, 25));
+                    pill.HorizontalAlignment = HorizontalAlignment.Right;
+                    pill.Margin = new Thickness(0, 0, 0, 3);
+                    rightStack.Children.Add(pill);
+                }
+            }
+            rightStack.Children.Add(new TextBlock
+            {
+                Text = $"{s.DurationSeconds / 60}m {s.DurationSeconds % 60}s  •  {s.StartedAt:MMM d, h:mm tt}",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+            });
+            DockPanel.SetDock(rightStack, Dock.Right);
+            dp.Children.Add(rightStack);
+
+            // Middle-right: Compact 24-bucket FPS sparkline + amber hitch ticks
+            if (s.FpsSparkline != null && s.FpsSparkline.Count >= 3)
+            {
+                const double sw = 116, sh = 28;
+                var sparkCanvas = new Canvas
+                {
+                    Width = sw,
+                    Height = sh,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(12, 0, 4, 0),
+                    ToolTip = $"Match FPS Timeline ({s.FpsSparkline.Min()}–{s.FpsSparkline.Max()} FPS · amber dots = hitches)",
+                };
+                int minV = Math.Max(0, s.FpsSparkline.Min() - 5);
+                int maxV = Math.Max(minV + 10, s.FpsSparkline.Max() + 5);
+                var pts = new PointCollection();
+                for (int i = 0; i < s.FpsSparkline.Count; i++)
+                {
+                    double x = (i / (double)(s.FpsSparkline.Count - 1)) * sw;
+                    double y = sh - ((s.FpsSparkline[i] - minV) / (double)(maxV - minV)) * (sh - 6) - 3;
+                    pts.Add(new Point(x, y));
+                }
+                sparkCanvas.Children.Add(new System.Windows.Shapes.Polyline
+                {
+                    Points = pts,
+                    Stroke = new SolidColorBrush(Color.FromRgb(34, 211, 238)),
+                    StrokeThickness = 1.6,
+                    StrokeLineJoin = PenLineJoin.Round,
+                });
+                if (s.HitchBuckets != null)
+                {
+                    foreach (int bi in s.HitchBuckets)
+                    {
+                        if (bi < 0 || bi >= pts.Count) continue;
+                        var dot = new System.Windows.Shapes.Ellipse
+                        {
+                            Width = 5,
+                            Height = 5,
+                            Fill = new SolidColorBrush(Color.FromRgb(251, 191, 36)),
+                        };
+                        Canvas.SetLeft(dot, pts[bi].X - 2.5);
+                        Canvas.SetTop(dot, pts[bi].Y - 2.5);
+                        sparkCanvas.Children.Add(dot);
+                    }
+                }
+                var sparkWrap = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(9, 13, 22)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(24, 34, 52)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(5, 3, 5, 3),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = sparkCanvas,
+                };
+                DockPanel.SetDock(sparkWrap, Dock.Right);
+                dp.Children.Add(sparkWrap);
+            }
+
+            // Left: Game, Profile, Metrics & compact Stutter tag
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            head.Children.Add(new TextBlock
+            {
+                Text = FormatSessionGameName(s.GameName),
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 8, 0),
             });
-            string fpsPart = s.AvgFps > 0 ? $"{s.AvgFps:F0} FPS (1% {s.OnePercentLowFps:F0})  •  " : "";
-            string voltPart = s.AvgVoltageMv > 0 ? $"  •  {s.AvgVoltageMv:F0} mV" : "";
+            head.Children.Add(MakePill(FormatSessionProfileName(s.GpuProfile), Color.FromRgb(56, 189, 248), Color.FromRgb(14, 38, 56)));
+            left.Children.Add(head);
+
+            string low01 = s.ZeroPointOnePctLowFps > 0 ? $" · 0.1% {s.ZeroPointOnePctLowFps:F0}" : "";
+            string fpsPart = s.AvgFps > 0 ? $"{s.AvgFps:F0} FPS (1% {s.OnePercentLowFps:F0}{low01}) · " : "";
+            string voltPart = s.AvgVoltageMv > 0 ? $" · {s.AvgVoltageMv:F0} mV" : "";
             left.Children.Add(new TextBlock
             {
-                Text = $"{fpsPart}Avg {s.AvgPowerW:F0}W  •  Max {s.MaxGpuTempC}°C (HS {s.MaxHotspotC:F0}°C){voltPart}",
-                FontSize = 11.5,
+                Text = $"{fpsPart}{s.AvgPowerW:F0}W · Max {s.MaxGpuTempC}°C{voltPart}",
+                FontSize = 11.2,
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
                 Margin = new Thickness(0, 2, 0, 0),
             });
@@ -1012,27 +1129,15 @@ public partial class MainWindow : Window
             {
                 left.Children.Add(new TextBlock
                 {
-                    Text = $"Stutter Report: {s.StutterDiagnosis}",
-                    FontSize = 11,
+                    Text = s.StutterDiagnosis,
+                    FontSize = 10.8,
                     Foreground = s.StutterCount == 0
                         ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
                         : new SolidColorBrush(Color.FromRgb(251, 191, 36)),
                     Margin = new Thickness(0, 2, 0, 0),
                 });
             }
-            DockPanel.SetDock(left, Dock.Left);
             dp.Children.Add(left);
-
-            var right = new TextBlock
-            {
-                Text = $"{s.DurationSeconds / 60}m {s.DurationSeconds % 60}s  •  {s.StartedAt:MMM d, h:mm tt}",
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            DockPanel.SetDock(right, Dock.Right);
-            dp.Children.Add(right);
             row.Child = dp;
             SessionsHistoryPanel.Children.Add(row);
         }
@@ -1621,15 +1726,173 @@ public partial class MainWindow : Window
             TxtSettingsVersion.Text = $"Electron v{UpdateCheckService.CurrentVersion}";
             RefreshWatchdogStatusLabel();
         }
-        if (tab == "undervolt") RenderVfCurveGraph(_app.LatestTelemetry);
+        if (tab == "undervolt")
+        {
+            RefreshCalibratorUi();
+            RenderVfCurveGraph(_app.LatestTelemetry);
+        }
+    }
+
+    // ==================== SILICON AUTO-CALIBRATOR & INTERACTIVE V/F CURVE ====================
+    private void RefreshCalibratorUi()
+    {
+        if (TxtCalibratorStatus == null || BtnAutoCalibrate == null) return;
+        var cal = _app.Calibrator;
+        var saved = _app.Store.Settings.SiliconCalibration;
+
+        if (cal.IsRunning)
+        {
+            TxtSiliconGrade.Text = cal.IsWaitingForLoad ? "ARMED" : $"{cal.ProgressPercent}%";
+            TxtSiliconGrade.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            BadgeSiliconGrade.BorderBrush = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            TxtCalibratorStatus.Text = cal.StatusText;
+            BtnAutoCalibrate.Content = cal.CompletedStepCount > 0 ? "Stop & Save" : "Running...";
+            BtnAutoCalibrate.IsEnabled = cal.CompletedStepCount > 0;
+            BtnCalibrateCancel.Visibility = Visibility.Visible;
+            BtnCalibrateFromData.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BtnCalibrateCancel.Visibility = Visibility.Collapsed;
+        BtnAutoCalibrate.IsEnabled = true;
+
+        if (saved != null && saved.IsCalibrated)
+        {
+            Color gCol = saved.SiliconGrade switch
+            {
+                "Platinum" => Color.FromRgb(167, 139, 250),
+                "Gold" => Color.FromRgb(52, 211, 153),
+                "Silver" => Color.FromRgb(56, 189, 248),
+                _ => Color.FromRgb(148, 163, 184),
+            };
+            TxtSiliconGrade.Text = saved.SiliconGrade.ToUpperInvariant();
+            TxtSiliconGrade.Foreground = new SolidColorBrush(gCol);
+            BadgeSiliconGrade.BorderBrush = new SolidColorBrush(gCol);
+            TxtCalibratorStatus.Text = saved.Summary;
+            BtnAutoCalibrate.Content = "Re-Calibrate";
+            BtnCalibrateFromData.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            TxtSiliconGrade.Text = "SILICON";
+            TxtSiliconGrade.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            BadgeSiliconGrade.BorderBrush = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            TxtCalibratorStatus.Text = "Auto-Calibrate maps your GPU's exact safe V/F ceiling during gameplay.";
+            BtnAutoCalibrate.Content = "Auto-Calibrate";
+            bool hasExistingData = _app.ProfileDiff.FindEmpiricalVfKnee() != null ||
+                                   _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz > 0;
+            BtnCalibrateFromData.Visibility = hasExistingData ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void BtnAutoCalibrate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_app.Calibrator.IsRunning)
+        {
+            var saved = _app.Calibrator.StopAndSaveEarly();
+            ShowToast(saved != null ? $"Saved calibration: {saved.Summary}" : "Calibration stopped.");
+            RefreshCalibratorUi();
+            return;
+        }
+
+        var res = _app.Calibrator.Start();
+        ShowToast(res.Message, !res.Ok);
+        RefreshCalibratorUi();
+    }
+
+    private void BtnCalibrateCancel_Click(object sender, RoutedEventArgs e)
+    {
+        _app.Calibrator.Cancel(restoreStock: true);
+        ShowToast("Calibration cancelled — restored Stock.");
+        RefreshCalibratorUi();
+    }
+
+    private void BtnCalibrateFromData_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _app.Calibrator.TryCalibrateFromExistingTelemetry();
+        if (res != null)
+        {
+            RefreshCalibratorUi();
+            RenderProfileDiffCard(force: true);
+            RenderVfCurveGraph(_app.LatestTelemetry);
+            ShowToast($"Calibrated instantly from telemetry: {res.Summary}");
+        }
+        else
+        {
+            ShowToast("Play one match first or click Auto-Calibrate.", isError: true);
+        }
+    }
+
+    private void VfCurveCanvas_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _draggingVfCurve = true;
+        VfCurveCanvas.CaptureMouse();
+        ApplyVfCurveDrag(e.GetPosition(VfCurveCanvas));
+    }
+
+    private void VfCurveCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_draggingVfCurve) return;
+        ApplyVfCurveDrag(e.GetPosition(VfCurveCanvas));
+    }
+
+    private void VfCurveCanvas_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_draggingVfCurve) return;
+        _draggingVfCurve = false;
+        VfCurveCanvas.ReleaseMouseCapture();
+        ApplyVfCurveDrag(e.GetPosition(VfCurveCanvas));
+        ShowToast($"Curve target set: {(int)SliderVfOffset.Value:+#;-#;0} MHz V/F · {(int)SliderClock.Value} MHz Cap — click Apply Only or Save.");
+    }
+
+    private void ApplyVfCurveDrag(Point pos)
+    {
+        double w = VfCurveCanvas.ActualWidth > 20 ? VfCurveCanvas.ActualWidth : 820;
+        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 122;
+        var t = _app.LatestTelemetry;
+
+        double minV = 700, maxV = 1100;
+        double maxF = Math.Max(2200, (t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050) + 150);
+        double minF = 200;
+
+        double xNorm = Math.Clamp(pos.X / w, 0, 1);
+        double yNorm = Math.Clamp((h - 8 - pos.Y) / (h - 14), 0, 1);
+
+        int targetMv = (int)Math.Round(minV + xNorm * (maxV - minV));
+        int rawClock = (int)(Math.Round((minF + yNorm * (maxF - minF)) / 15.0) * 15);
+        int targetClock = (int)Math.Clamp(rawClock, Math.Max(1200, SliderClock.Minimum), SliderClock.Maximum);
+
+        // Estimate stock curve clock at targetMv anchored to GPU's stock max boost (~1075 mV)
+        int stockPeak = _app.Nvml.GetSmartUndervoltRecommendation().StockMaxBoostMhz;
+        if (stockPeak <= 0) stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050;
+        double stockAtTargetMv = stockPeak - ((1075.0 - targetMv) * 1.85);
+        int rawVf = (int)(Math.Round((targetClock - stockAtTargetMv) / 15.0) * 15);
+        int targetVf = (int)Math.Clamp(rawVf, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+
+        _syncingTuningInputs = true;
+        try
+        {
+            SliderClock.Value = targetClock;
+            SliderVfOffset.Value = targetVf;
+            UpdateTuningBoxFromSlider(SliderClock);
+            UpdateTuningBoxFromSlider(SliderVfOffset);
+        }
+        finally
+        {
+            _syncingTuningInputs = false;
+        }
+
+        if (TxtVfDragHint != null)
+            TxtVfDragHint.Text = $"Target: {targetClock} MHz @ ~{targetMv} mV ({targetVf:+#;-#;0} V/F)";
+        RenderVfCurveGraph(t);
     }
 
     private void RenderVfCurveGraph(TelemetrySnapshot t)
     {
         double w = VfCurveCanvas.ActualWidth > 20 ? VfCurveCanvas.ActualWidth : 820;
-        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 108;
+        double h = VfCurveCanvas.ActualHeight > 20 ? VfCurveCanvas.ActualHeight : 122;
 
-        // 100% REAL hardware data only (zero synthetic curves!):
+        // 100% REAL hardware data + measured Kneedle knee + interactive target point:
         // X-axis: 700 mV -> 1100 mV | Y-axis: 200 MHz -> maxClk + 150 MHz
         double minV = 700, maxV = 1100;
         double maxF = Math.Max(2200, (t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050) + 150);
@@ -1640,16 +1903,53 @@ public partial class MainWindow : Window
 
         // 1) Dashed horizontal line showing the real active Boost Clock Cap (if set)
         int clockCap = (int)Math.Round(SliderClock.Value);
+        int vfOff = (int)Math.Round(SliderVfOffset.Value);
         var capPts = new PointCollection();
         if (clockCap > 0)
         {
             double capY = ToY(clockCap);
             capPts.Add(new Point(0, capY));
             capPts.Add(new Point(w, capY));
+
+            // Interactive target handle dot at estimated voltage for (clockCap, vfOff)
+            int stockPeak = _app.Nvml.GetSmartUndervoltRecommendation().StockMaxBoostMhz;
+            if (stockPeak <= 0) stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2050;
+            double estTargetMv = Math.Clamp(1075.0 - ((stockPeak - (clockCap - vfOff)) / 1.85), 720, 1085);
+            VfTargetDot.Visibility = Visibility.Visible;
+            Canvas.SetLeft(VfTargetDot, ToX(estTargetMv) - 6);
+            Canvas.SetTop(VfTargetDot, capY - 6);
+            if (TxtVfDragHint != null && !_draggingVfCurve)
+                TxtVfDragHint.Text = $"Target: {clockCap} MHz @ ~{estTargetMv:F0} mV ({vfOff:+#;-#;0} V/F)";
+        }
+        else
+        {
+            VfTargetDot.Visibility = Visibility.Collapsed;
+            if (TxtVfDragHint != null && !_draggingVfCurve)
+                TxtVfDragHint.Text = "";
         }
         VfStockLine.Points = capPts;
 
-        // 2) Real observed (VoltageMv, CoreClockMhz) operating history sorted by voltage
+        // 2) Measured Empirical Kneedle Pareto Knee marker (from ProfileDiffService)
+        var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
+        if (knee != null && knee.KneeVoltageMv >= 700 && knee.KneeBaseClockMhz >= 500)
+        {
+            double kx = ToX(knee.KneeVoltageMv);
+            double ky = ToY(knee.KneeBaseClockMhz + Math.Max(0, vfOff));
+            VfKneeMarker.Visibility = Visibility.Visible;
+            Canvas.SetLeft(VfKneeMarker, kx - 5.5);
+            Canvas.SetTop(VfKneeMarker, ky - 5.5);
+            TxtVfKneeLabel.Text = $"Knee {knee.KneeVoltageMv}mV";
+            TxtVfKneeLabel.Visibility = Visibility.Visible;
+            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx + 8, 4, w - 76));
+            Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 16, 2, h - 18));
+        }
+        else
+        {
+            VfKneeMarker.Visibility = Visibility.Collapsed;
+            TxtVfKneeLabel.Visibility = Visibility.Collapsed;
+        }
+
+        // 3) Real observed (VoltageMv, CoreClockMhz) operating history sorted by voltage
         var realPoints = _app.TelemetryHistory
             .Where(s => s.VoltageMv >= 650 && s.CoreClockMhz >= 200)
             .GroupBy(s => (int)Math.Round(s.VoltageMv / 10.0) * 10)
@@ -1664,7 +1964,7 @@ public partial class MainWindow : Window
         }
         VfActiveLine.Points = activePts;
 
-        // 3) Live real-time operating point dot
+        // 4) Live real-time operating point dot
         if (t.VoltageMv >= 650 && t.CoreClockMhz >= 100)
         {
             VfLiveDot.Visibility = Visibility.Visible;
@@ -3430,7 +3730,111 @@ public partial class MainWindow : Window
                 };
                 pills.Children.Add(btn);
             }
+
+            // Compact Per-Game Extras button (Fans + FPS Cap drawer — stays 1 clean pill when collapsed!)
+            var curEx = _app.Store.Settings.PerGameExtras.TryGetValue(exeKey, out var exObj) && exObj != null
+                ? exObj
+                : new PerGameExtraSettings();
+            var exParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(curEx.FanPreset)) exParts.Add(char.ToUpper(curEx.FanPreset[0]) + curEx.FanPreset[1..]);
+            if (curEx.FpsCap > 0) exParts.Add($"{curEx.FpsCap} FPS");
+            bool isExpanded = string.Equals(_expandedGameExtrasKey, exeKey, StringComparison.OrdinalIgnoreCase);
+            var exBtn = new Button
+            {
+                Content = exParts.Count > 0 ? string.Join(" · ", exParts) : "⚙",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(7, 3, 7, 3),
+                FontSize = 10.5,
+                Margin = new Thickness(6, 2, 0, 2),
+                BorderBrush = new SolidColorBrush(isExpanded || exParts.Count > 0 ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71)),
+                Background = new SolidColorBrush(isExpanded || exParts.Count > 0 ? Color.FromArgb(30, 34, 211, 238) : Color.FromRgb(18, 26, 43)),
+                Foreground = new SolidColorBrush(exParts.Count > 0 ? Color.FromRgb(34, 211, 238) : Color.FromRgb(148, 163, 184)),
+                ToolTip = "Per-game Fan Preset & Driver FPS Cap (auto-reverts on exit)",
+            };
+            string capKey = exeKey;
+            exBtn.Click += (_, _) =>
+            {
+                _expandedGameExtrasKey = string.Equals(_expandedGameExtrasKey, capKey, StringComparison.OrdinalIgnoreCase) ? null : capKey;
+                RenderGamesList();
+            };
+            pills.Children.Add(exBtn);
             return pills;
+        }
+
+        Border? BuildExtrasDrawer(string exeKey, string gameName)
+        {
+            if (!string.Equals(_expandedGameExtrasKey, exeKey, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var cur = _app.Store.Settings.PerGameExtras.TryGetValue(exeKey, out var ex) && ex != null
+                ? ex
+                : new PerGameExtraSettings();
+            int vrrCap = Math.Max(57, NvidiaDrsService.GetMonitorMaxHz() - 3);
+
+            void SaveExtras(string fan, int cap)
+            {
+                var next = new PerGameExtraSettings { FanPreset = fan, FpsCap = cap };
+                if (!next.HasAnyOverride) _app.Store.Settings.PerGameExtras.Remove(exeKey);
+                else _app.Store.Settings.PerGameExtras[exeKey] = next;
+                _app.Store.Save();
+                RenderGamesList();
+                ShowToast($"{gameName} extras saved (auto-applies on launch, reverts on exit).");
+            }
+
+            var bar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            bar.Children.Add(new TextBlock { Text = "Fans:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            foreach (var fp in new (string Id, string Lbl)[] { ("", "Keep"), ("auto", "Auto"), ("silent", "Silent"), ("balanced", "Balanced"), ("cool", "Cool") })
+            {
+                bool on = string.Equals(cur.FanPreset ?? "", fp.Id, StringComparison.OrdinalIgnoreCase);
+                var b = new Button
+                {
+                    Content = fp.Lbl,
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    FontSize = 10.5,
+                    Margin = new Thickness(0, 0, 4, 2),
+                    BorderBrush = new SolidColorBrush(on ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71)),
+                    Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                };
+                string fId = fp.Id;
+                b.Click += (_, _) => SaveExtras(fId, cur.FpsCap);
+                bar.Children.Add(b);
+            }
+
+            if (_app.NvidiaDrs.IsAvailable)
+            {
+                bar.Children.Add(new TextBlock { Text = "FPS Cap:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
+                var capOpts = new List<(int Val, string Lbl)> { (0, "Off"), (60, "60"), (120, "120"), (144, "144"), (240, "240") };
+                if (!capOpts.Any(o => o.Val == vrrCap)) capOpts.Add((vrrCap, $"VRR ({vrrCap})"));
+                foreach (var co in capOpts)
+                {
+                    bool on = cur.FpsCap == co.Val;
+                    var b = new Button
+                    {
+                        Content = co.Lbl,
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(7, 2, 7, 2),
+                        FontSize = 10.5,
+                        Margin = new Thickness(0, 0, 4, 2),
+                        BorderBrush = new SolidColorBrush(on ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71)),
+                        Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                    };
+                    int cVal = co.Val;
+                    b.Click += (_, _) => SaveExtras(cur.FanPreset ?? "", cVal);
+                    bar.Children.Add(b);
+                }
+            }
+
+            return new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(13, 21, 36)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(28, 44, 68)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 4),
+                Margin = new Thickness(0, 8, 0, 0),
+                Child = bar,
+            };
         }
 
         foreach (var game in filteredGames)
@@ -3469,6 +3873,9 @@ public partial class MainWindow : Window
             titleStack.Children.Add(nameLine);
             topRow.Children.Add(titleStack);
             root.Children.Add(topRow);
+
+            var extrasDrawer = BuildExtrasDrawer(exeKey, game.Name);
+            if (extrasDrawer != null) root.Children.Add(extrasDrawer);
 
             // Only show an upscaler row when the game is Mod-Safe, matches the active GPU vendor,
             // AND actually has an upgrade or backup available!

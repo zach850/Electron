@@ -19,6 +19,7 @@ public partial class App : Application
     public LinuxHardwareSpecsService HardwareSpecs { get; private set; } = null!;
     public LinuxPerGameProfileService PerGameProfiles { get; private set; } = null!;
     public LinuxProfileDiffService ProfileDiff { get; private set; } = null!;
+    public LinuxSiliconCalibratorService Calibrator { get; private set; } = null!;
 
     public override void Initialize()
     {
@@ -37,6 +38,7 @@ public partial class App : Application
         HealthAudit = new LinuxHealthAuditService(Gpu, Handheld);
         HardwareSpecs = new LinuxHardwareSpecsService();
         ProfileDiff = new LinuxProfileDiffService(Store.ConfigDirectory);
+        Calibrator = new LinuxSiliconCalibratorService(Gpu, Store, ProfileDiff);
         PerGameProfiles = new LinuxPerGameProfileService(Gpu, Store, appliedId =>
         {
             Store.Settings.ActiveProfileId = appliedId;

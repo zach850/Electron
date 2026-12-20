@@ -18,6 +18,7 @@ public sealed class FocusModeService : IDisposable
     private readonly NvmlService _nvml;
     private readonly SettingsStore _store;
     private readonly SessionLoggerService _sessionLogger;
+    private readonly NvidiaDrsService? _nvidiaDrs;
     private readonly Action<bool> _setCornerHud;
     private readonly Action<string>? _onProfileApplied;
     private readonly HashSet<string> _watchedExes = new(StringComparer.OrdinalIgnoreCase);
@@ -28,6 +29,10 @@ public sealed class FocusModeService : IDisposable
     private string? _activeExeName;
     private string? _savedPowerPlanGuid;
     private bool _appliedGpuProfile;
+    private bool _appliedFanPreset;
+    private FanCurveConfig? _savedFanCurve;
+    private bool _appliedFpsCap;
+    private uint _savedFpsCap;
     private bool _autoShowedHud;
     private readonly List<string> _lastActions = new();
 
@@ -37,11 +42,12 @@ public sealed class FocusModeService : IDisposable
     public string? ActiveGameName => _activeGameName;
     public IReadOnlyList<string> LastActions => _lastActions;
 
-    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null)
+    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null, NvidiaDrsService? nvidiaDrs = null)
     {
         _nvml = nvml;
         _store = store;
         _sessionLogger = sessionLogger;
+        _nvidiaDrs = nvidiaDrs;
         _config = config;
         _setCornerHud = setCornerHud;
         _onProfileApplied = onProfileApplied;
@@ -200,6 +206,41 @@ public sealed class FocusModeService : IDisposable
             }
         }
 
+        // Per-Game Extras: Fan Curve Preset & Driver FPS Cap (auto-reverted on game exit)
+        var extraEntry = _store.Settings.PerGameExtras.FirstOrDefault(kv =>
+            kv.Key.Equals(_activeExeName, StringComparison.OrdinalIgnoreCase) ||
+            StripExe(kv.Key).Equals(StripExe(_activeExeName), StringComparison.OrdinalIgnoreCase));
+        if (extraEntry.Value != null)
+        {
+            var ex = extraEntry.Value;
+            if (!string.IsNullOrWhiteSpace(ex.FanPreset))
+            {
+                _savedFanCurve = new FanCurveConfig
+                {
+                    Enabled = _nvml.FanCurve.Enabled,
+                    TempLowC = _nvml.FanCurve.TempLowC,
+                    FanLowPct = _nvml.FanCurve.FanLowPct,
+                    TempMidC = _nvml.FanCurve.TempMidC,
+                    FanMidPct = _nvml.FanCurve.FanMidPct,
+                    TempHighC = _nvml.FanCurve.TempHighC,
+                    FanHighPct = _nvml.FanCurve.FanHighPct,
+                };
+                ApplyGpuFanPreset(ex.FanPreset);
+                _appliedFanPreset = true;
+                _lastActions.Add($"Fans → {ex.FanPreset}");
+            }
+            if (ex.FpsCap > 0 && _nvidiaDrs is { IsAvailable: true })
+            {
+                _savedFpsCap = _nvidiaDrs.ReadStatus().FrameRateLimitFps;
+                var capRes = _nvidiaDrs.SetExactFpsCap((uint)ex.FpsCap);
+                if (capRes.Ok)
+                {
+                    _appliedFpsCap = true;
+                    _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                }
+            }
+        }
+
         if (_config.AutoShowCornerHud)
         {
             _autoShowedHud = true;
@@ -234,6 +275,28 @@ public sealed class FocusModeService : IDisposable
             _onProfileApplied?.Invoke("stock");
         }
 
+        if (_appliedFanPreset && _savedFanCurve != null)
+        {
+            _nvml.FanCurve.TempLowC = _savedFanCurve.TempLowC;
+            _nvml.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
+            _nvml.FanCurve.TempMidC = _savedFanCurve.TempMidC;
+            _nvml.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
+            _nvml.FanCurve.TempHighC = _savedFanCurve.TempHighC;
+            _nvml.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
+            _nvml.SetFanCurveEnabled(_savedFanCurve.Enabled);
+            _lastActions.Add("Fans → Restored");
+            _appliedFanPreset = false;
+            _savedFanCurve = null;
+        }
+
+        if (_appliedFpsCap && _nvidiaDrs is { IsAvailable: true })
+        {
+            _nvidiaDrs.SetExactFpsCap(_savedFpsCap);
+            _lastActions.Add(_savedFpsCap > 0 ? $"FPS Cap → {_savedFpsCap}" : "FPS Cap → Restored");
+            _appliedFpsCap = false;
+            _savedFpsCap = 0;
+        }
+
         if (_autoShowedHud)
         {
             _setCornerHud(false);
@@ -242,6 +305,28 @@ public sealed class FocusModeService : IDisposable
         }
 
         StateChanged?.Invoke();
+    }
+
+    private void ApplyGpuFanPreset(string preset)
+    {
+        switch (preset.Trim().ToLowerInvariant())
+        {
+            case "auto":
+                _nvml.SetFanCurveEnabled(false);
+                break;
+            case "silent":
+                _nvml.FanCurve.FanLowPct = 30; _nvml.FanCurve.FanMidPct = 50; _nvml.FanCurve.FanHighPct = 75;
+                _nvml.SetFanCurveEnabled(true);
+                break;
+            case "balanced":
+                _nvml.FanCurve.FanLowPct = 35; _nvml.FanCurve.FanMidPct = 60; _nvml.FanCurve.FanHighPct = 85;
+                _nvml.SetFanCurveEnabled(true);
+                break;
+            case "cool":
+                _nvml.FanCurve.FanLowPct = 45; _nvml.FanCurve.FanMidPct = 75; _nvml.FanCurve.FanHighPct = 95;
+                _nvml.SetFanCurveEnabled(true);
+                break;
+        }
     }
 
     private static string StripExe(string name)

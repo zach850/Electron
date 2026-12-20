@@ -516,8 +516,63 @@
               </Border>
             </StackPanel>
 
-            <!-- Sub-View 2: Custom Profiles -->
-            <Border x:Name="SubTabProfiles" IsVisible="False" Classes="card">
+            <!-- Sub-View 2: Silicon Calibrator + Interactive V/F Curve + Custom Profiles -->
+            <StackPanel x:Name="SubTabProfiles" IsVisible="False" Spacing="14">
+              <!-- 1-Line Silicon Auto-Calibrator Strip -->
+              <Border Classes="card" Padding="14,10">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Button x:Name="BtnCalibrateFromData" Content="From Data" Classes="ghost" Padding="9,4" FontSize="11" IsVisible="False" Click="BtnCalibrateFromData_Click"/>
+                    <Button x:Name="BtnAutoCalibrate" Content="Auto-Calibrate" Classes="primary" Padding="11,4" FontSize="11" Click="BtnAutoCalibrate_Click"/>
+                    <Button x:Name="BtnCalibrateCancel" Content="Cancel" Classes="ghost" Padding="9,4" FontSize="11" IsVisible="False" Click="BtnCalibrateCancel_Click"/>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Border x:Name="BadgeSiliconGrade" Background="#0E2A38" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="6" Padding="7,2" VerticalAlignment="Center">
+                      <TextBlock x:Name="TxtSiliconGrade" Text="SILICON" FontSize="10" FontWeight="Bold" Foreground="#22D3EE"/>
+                    </Border>
+                    <TextBlock x:Name="TxtCalibratorStatus" Text="Auto-Calibrate maps your GPU's exact safe V/F ceiling during gameplay." FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+
+              <!-- Interactive Live V/F Curve Editor + Measured Kneedle Knee -->
+              <Border Classes="card" Padding="16,14">
+                <StackPanel Spacing="8">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                      <TextBlock Text="Drag to set Cap &amp; V/F" FontSize="10.5" Foreground="#94A3B8"/>
+                      <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8"/>
+                      <TextBlock Text="--- Cap" FontSize="10.5" Foreground="#A78BFA"/>
+                      <TextBlock Text="● Live" FontSize="10.5" FontWeight="SemiBold" Foreground="#34D399"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <TextBlock Text="Interactive V/F Curve" FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                      <TextBlock x:Name="TxtVfCurvePoint" Text="" FontSize="12" Foreground="#34D399" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="132" Padding="10,8">
+                    <Grid>
+                      <Canvas x:Name="VfCurveCanvas" ClipToBounds="True" Background="Transparent" Cursor="Cross"
+                              PointerPressed="VfCurveCanvas_PointerPressed"
+                              PointerMoved="VfCurveCanvas_PointerMoved"
+                              PointerReleased="VfCurveCanvas_PointerReleased">
+                        <Polyline x:Name="VfStockLine" Stroke="#A78BFA" StrokeThickness="1.6" StrokeDashArray="5,4"/>
+                        <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.2"/>
+                        <Ellipse x:Name="VfKneeMarker" Width="11" Height="11" Fill="#0E2A38" Stroke="#38BDF8" StrokeThickness="2" IsVisible="False"/>
+                        <TextBlock x:Name="TxtVfKneeLabel" FontSize="10" FontWeight="SemiBold" Foreground="#38BDF8" IsVisible="False"/>
+                        <Ellipse x:Name="VfTargetDot" Width="12" Height="12" Fill="#A78BFA" Stroke="#FFFFFF" StrokeThickness="2" IsVisible="False"/>
+                        <Ellipse x:Name="VfLiveDot" Width="10" Height="10" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" IsVisible="False"/>
+                      </Canvas>
+                      <TextBlock x:Name="TxtVfDragHint" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#C4B5FD" VerticalAlignment="Top" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                      <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                      <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+                      <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
+                    </Grid>
+                  </Border>
+                </StackPanel>
+              </Border>
+
+              <Border Classes="card">
               <StackPanel Spacing="10">
                 <TextBlock Text="Create Custom GPU Profile" FontSize="15.5" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                 <TextBlock Text="Tune V/F offset, boost cap, and power limit, name it, and pin it directly to your Overview card." FontSize="12" Foreground="#94A3B8"/>
@@ -574,7 +629,8 @@
 
                 <WrapPanel x:Name="SavedCustomProfilesPanel" Margin="0,4,0,0"/>
               </StackPanel>
-            </Border>
+              </Border>
+            </StackPanel>
           </StackPanel>
           </Border>
         </ScrollViewer>
@@ -691,6 +747,14 @@
             </DockPanel>
 
             <StackPanel x:Name="GamesListPanel" Spacing="8"/>
+
+            <!-- Recent Matches & Post-Match Sparkline Cards -->
+            <Border x:Name="RecentMatchesCard" Classes="card" IsVisible="False">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Recent Matches" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <StackPanel x:Name="RecentMatchesPanel" Spacing="7"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
           </Border>
         </ScrollViewer>

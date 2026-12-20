@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using ElectronLinux.Models;
@@ -45,7 +46,19 @@ public sealed class LinuxSettingsStore
             {
                 string json = File.ReadAllText(SettingsPath);
                 var loaded = JsonSerializer.Deserialize<LinuxAppSettings>(json, JsonOpts);
-                if (loaded != null) return loaded;
+                if (loaded != null)
+                {
+                    loaded.CustomProfiles ??= new List<CustomGpuProfile>();
+                    loaded.PerGameProfiles = loaded.PerGameProfiles != null
+                        ? new Dictionary<string, string>(loaded.PerGameProfiles, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    loaded.PerGameExtras = loaded.PerGameExtras != null
+                        ? new Dictionary<string, LinuxPerGameExtraSettings>(loaded.PerGameExtras, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, LinuxPerGameExtraSettings>(StringComparer.OrdinalIgnoreCase);
+                    loaded.SiliconCalibration ??= new LinuxSiliconCalibrationResult();
+                    loaded.RecentSessions ??= new List<LinuxGameSessionRecord>();
+                    return loaded;
+                }
             }
         }
         catch { }

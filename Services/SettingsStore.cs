@@ -18,6 +18,10 @@ public sealed class PersistedSettings
     public List<CustomGpuProfile> CustomProfiles { get; set; } = new();
     /// <summary>Maps game ExeName (lowercase) -> GPU profile ID.</summary>
     public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Per-game optional Fan Preset &amp; FPS Cap overrides (auto-reverted on game exit).</summary>
+    public Dictionary<string, PerGameExtraSettings> PerGameExtras { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Learned silicon quality &amp; safe V/F ceiling from 1-Click Silicon Auto-Calibrator.</summary>
+    public SiliconCalibrationResult SiliconCalibration { get; set; } = new();
 }
 
 public sealed class SettingsStore
@@ -71,6 +75,10 @@ public sealed class SettingsStore
                     parsed.PerGameProfiles = parsed.PerGameProfiles != null
                         ? new Dictionary<string, string>(parsed.PerGameProfiles, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    parsed.PerGameExtras = parsed.PerGameExtras != null
+                        ? new Dictionary<string, PerGameExtraSettings>(parsed.PerGameExtras, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, PerGameExtraSettings>(StringComparer.OrdinalIgnoreCase);
+                    parsed.SiliconCalibration ??= new SiliconCalibrationResult();
                     return parsed;
                 }
             }

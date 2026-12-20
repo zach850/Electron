@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.6.0] — 2026-12-19
+### Added (Windows & Linux)
+- **1-Click Silicon Auto-Calibrator (`SiliconCalibratorService` / `LinuxSiliconCalibratorService`):** Zero-bloat, crash-safe live-gameplay calibration (arms on desktop, steps `+15 MHz` NVIDIA / `-10 mV` AMD every 15s during active ≥65% GPU load, aborts before thermal/clock-stretch walls, backs off 1 safety step, grades silicon **Platinum / Gold / Silver / Standard**, and syncs your safe V/F ceiling straight into Crash Guard & Smart Profile Advisor) — plus instant **From Data** calibration if empirical V/F knee telemetry is already logged.
+- **Interactive V/F Curve Editor + Measured Kneedle Knee Marker:** Click or drag directly on the live V/F curve in **Tuning & Fan → Custom Undervolt** to set your flat boost clock cap & V/F offset live (synced to sliders & exact numeric boxes), with your measured **Pareto V/F Knee (`◆ Knee`)** and live green operating point plotted in real time.
+- **Post-Match Telemetry Cards & Sparklines:** Every completed match logs a compact **24-bucket FPS timeline sparkline** (~96 bytes) with amber stutter ticks, `1%`/`0.1%` lows, avg watts/clocks, and an automatic **`vs last` match delta pill** (`+14 FPS · -24W`) on the Games tab.
+- **Per-Game Complete Profiles (Fans + Driver FPS Cap):** Each game row now includes a compact **`⚙`** drawer to assign a per-game **GPU Fan Preset** (`Auto · Silent · Balanced · Cool`) and **Driver FPS Cap** (`60 · 120 · 144 · 240 · VRR`) alongside its GPU undervolt profile — all auto-applied on launch and cleanly reverted on exit.
+
 ## [v1.5.9] — 2026-12-19
 ### Improved
 - **Compact Glanceable Smart Profile Advisor UI (Windows & Linux):** Cut ~75% of text clutter — replaced multi-paragraph prose and duplicated button labels with a crisp 1-line summary, compact header (`Use <Preset>` + `Whisper · Balanced · Competitive` pills), 1-line diagnostic alerts, and **2 side-by-side Proposal Tiles** (`Name + Create`, specs, and CMOS physics forecast, with full Kneedle / Welch / Crash Guard explanations on hover tooltip).

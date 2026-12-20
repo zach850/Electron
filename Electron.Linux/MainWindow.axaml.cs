@@ -46,6 +46,8 @@ public partial class MainWindow : Window
     private string? _selectedAdvisorGoal;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
+    private string? _expandedGameExtrasKey;
+    private bool _draggingVfCurve;
     private int _perGameTick;
     private int _perGamePolling;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
@@ -79,6 +81,15 @@ public partial class MainWindow : Window
             RenderProfilesGrid();
             SyncCustomSlidersToProfile(profId);
             RefreshGamesFocusBanner();
+        });
+        _app.PerGameProfiles.SessionsChanged += () => Dispatcher.UIThread.Post(RenderLinuxRecentMatches);
+        _app.Calibrator.StateChanged += () => Dispatcher.UIThread.Post(RefreshLinuxCalibratorUi);
+        _app.Calibrator.CalibrationCompleted += res => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshLinuxCalibratorUi();
+            RenderProfileDiffCard(force: true);
+            RenderLinuxVfCurveGraph(_latest);
+            ShowToast($"Silicon calibrated: {res.Summary}");
         });
         _app.ProfileDiff.DiffUpdated += () =>
         {
@@ -324,6 +335,13 @@ public partial class MainWindow : Window
             _miniHud.UpdateTelemetry(t, _latestHh);
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
+        _app.Calibrator.Tick(t);
+        _app.PerGameProfiles.RecordSessionSample(t);
+        if (TabTuning.IsVisible && SubTabProfiles.IsVisible)
+        {
+            RefreshLinuxCalibratorUi();
+            RenderLinuxVfCurveGraph(t);
+        }
         // Passive SOTA A/B profile diff recording (zero extra syscalls; menus <35% GPU load filtered inside service)
         string? diffGameName = _app.PerGameProfiles.ActiveGameName;
         if (string.IsNullOrWhiteSpace(diffGameName) && t.GpuLoadPercent >= 45)
@@ -2273,6 +2291,33 @@ public partial class MainWindow : Window
                 };
                 pills.Children.Add(btn);
             }
+
+            // Compact Per-Game Fans preset toggle button
+            string gKey = LinuxPerGameProfileService.GetGameKey(g);
+            var ex = _app.PerGameProfiles.GetExtras(g);
+            bool exOpen = string.Equals(_expandedGameExtrasKey, gKey, StringComparison.OrdinalIgnoreCase);
+            string exLbl = !string.IsNullOrWhiteSpace(ex.FanPreset)
+                ? char.ToUpper(ex.FanPreset[0]) + ex.FanPreset[1..]
+                : "⚙";
+            var exBtn = new Button
+            {
+                Content = exLbl,
+                Padding = new Thickness(7, 3),
+                FontSize = 10.5,
+                Margin = new Thickness(6, 2, 0, 2),
+                BorderBrush = BrushHex(exOpen || ex.HasAnyOverride ? "#22D3EE" : "#233047"),
+                Background = BrushHex(exOpen || ex.HasAnyOverride ? "#10273A" : "#121A2B"),
+                Foreground = BrushHex(ex.HasAnyOverride ? "#22D3EE" : "#94A3B8"),
+            };
+            exBtn.Classes.Add("ghost");
+            ToolTip.SetTip(exBtn, "Per-game GPU Fan Preset (auto-reverts on exit)");
+            exBtn.Click += (_, _) =>
+            {
+                _expandedGameExtrasKey = string.Equals(_expandedGameExtrasKey, gKey, StringComparison.OrdinalIgnoreCase) ? null : gKey;
+                RenderGamesList();
+            };
+            pills.Children.Add(exBtn);
+
             DockPanel.SetDock(pills, Dock.Right);
             dp.Children.Add(pills);
 
@@ -2285,11 +2330,322 @@ public partial class MainWindow : Window
             left.Children.Add(head);
             dp.Children.Add(left);
 
-            var card = new Border { Child = dp, Padding = new Thickness(14, 10) };
+            var cardRoot = new StackPanel { Spacing = 8 };
+            cardRoot.Children.Add(dp);
+
+            if (exOpen)
+            {
+                var bar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                bar.Children.Add(new TextBlock { Text = "Fans:", FontSize = 11, Foreground = BrushHex("#94A3B8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+                var capGame = g;
+                foreach (var fp in new (string Id, string Lbl)[] { ("", "Keep"), ("auto", "Auto"), ("silent", "Silent"), ("balanced", "Balanced"), ("cool", "Cool") })
+                {
+                    bool on = string.Equals(ex.FanPreset ?? "", fp.Id, StringComparison.OrdinalIgnoreCase);
+                    var fb = new Button
+                    {
+                        Content = fp.Lbl,
+                        Padding = new Thickness(7, 2),
+                        FontSize = 10.5,
+                        Margin = new Thickness(0, 0, 4, 2),
+                        BorderBrush = BrushHex(on ? "#34D399" : "#233047"),
+                        Foreground = BrushHex(on ? "#F8FAFC" : "#94A3B8"),
+                    };
+                    fb.Classes.Add("ghost");
+                    string fId = fp.Id;
+                    fb.Click += (_, _) =>
+                    {
+                        _app.PerGameProfiles.SetExtras(capGame, new LinuxPerGameExtraSettings { FanPreset = fId, FpsCap = ex.FpsCap });
+                        RenderGamesList();
+                        ShowToast($"{capGame.Name} fan preset saved (auto-applies on launch, reverts on exit).");
+                    };
+                    bar.Children.Add(fb);
+                }
+                cardRoot.Children.Add(new Border
+                {
+                    Background = BrushHex("#0D1524"),
+                    BorderBrush = BrushHex("#1C2C44"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 6),
+                    Child = bar,
+                });
+            }
+
+            var card = new Border { Child = cardRoot, Padding = new Thickness(14, 10) };
             card.Classes.Add("card");
-            if (!curProf.Equals("stock", StringComparison.OrdinalIgnoreCase))
+            if (!curProf.Equals("stock", StringComparison.OrdinalIgnoreCase) || ex.HasAnyOverride)
                 card.BorderBrush = BrushHex("#1B415C");
             GamesListPanel.Children.Add(card);
+        }
+        RenderLinuxRecentMatches();
+    }
+
+    private void RenderLinuxRecentMatches()
+    {
+        if (RecentMatchesCard == null || RecentMatchesPanel == null) return;
+        var list = _app.Store.Settings.RecentSessions;
+        RecentMatchesCard.IsVisible = list.Count > 0;
+        RecentMatchesPanel.Children.Clear();
+
+        for (int idx = 0; idx < Math.Min(6, list.Count); idx++)
+        {
+            var s = list[idx];
+            var prev = list.Skip(idx + 1).FirstOrDefault(p => p.GameName.Equals(s.GameName, StringComparison.OrdinalIgnoreCase));
+            var dp = new DockPanel();
+
+            var right = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            if (prev != null && s.AvgPowerW > 0)
+            {
+                double wD = Math.Round(s.AvgPowerW - prev.AvgPowerW, 0);
+                int cD = s.AvgClockMhz - prev.AvgClockMhz;
+                var bits = new List<string>();
+                if (Math.Abs(cD) >= 15) bits.Add($"{cD:+0;-0} MHz");
+                if (Math.Abs(wD) >= 3) bits.Add($"{wD:+0;-0}W");
+                if (bits.Count > 0)
+                    right.Children.Add(MakePill($"vs last: {string.Join(" · ", bits)}", wD <= 5 && cD >= 0 ? "#34D399" : "#FB7185", "#0E2E27"));
+            }
+            right.Children.Add(new TextBlock { Text = $"{s.DurationSeconds / 60}m {s.DurationSeconds % 60}s • {s.StartedAt:MMM d, h:mm tt}", FontSize = 11, Foreground = BrushHex("#64748B"), HorizontalAlignment = HorizontalAlignment.Right });
+            DockPanel.SetDock(right, Dock.Right);
+            dp.Children.Add(right);
+
+            if (s.FpsSparkline != null && s.FpsSparkline.Count >= 3)
+            {
+                const double sw = 110, sh = 26;
+                var cv = new Canvas { Width = sw, Height = sh };
+                int minV = Math.Max(0, s.FpsSparkline.Min() - 5);
+                int maxV = Math.Max(minV + 10, s.FpsSparkline.Max() + 5);
+                var pts = new Points();
+                for (int i = 0; i < s.FpsSparkline.Count; i++)
+                {
+                    double x = (i / (double)(s.FpsSparkline.Count - 1)) * sw;
+                    double y = sh - ((s.FpsSparkline[i] - minV) / (double)(maxV - minV)) * (sh - 6) - 3;
+                    pts.Add(new Point(x, y));
+                }
+                cv.Children.Add(new Avalonia.Controls.Shapes.Polyline { Points = pts, Stroke = BrushHex("#22D3EE"), StrokeThickness = 1.6 });
+                var swrap = new Border { Background = BrushHex("#090D16"), BorderBrush = BrushHex("#182234"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Padding = new Thickness(5, 3), VerticalAlignment = VerticalAlignment.Center, Child = cv };
+                DockPanel.SetDock(swrap, Dock.Right);
+                dp.Children.Add(swrap);
+            }
+
+            var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            head.Children.Add(new TextBlock { Text = s.GameName, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
+            head.Children.Add(MakePill(ResolveLinuxProfileLabel(s.GpuProfile), "#38BDF8", "#0E2638"));
+            left.Children.Add(head);
+            string fpsP = s.AvgFps > 0 ? $"{s.AvgFps:F0} FPS · " : "";
+            left.Children.Add(new TextBlock { Text = $"{fpsP}{s.AvgClockMhz} MHz · {s.AvgPowerW:F0}W · Max {s.MaxTempC}°C · {s.StutterSummary}", FontSize = 11, Foreground = BrushHex("#94A3B8") });
+            dp.Children.Add(left);
+
+            RecentMatchesPanel.Children.Add(new Border
+            {
+                Background = BrushHex("#0A0F1A"),
+                BorderBrush = BrushHex("#1C2639"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(13, 8),
+                Child = dp,
+            });
+        }
+    }
+
+    // ==================== LINUX SILICON CALIBRATOR & INTERACTIVE V/F CURVE ====================
+    private void RefreshLinuxCalibratorUi()
+    {
+        if (TxtCalibratorStatus == null || BtnAutoCalibrate == null) return;
+        var cal = _app.Calibrator;
+        var saved = _app.Store.Settings.SiliconCalibration;
+        if (cal.IsRunning)
+        {
+            TxtSiliconGrade.Text = "ACTIVE";
+            TxtSiliconGrade.Foreground = BrushHex("#FBBF24");
+            BadgeSiliconGrade.BorderBrush = BrushHex("#FBBF24");
+            TxtCalibratorStatus.Text = cal.StatusText;
+            BtnAutoCalibrate.Content = "Stop & Save";
+            BtnCalibrateCancel.IsVisible = true;
+            BtnCalibrateFromData.IsVisible = false;
+            return;
+        }
+        BtnCalibrateCancel.IsVisible = false;
+        if (saved != null && saved.IsCalibrated)
+        {
+            string hex = saved.SiliconGrade switch { "Platinum" => "#A78BFA", "Gold" => "#34D399", "Silver" => "#38BDF8", _ => "#94A3B8" };
+            TxtSiliconGrade.Text = saved.SiliconGrade.ToUpperInvariant();
+            TxtSiliconGrade.Foreground = BrushHex(hex);
+            BadgeSiliconGrade.BorderBrush = BrushHex(hex);
+            TxtCalibratorStatus.Text = saved.Summary;
+            BtnAutoCalibrate.Content = "Re-Calibrate";
+            BtnCalibrateFromData.IsVisible = false;
+        }
+        else
+        {
+            TxtSiliconGrade.Text = "SILICON";
+            TxtSiliconGrade.Foreground = BrushHex("#22D3EE");
+            BadgeSiliconGrade.BorderBrush = BrushHex("#22D3EE");
+            TxtCalibratorStatus.Text = "Auto-Calibrate maps your GPU's exact safe V/F ceiling during gameplay.";
+            BtnAutoCalibrate.Content = "Auto-Calibrate";
+            BtnCalibrateFromData.IsVisible = _app.ProfileDiff.FindEmpiricalVfKnee() != null;
+        }
+    }
+
+    private void BtnAutoCalibrate_Click(object? s, RoutedEventArgs e)
+    {
+        if (_app.Calibrator.IsRunning)
+        {
+            var r = _app.Calibrator.StopAndSaveEarly();
+            ShowToast(r != null ? $"Saved calibration: {r.Summary}" : "Calibration stopped.");
+            RefreshLinuxCalibratorUi();
+            return;
+        }
+        var res = _app.Calibrator.Start();
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxCalibratorUi();
+    }
+
+    private void BtnCalibrateCancel_Click(object? s, RoutedEventArgs e)
+    {
+        _app.Calibrator.Cancel(restoreStock: true);
+        ShowToast("Calibration cancelled — restored Stock.");
+        RefreshLinuxCalibratorUi();
+    }
+
+    private void BtnCalibrateFromData_Click(object? s, RoutedEventArgs e)
+    {
+        var r = _app.Calibrator.TryCalibrateFromExistingTelemetry();
+        if (r != null) { RefreshLinuxCalibratorUi(); RenderLinuxVfCurveGraph(_latest); ShowToast($"Calibrated: {r.Summary}"); }
+        else ShowToast("Play one match first or click Auto-Calibrate.", isError: true);
+    }
+
+    private void VfCurveCanvas_PointerPressed(object? s, Avalonia.Input.PointerPressedEventArgs e)
+    {
+        _draggingVfCurve = true;
+        ApplyLinuxVfCurveDrag(e.GetPosition(VfCurveCanvas));
+    }
+
+    private void VfCurveCanvas_PointerMoved(object? s, Avalonia.Input.PointerEventArgs e)
+    {
+        if (!_draggingVfCurve) return;
+        ApplyLinuxVfCurveDrag(e.GetPosition(VfCurveCanvas));
+    }
+
+    private void VfCurveCanvas_PointerReleased(object? s, Avalonia.Input.PointerReleasedEventArgs e)
+    {
+        if (!_draggingVfCurve) return;
+        _draggingVfCurve = false;
+        ApplyLinuxVfCurveDrag(e.GetPosition(VfCurveCanvas));
+        ShowToast($"Curve target set: {(int)SliderVfOffset.Value:+#;-#;0} · {(int)SliderClockCap.Value} MHz Cap.");
+    }
+
+    private void ApplyLinuxVfCurveDrag(Point pos)
+    {
+        double w = VfCurveCanvas.Bounds.Width > 20 ? VfCurveCanvas.Bounds.Width : 800;
+        double h = VfCurveCanvas.Bounds.Height > 20 ? VfCurveCanvas.Bounds.Height : 114;
+        double minV = 700, maxV = 1100;
+        double maxF = Math.Max(2200, (_latest.CoreClockMaxMhz > 0 ? _latest.CoreClockMaxMhz : 2100) + 150);
+        double minF = 200;
+
+        int targetMv = (int)Math.Round(minV + Math.Clamp(pos.X / w, 0, 1) * (maxV - minV));
+        int rawClock = (int)(Math.Round((minF + Math.Clamp((h - 8 - pos.Y) / (h - 14), 0, 1) * (maxF - minF)) / 15.0) * 15);
+        int targetClock = (int)Math.Clamp(rawClock, 1200, SliderClockCap.Maximum);
+
+        int stockPeak = _latest.CoreClockMaxMhz > 0 ? _latest.CoreClockMaxMhz : 2100;
+        bool isAmd = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+        int targetVf;
+        if (isAmd)
+        {
+            targetVf = (int)Math.Clamp(Math.Round((targetMv - 1020) / 5.0) * 5, SliderVfOffset.Minimum, 0);
+        }
+        else
+        {
+            double stockAtMv = stockPeak - ((1075.0 - targetMv) * 1.85);
+            targetVf = (int)Math.Clamp(Math.Round((targetClock - stockAtMv) / 15.0) * 15, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
+        }
+
+        _syncingCustomInputs = true;
+        try
+        {
+            SliderClockCap.Value = targetClock;
+            SliderVfOffset.Value = targetVf;
+            UpdateAllCustomTuningBoxes();
+        }
+        finally { _syncingCustomInputs = false; }
+
+        TxtVfDragHint.Text = $"Target: {targetClock} MHz @ ~{targetMv} mV ({targetVf:+#;-#;0})";
+        RenderLinuxVfCurveGraph(_latest);
+    }
+
+    private void RenderLinuxVfCurveGraph(LinuxTelemetrySnapshot t)
+    {
+        if (VfCurveCanvas == null) return;
+        double w = VfCurveCanvas.Bounds.Width > 20 ? VfCurveCanvas.Bounds.Width : 800;
+        double h = VfCurveCanvas.Bounds.Height > 20 ? VfCurveCanvas.Bounds.Height : 114;
+        double minV = 700, maxV = 1100;
+        double maxF = Math.Max(2200, (t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2100) + 150);
+        double minF = 200;
+
+        double ToX(double mv) => Math.Clamp((mv - minV) / (maxV - minV), 0, 1) * w;
+        double ToY(double mhz) => h - Math.Clamp((mhz - minF) / (maxF - minF), 0, 1) * (h - 14) - 8;
+
+        if (TxtVfCurvePoint != null && t.CoreClockMhz > 0)
+            TxtVfCurvePoint.Text = t.VoltageMv > 0 ? $"• {t.VoltageMv:F0} mV @ {t.CoreClockMhz} MHz" : $"• {t.CoreClockMhz} MHz";
+
+        int cap = (int)Math.Round(SliderClockCap.Value);
+        int vf = (int)Math.Round(SliderVfOffset.Value);
+        var capPts = new Points();
+        if (cap > 0)
+        {
+            double cy = ToY(cap);
+            capPts.Add(new Point(0, cy));
+            capPts.Add(new Point(w, cy));
+            int peak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2100;
+            double estMv = Math.Clamp(1075.0 - ((peak - (cap - Math.Max(0, vf))) / 1.85), 720, 1085);
+            VfTargetDot.IsVisible = true;
+            Canvas.SetLeft(VfTargetDot, ToX(estMv) - 6);
+            Canvas.SetTop(VfTargetDot, cy - 6);
+            if (!_draggingVfCurve) TxtVfDragHint.Text = $"Target: {cap} MHz @ ~{estMv:F0} mV ({vf:+#;-#;0})";
+        }
+        else
+        {
+            VfTargetDot.IsVisible = false;
+            if (!_draggingVfCurve) TxtVfDragHint.Text = "";
+        }
+        VfStockLine.Points = capPts;
+
+        var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
+        if (knee != null && knee.VoltageBacked && knee.KneeVoltageMv >= 700)
+        {
+            double kx = ToX(knee.KneeVoltageMv);
+            double ky = ToY(knee.KneeBaseClockMhz + Math.Max(0, vf));
+            VfKneeMarker.IsVisible = true;
+            Canvas.SetLeft(VfKneeMarker, kx - 5.5);
+            Canvas.SetTop(VfKneeMarker, ky - 5.5);
+            TxtVfKneeLabel.Text = $"Knee {knee.KneeVoltageMv}mV";
+            TxtVfKneeLabel.IsVisible = true;
+            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx + 8, 4, w - 76));
+            Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 16, 2, h - 18));
+        }
+        else
+        {
+            VfKneeMarker.IsVisible = false;
+            TxtVfKneeLabel.IsVisible = false;
+        }
+
+        var pts = new Points();
+        foreach (var pt in _history.Where(s => s.VoltageMv >= 650 && s.CoreClockMhz >= 200)
+                                   .GroupBy(s => (int)Math.Round(s.VoltageMv / 10.0) * 10)
+                                   .Select(g => (Mv: (double)g.Key, Mhz: g.Average(x => x.CoreClockMhz)))
+                                   .OrderBy(p => p.Mv))
+            pts.Add(new Point(ToX(pt.Mv), ToY(pt.Mhz)));
+        VfActiveLine.Points = pts;
+
+        if (t.VoltageMv >= 650 && t.CoreClockMhz >= 100)
+        {
+            VfLiveDot.IsVisible = true;
+            Canvas.SetLeft(VfLiveDot, ToX(t.VoltageMv) - 5);
+            Canvas.SetTop(VfLiveDot, ToY(Math.Max(minF, t.CoreClockMhz)) - 5);
+        }
+        else
+        {
+            VfLiveDot.IsVisible = false;
         }
     }
 

@@ -39,6 +39,7 @@ public partial class App : System.Windows.Application
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
     public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
     public ProfileDiffService ProfileDiff { get; private set; } = null!;
+    public SiliconCalibratorService Calibrator { get; private set; } = null!;
 
     public ActiveGameInfo? ActiveGame { get; private set; }
     public string OptimizationGoal { get; set; } = "stock"; // stock | quiet-uv | balanced-uv | max-power
@@ -177,6 +178,7 @@ public partial class App : System.Windows.Application
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         ProfileDiff = new ProfileDiffService(Store.DataDirectory);
+        Calibrator = new SiliconCalibratorService(Nvml, Store, ProfileDiff);
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
             Nvml,
@@ -206,7 +208,8 @@ public partial class App : System.Windows.Application
             {
                 OptimizationGoal = appliedId;
                 ProfileChanged?.Invoke(appliedId);
-            }));
+            }),
+            NvidiaDrs);
         // Start watching built-in games (bf6, Discovery-d, custom EXEs) immediately before disk scan completes!
         FocusMode.UpdateConfig(Store.Settings.Focus, DiscoveredGames);
 
@@ -335,7 +338,7 @@ public partial class App : System.Windows.Application
                             || CornerHud.IsVisible
                             || FullOverlay.IsVisible;
 
-        if (!anyUiVisible && !SessionLogger.IsRecording)
+        if (!anyUiVisible && !SessionLogger.IsRecording && !Calibrator.IsRunning)
         {
             // Zero-waste tray mode: only touch NVML/SuperIO every 3s if a custom GPU or PC fan curve is actively driving fans
             if (!Nvml.FanCurve.Enabled && !PcFans.Config.Enabled) return;
@@ -345,7 +348,7 @@ public partial class App : System.Windows.Application
 
         // Ultra-low-overhead gaming mode: when a game is running and no Overlay is visible,
         // poll NVML/NVAPI/CPU every 3 seconds instead of every 1s (cuts NVIDIA RM driver lock IOCTLs by 67%!).
-        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible;
+        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible && !Calibrator.IsRunning;
         _gameDetectTick++;
         if (inGameQuietPoll && _gameDetectTick % 3 != 0)
             return;
@@ -354,6 +357,7 @@ public partial class App : System.Windows.Application
         LatestTelemetry = snap;
         PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsFanDisplayVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
+        Calibrator.Tick(snap);
         if (snap.FpsCurrent >= 10)
         {
             string? gName = ActiveGame?.Name;

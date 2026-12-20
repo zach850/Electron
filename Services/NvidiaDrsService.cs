@@ -180,6 +180,20 @@ public sealed class NvidiaDrsService
         });
     }
 
+    public (bool Ok, string Message) SetExactFpsCap(uint targetFps)
+    {
+        uint clamped = targetFps == 0 ? 0u : Math.Clamp(targetFps, 30u, 1000u);
+        return RunWithSession((s, p) =>
+        {
+            if (!TryWriteDword(s, p, SETTING_FRL_FPS, clamped))
+                return (false, "Driver rejected Frame Rate Limiter update.");
+            if (_save!(s) != 0) return (false, "Failed to save NVIDIA Driver Profile.");
+            return clamped > 0
+                ? (true, $"Set NVIDIA Driver FPS Cap → {clamped} FPS.")
+                : (true, "Removed NVIDIA Driver Frame Rate Limiter (uncapped).");
+        });
+    }
+
     public (bool Ok, string Message) SetAutoVrrFpsCap(bool enable)
     {
         int maxHz = GetMonitorMaxHz();

@@ -442,30 +442,58 @@
 
                             <!-- ==================== SUB-VIEW 2: PROFILES & WATCHDOG ==================== -->
                             <StackPanel x:Name="SubTabProfiles" Visibility="Collapsed">
-                                <!-- Visual Live V/F Curve Graph -->
+                                <!-- Compact 1-Line Silicon Auto-Calibrator Strip -->
+                                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,14" Padding="14,10">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                            <Button x:Name="BtnCalibrateFromData" Content="From Data" Style="{StaticResource GhostButton}" Padding="9,4" FontSize="11" Margin="0,0,6,0"
+                                                    Click="BtnCalibrateFromData_Click" Visibility="Collapsed" ToolTip="Instantly compute your Silicon Grade &amp; ceiling from recorded V/F telemetry"/>
+                                            <Button x:Name="BtnAutoCalibrate" Content="Auto-Calibrate" Style="{StaticResource PrimaryButton}" Padding="11,4" FontSize="11"
+                                                    Click="BtnAutoCalibrate_Click" ToolTip="Safely steps +15 MHz every 15s during active gameplay, backs off -15 MHz for stability, and calibrates all presets to your exact GPU die"/>
+                                            <Button x:Name="BtnCalibrateCancel" Content="Cancel" Style="{StaticResource GhostButton}" Padding="9,4" FontSize="11" Margin="6,0,0,0"
+                                                    Click="BtnCalibrateCancel_Click" Visibility="Collapsed"/>
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border x:Name="BadgeSiliconGrade" Background="#0E2A38" BorderBrush="#22D3EE" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtSiliconGrade" Text="SILICON" FontSize="10" FontWeight="Bold" Foreground="#22D3EE"/>
+                                            </Border>
+                                            <TextBlock x:Name="TxtCalibratorStatus" Text="Auto-Calibrate maps your GPU's exact safe V/F ceiling during gameplay." FontSize="12" Foreground="#CBD5E1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Border>
+
+                                <!-- Interactive Live V/F Curve Editor + Measured Kneedle Knee -->
                                 <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18" Padding="18,16">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,10">
                                             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="Live Operating Points (Real Hardware Data)" FontSize="14" FontWeight="SemiBold"/>
+                                                <TextBlock Text="Interactive V/F Curve" FontSize="14" FontWeight="SemiBold"/>
                                                 <TextBlock x:Name="TxtVfCurvePoint" Text="  •  881 mV @ 1890 MHz" FontSize="12.5" Foreground="#34D399" VerticalAlignment="Center"/>
                                             </StackPanel>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                                <TextBlock Text="--- Clock Cap" FontSize="11" Foreground="#A78BFA" Margin="0,0,12,0"/>
-                                                <TextBlock Text="━━ Observed (mV, MHz)" FontSize="11" FontWeight="SemiBold" Foreground="#22D3EE" Margin="0,0,12,0"/>
-                                                <TextBlock Text="● Live" FontSize="11" FontWeight="SemiBold" Foreground="#34D399"/>
+                                                <TextBlock Text="Drag to set Cap &amp; V/F" FontSize="10.5" Foreground="#94A3B8" Margin="0,0,12,0"/>
+                                                <TextBlock Text="◆ Knee" FontSize="10.5" Foreground="#38BDF8" Margin="0,0,10,0"/>
+                                                <TextBlock Text="--- Cap" FontSize="10.5" Foreground="#A78BFA" Margin="0,0,10,0"/>
+                                                <TextBlock Text="● Live" FontSize="10.5" FontWeight="SemiBold" Foreground="#34D399"/>
                                             </StackPanel>
                                         </DockPanel>
-                                        <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="132" Padding="10,8">
+                                        <Border Background="#090D16" BorderBrush="#182234" BorderThickness="1" CornerRadius="10" Height="142" Padding="10,8">
                                             <Grid>
-                                                <Canvas x:Name="VfCurveCanvas" ClipToBounds="True">
+                                                <Canvas x:Name="VfCurveCanvas" ClipToBounds="True" Background="Transparent" Cursor="Cross"
+                                                        MouseLeftButtonDown="VfCurveCanvas_MouseDown"
+                                                        MouseMove="VfCurveCanvas_MouseMove"
+                                                        MouseLeftButtonUp="VfCurveCanvas_MouseUp">
                                                     <Polyline x:Name="VfStockLine" Stroke="#A78BFA" StrokeThickness="1.6" StrokeDashArray="5 4"/>
                                                     <Polyline x:Name="VfActiveLine" Stroke="#22D3EE" StrokeThickness="2.2" StrokeLineJoin="Round"/>
+                                                    <Ellipse x:Name="VfKneeMarker" Width="11" Height="11" Fill="#0E2A38" Stroke="#38BDF8" StrokeThickness="2" Visibility="Collapsed"/>
+                                                    <TextBlock x:Name="TxtVfKneeLabel" FontSize="10" FontWeight="SemiBold" Foreground="#38BDF8" Visibility="Collapsed"/>
+                                                    <Ellipse x:Name="VfTargetDot" Width="12" Height="12" Fill="#A78BFA" Stroke="#FFFFFF" StrokeThickness="2" Visibility="Collapsed"/>
                                                     <Ellipse x:Name="VfLiveDot" Width="10" Height="10" Fill="#34D399" Stroke="#FFFFFF" StrokeThickness="1.5" Visibility="Collapsed"/>
                                                 </Canvas>
-                                                <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left"/>
-                                                <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center"/>
-                                                <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right"/>
+                                                <TextBlock x:Name="TxtVfDragHint" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#C4B5FD" VerticalAlignment="Top" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                                                <TextBlock Text="700 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+                                                <TextBlock Text="900 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+                                                <TextBlock Text="1100 mV" FontSize="10" Foreground="#475569" VerticalAlignment="Bottom" HorizontalAlignment="Right" IsHitTestVisible="False"/>
                                             </Grid>
                                         </Border>
                                     </StackPanel>
