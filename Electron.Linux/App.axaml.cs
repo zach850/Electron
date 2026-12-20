@@ -18,6 +18,7 @@ public partial class App : Application
     public LinuxHealthAuditService HealthAudit { get; private set; } = null!;
     public LinuxHardwareSpecsService HardwareSpecs { get; private set; } = null!;
     public LinuxPerGameProfileService PerGameProfiles { get; private set; } = null!;
+    public LinuxProfileDiffService ProfileDiff { get; private set; } = null!;
 
     public override void Initialize()
     {
@@ -35,9 +36,11 @@ public partial class App : Application
         GameScanner = new LinuxGameScannerService();
         HealthAudit = new LinuxHealthAuditService(Gpu, Handheld);
         HardwareSpecs = new LinuxHardwareSpecsService();
+        ProfileDiff = new LinuxProfileDiffService(Store.ConfigDirectory);
         PerGameProfiles = new LinuxPerGameProfileService(Gpu, Store, appliedId =>
         {
             Store.Settings.ActiveProfileId = appliedId;
+            ProfileDiff.NotifyProfileSwitched(appliedId);
         });
 
         // Sync saved fan curve points (never force fan takeover until user picks a preset or already enabled)

@@ -57,7 +57,7 @@ Installs to `%LocalAppData%\Electron`, adds a Start Menu shortcut, and updates i
   ```bash
   curl -fsSL https://raw.githubusercontent.com/zach850/Electron/main/install.sh | bash
   ```
-  <sub>Re-run to update, or pass <code>--check</code> / <code>--uninstall</code>.</sub>
+  <sub>Re-run to update, pass <code>--check</code> / <code>--uninstall</code>, or click <strong>Update vX.Y.Z</strong> inside Electron for 1-click in-app updates with confirmation.</sub>
 
 ---
 
@@ -107,7 +107,7 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 | **AMD / Intel** | ADL2 / IGCL (`-mV`, Cap, Power, Fan) | `/sys/class/drm` + `hwmon` (`power1_cap`, `pp_od_clk_voltage`) |
 | **CPU & Case Fans** | Driverless default + opt-in WHQL **PawnIO** + USB AIO HID | Native `/sys/class/hwmon` (`coretemp`, `k10temp`, `nct6775`, `nzxt-kraken3`) |
 | **FPS & Overlay** | Built-in Kernel ETW + Win32 MPO HUD (`F9`) & Panel (`Alt+E`) | Floating Desktop Mini-HUD + **MangoHud** + Gamescope `stats.pipe` |
-| **Handheld & Daemon** | Per-Game Profiles, NVAPI DRS, Upscaler Vault, 11-point Win11 Health | Headless `electron-daemon` (zero-password), **Handheld** tab, **Decky Loader** plugin |
+| **Handheld & Daemon** | Per-Game Profiles, SOTA Profile Advisor, NVAPI DRS, Upscaler Vault, 11-point Win11 Health | Headless `electron-daemon` (zero-password), SOTA Profile Advisor, **Handheld** tab, **Decky Loader** plugin |
 </details>
 
 ---
@@ -130,7 +130,7 @@ dotnet build ElectronNative.csproj -c Release
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
-./dist/linux/Electron --selftest   # 61 automated hardware, handheld & daemon checks
+./dist/linux/Electron --selftest   # 63 automated hardware, handheld, advisor & daemon checks
 ./dist/linux/Electron
 ```
 </details>

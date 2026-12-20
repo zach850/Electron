@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.5] — 2026-12-19
+### Added (Full Linux Parity)
+- **Linux 1-Click In-App Self-Updater & Confirmation Dialog (`Electron.Linux`):** Clicking **`Update vX.Y.Z`** opens a dark Avalonia confirmation modal (`Not Now` / `Update to vX.Y.Z`), downloads `Electron-Linux-x64.tar.gz` with live progress, validates the ELF header, atomically swaps the binary (elevating via `pkexec` only when needed), and relaunches automatically.
+- **Linux SOTA Smart Profile Advisor (`LinuxProfileDiffService`):** Full parity with Windows — active-load gating (`≥ 35%` GPU), dedicated `≥ 70%` buckets, 24-bin empirical V/F (and Watt-binned Power-vs-Clock fallback when sysfs mV is absent) Satopaa Kneedle Pareto-knee solver, Welford + Welch's t-test, 2D Pareto frontier convergence, and vendor-aware NVIDIA (`+MHz`) / AMD (`-mV`) **Sweet Spot**, **Max Push**, and **Ultra Cool** 1-click proposals.
+- **Linux Exact Numeric Slider Inputs & Instant Pill Sync:** Replaced static Custom Profile slider labels with two-way synced inline numeric `TextBox` inputs (`Enter` / `Esc` / `↑` / `↓` / `Shift + ↑/↓`), disabled forced tick snapping, synced sliders across all profile switchers, and refreshed Games tab amber pills immediately on save/create/delete.
+- **Expanded Linux `--selftest`:** Added automated SOTA Profile Advisor assertions (now **63 checks**).
+
 ## [v1.5.4] — 2026-12-19
 ### Improved
 - **Update Confirmation Dialog:** Clicking **Check for Updates** or the top-bar **`Update vX.Y.Z`** button now opens a dark confirmation dialog (`Not Now` / `Update to vX.Y.Z`) showing your current vs. latest version before downloading or restarting.

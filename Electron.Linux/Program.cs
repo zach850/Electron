@@ -683,6 +683,33 @@ internal sealed class Program
             LinuxDaemonClient.InvalidateCache();
             Assert(!File.Exists(testSock), "electron-daemon cleaned up Unix socket cleanly on shutdown");
 
+            // 13. Linux SOTA Smart Profile Advisor (Menu Load Gate, Empirical Kneedle Knee, Welch's t-test, Multi-Tier Proposals & Pareto Convergence)
+            string diffTmp = Path.Combine(tmp, "diff_sota");
+            var diffSvc = new LinuxProfileDiffService(diffTmp);
+            var diffRng = new Random(42);
+            var nvPresets = new List<GpuProfilePreset>
+            {
+                new() { Id = "stock", Name = "Stock", CoreVfOffsetMhz = 0, MaxClockMhz = 0, PowerLimitPct = 100 },
+                new() { Id = "quiet-uv", Name = "Quiet", CoreVfOffsetMhz = 90, MaxClockMhz = 1830, PowerLimitPct = 100 },
+                new() { Id = "balanced-uv", Name = "Balanced", CoreVfOffsetMhz = 105, MaxClockMhz = 1920, PowerLimitPct = 115 },
+                new() { Id = "max-power", Name = "Max Power", CoreVfOffsetMhz = 60, MaxClockMhz = 0, PowerLimitPct = 115 },
+            };
+            // Menu samples (< 35% GPU load) must be filtered out
+            for (int i = 0; i < 20; i++)
+                diffSvc.RecordSample("Battlefield 6", "stock", "Stock", new LinuxTelemetrySnapshot { GpuVendor = "NVIDIA", GpuLoadPercent = 18, PowerDrawW = 50, TempC = 42, CoreClockMhz = 1200, VoltageMv = 750, SupportsVfOffset = true }, liveFps: 60, bypassSettle: false);
+            for (int i = 0; i < 55; i++)
+            {
+                double n = (diffRng.NextDouble() - 0.5) * 16.0;
+                diffSvc.RecordSample("Battlefield 6", "quiet-uv", "Quiet", new LinuxTelemetrySnapshot { GpuVendor = "NVIDIA", GpuLoadPercent = 95, PowerDrawW = 132, TempC = 51, CoreClockMhz = 1830, VoltageMv = 875, CoreVfOffsetMhz = 90, SupportsVfOffset = true }, liveFps: 104 + n, bypassSettle: true);
+                diffSvc.RecordSample("Battlefield 6", "balanced-uv", "Balanced", new LinuxTelemetrySnapshot { GpuVendor = "NVIDIA", GpuLoadPercent = 96, PowerDrawW = 156, TempC = 54, CoreClockMhz = 1920, VoltageMv = 950, CoreVfOffsetMhz = 105, SupportsVfOffset = true }, liveFps: 113 + n, bypassSettle: true);
+                diffSvc.RecordSample("Battlefield 6", "max-power", "Max Power", new LinuxTelemetrySnapshot { GpuVendor = "NVIDIA", GpuLoadPercent = 97, PowerDrawW = 198, TempC = 59, CoreClockMhz = 2000, VoltageMv = 1075, CoreVfOffsetMhz = 60, SupportsVfOffset = true }, liveFps: 114.5 + n, bypassSettle: true);
+            }
+            var (_, bfRows) = diffSvc.GetComparison(gameName: "Battlefield 6");
+            Assert(!bfRows.Any(r => r.ProfileId == "stock"), "Linux SOTA Advisor filtered out low-load menu samples (< 35% GPU)");
+            var bfRec = diffSvc.EvaluateRecommendation("NVIDIA", nvPresets, 220, 264, 2100, true, Array.Empty<CustomGpuProfile>(), "Battlefield 6");
+            Assert(bfRec is { IsReady: true, WinnerProfileId: "balanced-uv" } && bfRec.MeasuredKnee != null && bfRec.CustomProposals.Count == 2,
+                $"Linux SOTA Advisor crowned Balanced, detected {bfRec?.MeasuredKnee?.KneeVoltageMv}mV empirical knee & proposed {bfRec?.CustomProposals.Count} custom profiles");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }
