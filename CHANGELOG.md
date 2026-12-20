@@ -2,6 +2,16 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.2] — 2026-12-20
+### Added (Windows & Linux)
+- **Data-Backed 4-Pillar System Health Snapshot & 1-Click `Copy Report`:** Compact **Hardware · Storage · Stability (14d) · Gaming OS** summary cards at the top of System Health with plain-text clipboard export.
+- **5 Real Hardware & Stability Diagnostics:**
+  - **14-Day Stability & Crash Monitor:** Native `wevtapi.dll` Event Log query on Windows (BugCheck `1001`, Display `4101` TDR, `WHEA-Logger 18–20`, `Kernel-Power 41`) and `journalctl -k` MCE / GPU reset monitor on Linux (honestly reports `Log N/A` if access is denied).
+  - **SSD / NVMe SMART Health, Temp & Free-Space Headroom:** Queries `MSFT_PhysicalDisk` & `MSFT_StorageReliabilityCounter` (wear %, temp, uncorrected read/write errors) + Linux `nvme` hwmon thermals and `<15%` dynamic SLC cache free-space cliff (`SMART N/A` if WMI unavailable).
+  - **Load-Aware Thermal Paste & Cooling Health (`ΔT = P × R_th`):** Evaluates GPU `Hotspot − Core Δ` separately under active load (`≥50%` GPU / `≥80W`) vs desktop idle (`62°C` floor above VBIOS 0-RPM fan-stop thresholds).
+  - **Hardware-Exact Resizable BAR Check:** Direct NVML `nvmlDeviceGetBAR1MemoryInfo` aperture check (`256 MB` legacy window vs full addressable VRAM).
+  - **SMBIOS DIMM Topology & Live RAM Pressure:** Reports exact SMBIOS Type 17 DIMM configuration (`1 DIMM Single-Channel`, `Symmetric`, or `Mixed/Asymmetric`) alongside live physical memory utilization.
+
 ## [v1.7.1] — 2026-12-20
 ### Improved
 - **Expandable V/F Curve & Plain-English Labels (Windows & Linux):** Added an inline **`Expand` / `Compact`** toggle to the Interactive V/F Curve (`164 px` ↔ `290 px`) for finer dragging precision, renamed jargon `Knee` labels to **`Sweet Spot`** (`◆ Sweet Spot`, **`Snap to Sweet Spot`**) with a plain-English hover tooltip, and simplified the Overlay subtitle to *"Zero DLL injection — safe for all anti-cheat games."*
