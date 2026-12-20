@@ -310,9 +310,17 @@ internal sealed class Program
             string ueIni = Path.Combine(ueIniDir, "GameUserSettings.ini");
             File.WriteAllText(ueIni, "[ScalabilityGroups]\nsg.ShadowQuality=3\nsg.FoliageQuality=3\n");
 
+            // Symlink .steam/steam -> .local/share/Steam + libraryfolders.vdf to verify zero duplicates on Bazzite/SteamOS!
+            string dotSteam = Path.Combine(fakeHome, ".steam");
+            Directory.CreateDirectory(dotSteam);
+            string steamRootTarget = Path.Combine(fakeHome, ".local", "share", "Steam");
+            string steamSymlink = Path.Combine(dotSteam, "steam");
+            try { Directory.CreateSymbolicLink(steamSymlink, steamRootTarget); } catch { }
+            File.WriteAllText(Path.Combine(steamApps, "libraryfolders.vdf"), $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{steamSymlink}\" }} }}");
+
             var scanner = new LinuxGameScannerService();
             var (games, ues) = scanner.ScanAll(fakeHome);
-            Assert(games.Count == 2, $"Steam scanner found {games.Count} games");
+            Assert(games.Count == 2, $"Steam scanner deduplicated symlinked libraries cleanly (found {games.Count} unique games)");
             var cp = games.FirstOrDefault(g => g.Name == "Cyberpunk 2077");
             var apex = games.FirstOrDefault(g => g.Name == "Apex Legends");
             Assert(cp != null && cp.ModSafe && cp.Upscalers.Contains("DLSS"), "Mod-safe game + DLSS detected");

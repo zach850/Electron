@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using ElectronLinux.Models;
 
@@ -13,6 +14,34 @@ namespace ElectronLinux.Services;
 /// </summary>
 public sealed class LinuxGameScannerService
 {
+    [DllImport("libc", SetLastError = true)]
+    private static extern IntPtr realpath(string path, IntPtr resolvedPath);
+
+    [DllImport("libc")]
+    private static extern void free(IntPtr ptr);
+
+    private static string CanonicalPath(string path)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                IntPtr ptr = realpath(path, IntPtr.Zero);
+                if (ptr != IntPtr.Zero)
+                {
+                    try
+                    {
+                        string? resolved = Marshal.PtrToStringUTF8(ptr);
+                        if (!string.IsNullOrWhiteSpace(resolved))
+                            return resolved.TrimEnd('/');
+                    }
+                    finally { free(ptr); }
+                }
+            }
+            catch { }
+        }
+        return Path.GetFullPath(path).TrimEnd('/');
+    }
     private static readonly string[] AntiCheatMarkers =
     {
         "EasyAntiCheat", "BattlEye", "EAAntiCheat", "vgc.exe", "vgk.sys", "RICOCHET", "anticheat"
@@ -31,7 +60,7 @@ public sealed class LinuxGameScannerService
             Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
         }
         .Where(Directory.Exists)
-        .Select(Path.GetFullPath)
+        .Select(CanonicalPath)
         .Distinct(StringComparer.Ordinal)
         .ToList();
 
@@ -39,7 +68,7 @@ public sealed class LinuxGameScannerService
         foreach (string root in steamRoots)
         {
             string sa = Path.Combine(root, "steamapps");
-            if (Directory.Exists(sa)) librarySteamApps.Add(sa);
+            if (Directory.Exists(sa)) librarySteamApps.Add(CanonicalPath(sa));
 
             string vdf = Path.Combine(sa, "libraryfolders.vdf");
             if (File.Exists(vdf))
@@ -49,7 +78,7 @@ public sealed class LinuxGameScannerService
                     foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
                     {
                         string libSa = Path.Combine(m.Groups[1].Value.Replace("\\\\", "/"), "steamapps");
-                        if (Directory.Exists(libSa)) librarySteamApps.Add(libSa);
+                        if (Directory.Exists(libSa)) librarySteamApps.Add(CanonicalPath(libSa));
                     }
                 }
                 catch { }
@@ -57,6 +86,8 @@ public sealed class LinuxGameScannerService
         }
 
         var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenUePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string steamApps in librarySteamApps)
         {
@@ -75,14 +106,17 @@ public sealed class LinuxGameScannerService
                         continue;
 
                     string fullDir = Path.Combine(steamApps, "common", installDir);
-                    if (!Directory.Exists(fullDir) || !seenDirs.Add(fullDir)) continue;
+                    if (!Directory.Exists(fullDir)) continue;
+                    string canonDir = CanonicalPath(fullDir);
+                    if (!seenDirs.Add(canonDir)) continue;
+                    if (!string.IsNullOrWhiteSpace(appId) && !seenAppIds.Add(appId)) continue;
 
-                    var (modSafe, upscalers) = InspectGameDir(fullDir);
+                    var (modSafe, upscalers) = InspectGameDir(canonDir);
                     games.Add(new LinuxGameInfo
                     {
                         Name = name,
                         Launcher = "Steam",
-                        InstallDir = fullDir,
+                        InstallDir = canonDir,
                         AppId = appId,
                         ModSafe = modSafe,
                         Upscalers = upscalers,
@@ -93,7 +127,7 @@ public sealed class LinuxGameScannerService
                     {
                         string pfxLocal = Path.Combine(steamApps, "compatdata", appId, "pfx", "drive_c", "users", "steamuser", "AppData", "Local");
                         if (Directory.Exists(pfxLocal))
-                            FindUeInis(pfxLocal, name, ueConfigs);
+                            FindUeInis(pfxLocal, name, ueConfigs, seenUePaths);
                     }
                 }
             }
@@ -111,14 +145,16 @@ public sealed class LinuxGameScannerService
                 {
                     string title = m.Groups[1].Value;
                     string path = m.Groups[2].Value;
-                    if (Directory.Exists(path) && seenDirs.Add(path))
+                    if (!Directory.Exists(path)) continue;
+                    string canonPath = CanonicalPath(path);
+                    if (seenDirs.Add(canonPath))
                     {
-                        var (modSafe, upscalers) = InspectGameDir(path);
+                        var (modSafe, upscalers) = InspectGameDir(canonPath);
                         games.Add(new LinuxGameInfo
                         {
                             Name = title,
                             Launcher = "Heroic",
-                            InstallDir = path,
+                            InstallDir = canonPath,
                             ModSafe = modSafe,
                             Upscalers = upscalers,
                         });
@@ -175,7 +211,7 @@ public sealed class LinuxGameScannerService
         catch (Exception ex) { return (false, ex.Message); }
     }
 
-    private static void FindUeInis(string localAppData, string gameName, List<LinuxUeConfigInfo> results)
+    private static void FindUeInis(string localAppData, string gameName, List<LinuxUeConfigInfo> results, HashSet<string> seenUePaths)
     {
         try
         {
@@ -186,11 +222,14 @@ public sealed class LinuxGameScannerService
                     ini = Path.Combine(sub, "Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini");
                 if (!File.Exists(ini)) continue;
 
+                string canonIni = CanonicalPath(ini);
+                if (!seenUePaths.Add(canonIni)) continue;
+
                 results.Add(new LinuxUeConfigInfo
                 {
                     DisplayName = gameName,
-                    IniPath = ini,
-                    HasBackup = File.Exists(ini + ".electron-backup"),
+                    IniPath = canonIni,
+                    HasBackup = File.Exists(canonIni + ".electron-backup"),
                     Summary = "Proton UE4/UE5 GameUserSettings.ini",
                 });
                 return;
