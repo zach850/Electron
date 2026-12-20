@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using ElectronLinux.Models;
 
 namespace ElectronLinux.Services;
@@ -341,21 +342,34 @@ public sealed class LinuxHealthAuditService
         bool avail = false;
         try
         {
-            var psi = new ProcessStartInfo("journalctl", "-k --since \"14 days ago\" -p err --no-pager -n 200")
+            var psi = new ProcessStartInfo("journalctl")
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
             };
+            psi.ArgumentList.Add("-k");
+            psi.ArgumentList.Add("--since=14 days ago");
+            psi.ArgumentList.Add("-p");
+            psi.ArgumentList.Add("err");
+            psi.ArgumentList.Add("--no-pager");
+            psi.ArgumentList.Add("-n");
+            psi.ArgumentList.Add("200");
+
             using var p = Process.Start(psi);
             if (p != null)
             {
-                string outTxt = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(1500);
-                if (p.ExitCode == 0)
+                var outTask = p.StandardOutput.ReadToEndAsync();
+                var errTask = p.StandardError.ReadToEndAsync();
+                if (!p.WaitForExit(1500))
                 {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                }
+                else if (p.ExitCode == 0 && outTask.Wait(500))
+                {
+                    _ = errTask.Wait(200);
                     avail = true;
-                    foreach (var line in outTxt.Split('\n'))
+                    foreach (var line in outTask.Result.Split('\n'))
                     {
                         if (line.Contains("mce:", StringComparison.OrdinalIgnoreCase) || line.Contains("Hardware Error", StringComparison.OrdinalIgnoreCase)) mce++;
                         if (line.Contains("GPU reset", StringComparison.OrdinalIgnoreCase) || line.Contains("NVRM: Xid", StringComparison.OrdinalIgnoreCase)) resets++;
@@ -375,18 +389,19 @@ public sealed class LinuxHealthAuditService
         int maxTemp = 0;
         try
         {
-            if (OperatingSystem.IsLinux() && Directory.Exists("/sys/class/nvme"))
+            // Strictly non-recursive scan of /sys/class/hwmon (never AllDirectories on /sys due to sysfs symlink cycles!)
+            if (OperatingSystem.IsLinux() && Directory.Exists("/sys/class/hwmon"))
             {
-                foreach (var nv in Directory.GetDirectories("/sys/class/nvme"))
+                foreach (var hw in Directory.GetDirectories("/sys/class/hwmon"))
                 {
-                    foreach (var hw in Directory.GetDirectories(nv, "hwmon*", SearchOption.AllDirectories))
+                    string namePath = Path.Combine(hw, "name");
+                    if (!File.Exists(namePath)) continue;
+                    if (!File.ReadAllText(namePath).Trim().StartsWith("nvme", StringComparison.OrdinalIgnoreCase)) continue;
+                    string tf = Path.Combine(hw, "temp1_input");
+                    if (File.Exists(tf) && int.TryParse(File.ReadAllText(tf).Trim(), out int mc))
                     {
-                        string tf = Path.Combine(hw, "temp1_input");
-                        if (File.Exists(tf) && int.TryParse(File.ReadAllText(tf).Trim(), out int mc))
-                        {
-                            int c = mc / 1000;
-                            if (c > maxTemp && c < 120) maxTemp = c;
-                        }
+                        int c = mc / 1000;
+                        if (c > maxTemp && c < 120) maxTemp = c;
                     }
                 }
             }
