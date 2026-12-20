@@ -2,6 +2,15 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.3] — 2026-12-20
+### Improved
+- **Motherboard-Aware Step-by-Step System Health Fix Guides (Windows):** Replaced technical API notes on manual System Health checks with clear numbered steps tailored to your detected motherboard (**ASUS**, **MSI**, **Gigabyte**, **ASRock**) for **Resizable BAR** (including RTX 30-series VBIOS note) and **XMP / EXPO**, plus actionable guides for **14-Day Stability**, **SSD/NVMe**, **Thermal Paste**, **RAM Channels**, and **PCIe Link Width**.
+- **Cleaner Storage Health Pillar (Windows & Linux):** Normal shader cache sizes no longer turn the **Storage** SSD health pillar amber when drives are healthy (`Clean Cache` button remains available; advisory threshold raised to 6 GB).
+
+### Fixed
+- **Crash Guard Ceiling Enforcement in Smart Profile Advisor (Windows):** Strictly clamps all proposed custom profiles to the learned Crash Guard V/F ceiling even if that ceiling is below the built-in Balanced preset.
+- **Automated CI & Test Suite:** Added permanent **61-assertion** Windows automated test suite (`Tests/Electron.Windows.Tests`), expanded Linux `--selftest` to **72 assertions** (including 200-iteration fuzz & corruption recovery), and hardened GitHub Actions CI with job/test timeouts and branch concurrency guards.
+
 ## [v1.7.2] — 2026-12-20
 ### Added (Windows & Linux)
 - **Data-Backed 4-Pillar System Health Snapshot & 1-Click `Copy Report`:** Compact **Hardware · Storage · Stability (14d) · Gaming OS** summary cards at the top of System Health with plain-text clipboard export.
