@@ -731,6 +731,21 @@ internal sealed class Program
             Assert(!badAb.Ok && !autoAb.IsRunning, "LinuxAutoAbTesterService rejects empty game name cleanly");
             autoAb.Cancel();
 
+            Assert(LinuxProfileDiffService.CanonicalizeGameName("bf6") == "Battlefield 6" &&
+                   LinuxProfileDiffService.CanonicalizeGameName("cs2") == "Counter-Strike 2",
+                "LinuxProfileDiffService canonicalizes bf6 -> Battlefield 6 & cs2 -> Counter-Strike 2");
+            string linuxGateTmp = Path.Combine(tmp, "diff_gate_linux");
+            var linuxGateDiff = new LinuxProfileDiffService(linuxGateTmp);
+            for (int g = 0; g < 10; g++)
+            {
+                linuxGateDiff.RecordSample("bf6", "stock", "Stock", new LinuxTelemetrySnapshot
+                {
+                    GpuVendor = "AMD", GpuLoadPercent = 50, CoreClockMhz = 261, PowerDrawW = 42, TempC = 45
+                }, liveFps: 111, bypassSettle: false);
+            }
+            Assert(linuxGateDiff.GetTrackedGameNames(1, 1).Count == 0,
+                "LinuxProfileDiffService rejects 261 MHz desktop-idle clocks cleanly");
+
             v17Store.Settings.PerGameExtras["steam:bf6"] = new LinuxPerGameExtraSettings { FanPreset = "balanced", FpsCap = 144 };
             v17Store.Settings.MangoHud.HudLayout = "stack";
             v17Store.Settings.MangoHud.HudFontScale = "lg";

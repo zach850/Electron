@@ -268,8 +268,9 @@ public partial class MainWindow : Window
         BtnRecordPanelKey.Content = ov.PanelHotkey;
         SideHudKey.Text = ov.HudHotkey;
         SidePanelKey.Text = ov.PanelHotkey;
-        SliderHudOpacity.Value = Math.Round(ov.Opacity * 100);
-        LblHudOpacity.Text = ov.Opacity >= 0.99 ? "100% · Hardware MPO" : $"{Math.Round(ov.Opacity * 100)}% · Constant-Alpha";
+        double opacityPct = Math.Clamp(Math.Round(ov.Opacity * 100), 0, 100);
+        SliderHudOpacity.Value = opacityPct;
+        LblHudOpacity.Text = FormatHudOpacityLabel(opacityPct);
         HighlightPositionButton(ov.Position);
         RefreshModularHudPills();
 
@@ -3738,12 +3739,17 @@ public partial class MainWindow : Window
         RefreshFocusLiveStatus();
     }
 
+    private static string FormatHudOpacityLabel(double pct) =>
+        pct >= 99 ? "100% · Hardware MPO"
+        : pct <= 1 ? "0% · Transparent (Text Only)"
+        : $"{pct:F0}% · Translucent";
+
     private void SliderHudOpacity_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (LblHudOpacity != null)
-            LblHudOpacity.Text = e.NewValue >= 99 ? "100% · Hardware MPO" : $"{e.NewValue:F0}% · Constant-Alpha";
+            LblHudOpacity.Text = FormatHudOpacityLabel(e.NewValue);
         if (_initializing) return;
-        _app.Store.Settings.Overlay.Opacity = e.NewValue / 100.0;
+        _app.Store.Settings.Overlay.Opacity = Math.Clamp(e.NewValue / 100.0, 0.0, 1.0);
         _app.ApplyOverlayConfig();
     }
 

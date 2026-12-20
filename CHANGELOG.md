@@ -2,6 +2,19 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.4] — 2026-12-20
+### Added & Improved (Windows & Linux Parity)
+- **0–100% Mini-HUD Background Opacity (`NativeCornerHud` + `LinuxMiniHudWindow` / MangoHud):** Lowered the HUD background opacity floor from `45%` (Windows) / `25%` (Linux) all the way down to **`0%` (transparent floating text)** — Windows uses per-pixel alpha (`UpdateLayeredWindow`) with an adaptive 1px dark drop-shadow below 55% for bright-scene legibility while preserving the pure non-layered **`100% · Hardware MPO`** fast path.
+- **SOTA Interleaved Auto-A/B & Statistical Hardening (`AutoAbTesterService` + `ProfileDiffService`, Windows & Linux):**
+  - **Interleaved 2-Pass Schedule (`A → B → C → A → B → C`, 2×30s):** Cancels live match/map drift, waits out the 2s settle guard after every switch, and pauses on desktop-idle clocks (`<800 MHz`).
+  - **Auto Silicon-Calibrated Candidate:** Automatically synthesizes & benchmarks a game-scoped Crash-Guard-bounded calibrated profile whenever Silicon Calibration is complete.
+  - **10-Second Block-Level Welch's t-Test:** Replaces raw 1 Hz IID variance with non-overlapping 10s block means + Welch–Satterthwaite degrees of freedom (and `AR(1)` effective-sample fallback) so gameplay autocorrelation no longer inflates `|t|`.
+  - **Splash-Screen, Idle-Clock & Stale-FPS Rejection + Canonical Game Merging:** Rejects `<800 MHz` idle clocks, uncapped loading/splash FPS spikes, and frozen PresentMon frames; normalizes/merges aliases (`bf6`/`bf6.exe` → `Battlefield 6`, `cs2` → `Counter-Strike 2`, etc.); auto-sanitizes legacy polluted entries on load; and scopes `loadMatched` & A/B verdicts strictly to clean active candidates.
+- **4-Point Resizable BAR Checklist & GPU PCI/VBIOS Lookup (Windows):** Enriched System Health ReBAR guidance with board-partner/PCI ID/VBIOS detection and pre-ReBAR GPU guard.
+
+### Verification
+- Expanded automated test coverage to **74 Windows assertions** (`Tests/Electron.Windows.Tests`) and **68 Linux assertions** (`--selftest`).
+
 ## [v1.7.3] — 2026-12-20
 ### Improved
 - **Motherboard-Aware Step-by-Step System Health Fix Guides (Windows):** Replaced technical API notes on manual System Health checks with clear numbered steps tailored to your detected motherboard (**ASUS**, **MSI**, **Gigabyte**, **ASRock**) for **Resizable BAR** (including RTX 30-series VBIOS note) and **XMP / EXPO**, plus actionable guides for **14-Day Stability**, **SSD/NVMe**, **Thermal Paste**, **RAM Channels**, and **PCIe Link Width**.

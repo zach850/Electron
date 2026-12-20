@@ -58,6 +58,23 @@ public sealed class GameOptimizerService
         "Taskmgr", "SystemSettings", "ApplicationFrameHost", "obs64", "NVIDIA Overlay",
     };
 
+    public static string ResolveCanonicalGameTitle(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return "";
+        string clean = CustomGpuProfile.NormalizeGameToken(rawName);
+        if (string.IsNullOrWhiteSpace(clean)) return "";
+
+        if (KnownGames.TryGetValue(clean, out var known))
+            return known.Title;
+
+        foreach (var kv in KnownGames)
+        {
+            if (CustomGpuProfile.NormalizeGameToken(kv.Value.Title).Equals(clean, StringComparison.OrdinalIgnoreCase))
+                return kv.Value.Title;
+        }
+        return clean;
+    }
+
     public static string? ResolveExeForGameTitle(
         string gameName,
         IReadOnlyList<DiscoveredGame> library,

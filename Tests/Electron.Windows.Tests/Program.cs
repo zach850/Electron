@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using ElectronNative.Models;
 using ElectronNative.Services;
+using ElectronNative.Windows;
 
 int passed = 0;
 int failed = 0;
@@ -630,6 +631,77 @@ try
         gpuRec, 264, 135, 500, true, Array.Empty<CustomGpuProfile>(), "FuzzGame", minSecondsPerProfile: 5);
     Assert(fuzzClean && (fuzzRec == null || !double.IsNaN(fuzzRec.MeasuredKnee?.KneeWatts ?? 0)),
         "200-iteration chaotic telemetry fuzz test passed with zero crashes, zero NaNs & valid bounds");
+
+    // =========================================================================
+    // 7. CORNER HUD OPACITY RANGE (0% TRANSPARENT TO 100% HARDWARE MPO)
+    // =========================================================================
+    Assert(NativeCornerHud.ClampOpacity(-0.2) == 0.0 && NativeCornerHud.ClampOpacity(0.0) == 0.0 &&
+           NativeCornerHud.ClampOpacity(0.25) == 0.25 && NativeCornerHud.ClampOpacity(1.5) == 1.0,
+        "Corner HUD opacity clamps across full 0%..100% range");
+    Assert(NativeCornerHud.ComputeBackgroundAlpha(0.0) == 0 &&
+           NativeCornerHud.ComputeBackgroundAlpha(0.2) == 51 &&
+           NativeCornerHud.ComputeBackgroundAlpha(1.0) == 255,
+        "Corner HUD background alpha scales smoothly from 0 (fully transparent) to 255");
+    Assert(NativeCornerHud.ComputeTextShadowAlpha(0.0) == 210 &&
+           NativeCornerHud.ComputeTextShadowAlpha(0.25) > 0 &&
+           NativeCornerHud.ComputeTextShadowAlpha(0.6) == 0 &&
+           NativeCornerHud.ComputeTextShadowAlpha(1.0) == 0,
+        "Corner HUD adaptive text shadow activates below 55% background opacity and peaks at 0%");
+
+    // =========================================================================
+    // 8. SOTA A/B HARDENING: CANONICAL NAMES, IDLE/SPLASH GATES & BLOCK WELCH
+    // =========================================================================
+    Assert(ProfileDiffService.CanonicalizeGameName("bf6.exe") == "Battlefield 6" &&
+           ProfileDiffService.CanonicalizeGameName("bf6") == "Battlefield 6" &&
+           ProfileDiffService.CanonicalizeGameName("cs2") == "Counter-Strike 2",
+        "Canonical game title normalizer merges bf6/bf6.exe -> Battlefield 6 & cs2 -> Counter-Strike 2");
+
+    string sotaAbDir = Path.Combine(tmpRoot, "sota-ab");
+    Directory.CreateDirectory(sotaAbDir);
+    var sotaDiff = new ProfileDiffService(sotaAbDir);
+    // Reject 2D idle clock (<800 MHz) and uncapped splash-screen spikes (720 FPS while 1% low is 90)
+    for (int i = 0; i < 12; i++)
+    {
+        sotaDiff.RecordSample("bf6", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 111, FpsOnePercentLow = 78, GpuLoadPercent = 50, PowerDrawW = 42, CoreClockMhz = 261
+        }, bypassSettle: false);
+        sotaDiff.RecordSample("Battlefield 6", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 680, FpsOnePercentLow = 92, GpuLoadPercent = 88, PowerDrawW = 190, CoreClockMhz = 1930
+        }, bypassSettle: false);
+    }
+    var (_, sotaAfterReject) = sotaDiff.GetComparison(minSecondsPerProfile: 1, gameName: "Battlefield 6", minProfiles: 1);
+    Assert(sotaAfterReject.Count == 0,
+        "ProfileDiffService rejects 261 MHz idle clocks & 680 FPS splash-screen spikes cleanly");
+
+    // Record 35s across canonicalized "bf6" and "Battlefield 6" -> must merge into 1 game & build >=3 10s blocks
+    for (int i = 0; i < 35; i++)
+    {
+        sotaDiff.RecordSample(i % 2 == 0 ? "bf6" : "Battlefield 6", "balanced-uv", "Balanced", new TelemetrySnapshot
+        {
+            FpsCurrent = 122 + (i % 3), FpsOnePercentLow = 95, FpsZeroPointOnePercentLow = 82,
+            GpuLoadPercent = 94, PowerDrawW = 154, TempC = 53, HotspotTempC = 65,
+            CoreClockMhz = 1920, CoreVfOffsetMhz = 105, VoltageMv = 960, VramUsedMb = 5200, VramTotalMb = 8192
+        }, bypassSettle: true);
+        sotaDiff.RecordSample("Battlefield 6", "max-power", "Max Power", new TelemetrySnapshot
+        {
+            FpsCurrent = 124 + (i % 3), FpsOnePercentLow = 96, FpsZeroPointOnePercentLow = 83,
+            GpuLoadPercent = 95, PowerDrawW = 196, TempC = 60, HotspotTempC = 72,
+            CoreClockMhz = 1995, CoreVfOffsetMhz = 60, VoltageMv = 1075, VramUsedMb = 5200, VramTotalMb = 8192
+        }, bypassSettle: true);
+    }
+    var (canonName, mergedRows) = sotaDiff.GetComparison(minSecondsPerProfile: 10, gameName: "bf6", minProfiles: 2);
+    Assert(canonName == "Battlefield 6" && mergedRows.Count == 2 && mergedRows.All(r => r.BlockFpsSamples >= 3),
+        $"bf6 + Battlefield 6 merge into canonical '{canonName}' with 10s-block Welford stats ({mergedRows.FirstOrDefault()?.BlockFpsSamples} blocks)");
+
+    var blockRec = sotaDiff.EvaluateRecommendation(
+        gpuRec, 264, 135, 400, true, Array.Empty<CustomGpuProfile>(),
+        gameName: "bf6", minSecondsPerProfile: 30, advisorGoal: "balanced",
+        scopeProfileIds: new[] { "balanced-uv", "max-power" });
+    Assert(blockRec != null && blockRec.IsReady && blockRec.StatisticalNote != null &&
+           blockRec.StatisticalNote.Contains("10s-block", StringComparison.OrdinalIgnoreCase),
+        $"10s-block Welch's t-test used for autocorrelation-safe verdict ({blockRec?.StatisticalNote})");
 
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;

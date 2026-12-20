@@ -708,10 +708,10 @@
                                     </WrapPanel>
 
                                     <DockPanel Margin="0,0,0,4">
-                                        <TextBlock Text="Opacity" FontSize="12.5" Foreground="#CBD5E1"/>
+                                        <TextBlock Text="Background Opacity" FontSize="12.5" Foreground="#CBD5E1"/>
                                         <TextBlock x:Name="LblHudOpacity" Text="100% · Hardware MPO" FontSize="12.5" FontWeight="SemiBold" Foreground="#22D3EE" HorizontalAlignment="Right"/>
                                     </DockPanel>
-                                    <Slider x:Name="SliderHudOpacity" Minimum="45" Maximum="100" Value="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderHudOpacity_ValueChanged"/>
+                                    <Slider x:Name="SliderHudOpacity" Minimum="0" Maximum="100" Value="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderHudOpacity_ValueChanged"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

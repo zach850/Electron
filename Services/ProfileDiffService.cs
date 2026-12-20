@@ -22,6 +22,8 @@ public sealed class ProfileDiffService
     private const int MaxStoredGames = 12;
     private const int HighLoadThresholdPct = 70;
     private const int ActiveGameplayMinLoadPct = 35;
+    private const int MinActiveCoreClockMhz = 800;
+    private const int BlockSizeSeconds = 10;
     private const int MinSecondsForRecommendation = 45;
 
     // 24 fixed voltage bins spanning 700 mV -> 1180 mV (20 mV step, ~768 bytes RAM per game!)
@@ -108,6 +110,16 @@ public sealed class ProfileDiffService
         public double HighWelfordFpsMean { get; set; }
         public double HighWelfordFpsM2 { get; set; }
 
+        // SOTA #5: 10-second block-level Welford variance (autocorrelation-safe Welch's t-test)
+        public int BlockWelfordCount { get; set; }
+        public double BlockWelfordMean { get; set; }
+        public double BlockWelfordM2 { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public double PendingBlockSumFps { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int PendingBlockCount { get; set; }
+
         public DateTime LastUpdatedUtc { get; set; } = DateTime.UtcNow;
 
         public double AvgFps => SampleSeconds > 0 ? Math.Round(SumFps / SampleSeconds, 1) : 0;
@@ -126,6 +138,7 @@ public sealed class ProfileDiffService
 
         public double FpsVariance => WelfordFpsCount > 1 ? WelfordFpsM2 / (WelfordFpsCount - 1) : 0;
         public double HighFpsVariance => HighWelfordFpsCount > 1 ? HighWelfordFpsM2 / (HighWelfordFpsCount - 1) : FpsVariance;
+        public double BlockFpsVariance => BlockWelfordCount > 1 ? BlockWelfordM2 / (BlockWelfordCount - 1) : 0;
 
         public double HighAvgFps => HighLoadSeconds > 0 ? Math.Round(HighSumFps / HighLoadSeconds, 1) : AvgFps;
         public double HighAvgOnePct => HighLoadSeconds > 0 ? Math.Round(HighSumOnePct / HighLoadSeconds, 1) : AvgOnePct;
@@ -163,6 +176,9 @@ public sealed class ProfileDiffService
         public double AvgZeroPointOnePct { get; init; }
         public double FpsVariance { get; init; }
         public int FpsVarianceSamples { get; init; }
+        public double BlockFpsVariance { get; init; }
+        public int BlockFpsSamples { get; init; }
+        public double BlockFpsMean { get; init; }
         public double AvgWatts { get; init; }
         public double AvgTempC { get; init; }
         public double AvgHotspotC { get; init; }
@@ -235,6 +251,11 @@ public sealed class ProfileDiffService
     private ProfileDiffStore _store = new();
     private DateTime _settleUntilUtc = DateTime.MinValue;
     private string _lastProfileId = "";
+    private string _recentWindowGame = "";
+    private readonly Queue<double> _recentFpsWindow = new(16);
+    private double _lastRawFps = -1;
+    private double _lastRawOnePct = -1;
+    private int _staleFpsStreak;
     private int _unsavedTicks;
 
     public event Action? DiffUpdated;
@@ -244,6 +265,14 @@ public sealed class ProfileDiffService
         Directory.CreateDirectory(dataDir);
         _savePath = Path.Combine(dataDir, "profile-diffs.json");
         Load();
+    }
+
+    public static string CanonicalizeGameName(string? gameName) =>
+        GameOptimizerService.ResolveCanonicalGameTitle(gameName);
+
+    public bool IsInSettleWindow
+    {
+        get { lock (_lock) return DateTime.UtcNow < _settleUntilUtc; }
     }
 
     public void NotifyProfileSwitched(string profileId)
@@ -256,13 +285,23 @@ public sealed class ProfileDiffService
                 _lastProfileId = norm;
                 // 2-second settle guard so mid-switch clock/voltage transitions never taint A/B samples
                 _settleUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
+                // Reset any partial 10s FPS block so blocks never straddle profile switches
+                foreach (var g in _store.Games)
+                {
+                    foreach (var p in g.Profiles)
+                    {
+                        p.PendingBlockSumFps = 0;
+                        p.PendingBlockCount = 0;
+                    }
+                }
             }
         }
     }
 
     public void RecordSample(string gameName, string profileId, string profileLabel, TelemetrySnapshot snap, bool bypassSettle = false)
     {
-        if (string.IsNullOrWhiteSpace(gameName)) return;
+        string canonicalGame = CanonicalizeGameName(gameName);
+        if (string.IsNullOrWhiteSpace(canonicalGame)) return;
         if (!bypassSettle && snap.FpsCurrent < 20) return;
         if (bypassSettle && snap.FpsCurrent < 10) return;
 
@@ -270,9 +309,49 @@ public sealed class ProfileDiffService
         if (!bypassSettle && snap.GpuLoadPercent > 0 && snap.GpuLoadPercent < ActiveGameplayMinLoadPct)
             return;
 
+        // Filter out 2D/desktop idle clocks (e.g. 261 MHz when game is minimized/frozen)
+        if (!bypassSettle && snap.CoreClockMhz > 0 && snap.CoreClockMhz < MinActiveCoreClockMhz)
+            return;
+
+        // Filter out uncapped splash/loading-screen FPS spikes (e.g. 400-720 FPS splash while 1% low is still ~60-110 FPS)
+        if (!bypassSettle && snap.FpsCurrent >= 280 && snap.FpsOnePercentLow > 0 && snap.FpsCurrent > snap.FpsOnePercentLow * 2.5)
+            return;
+
         bool changed = false;
         lock (_lock)
         {
+            if (!bypassSettle)
+            {
+                // Detect frozen/stale PresentMon FPS repeating identically at low GPU load
+                double rFps = Math.Round(snap.FpsCurrent, 1);
+                double rOne = Math.Round(snap.FpsOnePercentLow, 1);
+                if (Math.Abs(rFps - _lastRawFps) < 0.05 && Math.Abs(rOne - _lastRawOnePct) < 0.05 && snap.GpuLoadPercent < 60)
+                {
+                    _staleFpsStreak++;
+                    if (_staleFpsStreak >= 5) return;
+                }
+                else
+                {
+                    _lastRawFps = rFps;
+                    _lastRawOnePct = rOne;
+                    _staleFpsStreak = 0;
+                }
+
+                // Rolling-median splash-screen outlier gate (catches sudden 3x FPS jumps in loading screens)
+                if (!string.Equals(_recentWindowGame, canonicalGame, StringComparison.OrdinalIgnoreCase))
+                {
+                    _recentWindowGame = canonicalGame;
+                    _recentFpsWindow.Clear();
+                }
+                if (_recentFpsWindow.Count >= 8 && snap.FpsCurrent >= 260)
+                {
+                    var sorted = _recentFpsWindow.OrderBy(x => x).ToList();
+                    double median = sorted[sorted.Count / 2];
+                    if (median > 20 && snap.FpsCurrent > median * 2.2)
+                        return;
+                }
+            }
+
             string normKey = NormalizeKey(profileId);
             if (!string.Equals(_lastProfileId, normKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -287,7 +366,13 @@ public sealed class ProfileDiffService
             if (!bypassSettle && DateTime.UtcNow < _settleUntilUtc)
                 return;
 
-            var gameSet = GetOrCreateGameLocked(gameName);
+            if (!bypassSettle)
+            {
+                _recentFpsWindow.Enqueue(snap.FpsCurrent);
+                if (_recentFpsWindow.Count > 15) _recentFpsWindow.Dequeue();
+            }
+
+            var gameSet = GetOrCreateGameLocked(canonicalGame);
             _store.ActiveGameName = gameSet.GameName;
 
             var entry = gameSet.Profiles.FirstOrDefault(p => p.ProfileId.Equals(normKey, StringComparison.OrdinalIgnoreCase));
@@ -426,6 +511,21 @@ public sealed class ProfileDiffService
                 double hd2 = snap.FpsCurrent - entry.HighWelfordFpsMean;
                 entry.HighWelfordFpsM2 += hd1 * hd2;
 
+                // SOTA #5: 10-second non-overlapping block Welford update (cancels 1 Hz autocorrelation)
+                entry.PendingBlockSumFps += snap.FpsCurrent;
+                entry.PendingBlockCount++;
+                if (entry.PendingBlockCount >= BlockSizeSeconds)
+                {
+                    double blockMean = entry.PendingBlockSumFps / entry.PendingBlockCount;
+                    entry.PendingBlockSumFps = 0;
+                    entry.PendingBlockCount = 0;
+                    entry.BlockWelfordCount++;
+                    double bd1 = blockMean - entry.BlockWelfordMean;
+                    entry.BlockWelfordMean += bd1 / entry.BlockWelfordCount;
+                    double bd2 = blockMean - entry.BlockWelfordMean;
+                    entry.BlockWelfordM2 += bd1 * bd2;
+                }
+
                 // SOTA #1: Update 24-bin empirical V/F curve under real high GPU load
                 if (snap.VoltageMv >= VfBinMinMv && snap.CoreClockMhz >= 600 && snap.PowerDrawW > 20)
                 {
@@ -561,6 +661,9 @@ public sealed class ProfileDiffService
                     AvgZeroPointOnePct = z1Pct,
                     FpsVariance = fpsVar,
                     FpsVarianceSamples = fpsVarN,
+                    BlockFpsVariance = p.BlockFpsVariance,
+                    BlockFpsSamples = p.BlockWelfordCount,
+                    BlockFpsMean = p.BlockWelfordCount > 0 ? Math.Round(p.BlockWelfordMean, 1) : fps,
                     AvgWatts = watts,
                     AvgTempC = temp,
                     AvgHotspotC = hotspot,
@@ -607,6 +710,9 @@ public sealed class ProfileDiffService
                     AvgZeroPointOnePct = r.AvgZeroPointOnePct,
                     FpsVariance = r.FpsVariance,
                     FpsVarianceSamples = r.FpsVarianceSamples,
+                    BlockFpsVariance = r.BlockFpsVariance,
+                    BlockFpsSamples = r.BlockFpsSamples,
+                    BlockFpsMean = r.BlockFpsMean,
                     AvgWatts = r.AvgWatts,
                     AvgTempC = r.AvgTempC,
                     AvgHotspotC = r.AvgHotspotC,
@@ -703,22 +809,64 @@ public sealed class ProfileDiffService
     }
 
     /// <summary>
-    /// SOTA #2: Welch's two-sample t-statistic from O(1) Welford online variances.
-    /// Returns null if variance samples are unavailable (e.g. legacy migrated profiles).
-    /// |t| &gt;= 1.96 indicates statistically significant FPS difference at 95% confidence.
+    /// SOTA #2 + #5: Autocorrelation-safe Welch's two-sample t-statistic.
+    /// Uses 10-second block means (with Welch-Satterthwaite df) when both profiles have >= 3 blocks,
+    /// falling back to AR(1) effective-sample-size adjusted 1 Hz Welford variance (nEff = n / 3).
     /// </summary>
-    private static double? ComputeWelchT(DiffRowView a, DiffRowView b)
+    private static double? ComputeWelchT(DiffRowView a, DiffRowView b, out double critT, out bool usedBlocks)
     {
-        if (a.FpsVarianceSamples < 15 || b.FpsVarianceSamples < 15) return null;
-        double se2 = (a.FpsVariance / a.FpsVarianceSamples) + (b.FpsVariance / b.FpsVarianceSamples);
-        if (se2 <= 1e-6)
+        critT = 1.96;
+        usedBlocks = false;
+
+        if (a.BlockFpsSamples >= 3 && b.BlockFpsSamples >= 3)
         {
-            // Zero variance (synthetic constant telemetry): treat > 2% diff as significant
+            usedBlocks = true;
+            double va = a.BlockFpsVariance / a.BlockFpsSamples;
+            double vb = b.BlockFpsVariance / b.BlockFpsSamples;
+            double se2 = va + vb;
+            if (se2 <= 1e-6)
+            {
+                double diffPct = Math.Abs(a.BlockFpsMean - b.BlockFpsMean) / Math.Max(1.0, b.BlockFpsMean);
+                return diffPct >= 0.02 ? (a.BlockFpsMean >= b.BlockFpsMean ? 3.5 : -3.5) : 0.0;
+            }
+            double dfDen = (va * va / Math.Max(1, a.BlockFpsSamples - 1)) + (vb * vb / Math.Max(1, b.BlockFpsSamples - 1));
+            double df = dfDen > 1e-9 ? (se2 * se2) / dfDen : Math.Min(a.BlockFpsSamples, b.BlockFpsSamples) - 1;
+            critT = TwoTailedTCrit95(df);
+            return (a.BlockFpsMean - b.BlockFpsMean) / Math.Sqrt(se2);
+        }
+
+        if (a.FpsVarianceSamples < 15 || b.FpsVarianceSamples < 15) return null;
+        // AR(1) autocorrelation effective sample size adjustment for 1 Hz gameplay ticks (rho ~ 0.5 -> nEff ~ n / 3)
+        double nEffA = Math.Max(3.0, a.FpsVarianceSamples / 3.0);
+        double nEffB = Math.Max(3.0, b.FpsVarianceSamples / 3.0);
+        double se2Raw = (a.FpsVariance / nEffA) + (b.FpsVariance / nEffB);
+        if (se2Raw <= 1e-6)
+        {
             double diffPct = Math.Abs(a.AvgFps - b.AvgFps) / Math.Max(1.0, b.AvgFps);
             return diffPct >= 0.02 ? (a.AvgFps >= b.AvgFps ? 3.0 : -3.0) : 0.0;
         }
-        return (a.AvgFps - b.AvgFps) / Math.Sqrt(se2);
+        double dfApprox = Math.Max(4.0, Math.Min(nEffA, nEffB) - 1.0);
+        critT = TwoTailedTCrit95(dfApprox);
+        return (a.AvgFps - b.AvgFps) / Math.Sqrt(se2Raw);
     }
+
+    private static double? ComputeWelchT(DiffRowView a, DiffRowView b) =>
+        ComputeWelchT(a, b, out _, out _);
+
+    private static double TwoTailedTCrit95(double df) => df switch
+    {
+        <= 2 => 4.30,
+        <= 3 => 3.18,
+        <= 4 => 2.78,
+        <= 5 => 2.57,
+        <= 6 => 2.45,
+        <= 8 => 2.31,
+        <= 10 => 2.23,
+        <= 15 => 2.13,
+        <= 20 => 2.09,
+        <= 30 => 2.04,
+        _ => 1.96,
+    };
 
     public static string RecommendDefaultGoal(string? gameName)
     {
@@ -766,11 +914,19 @@ public sealed class ProfileDiffService
         bool lowLatencyEnabled = false,
         uint drsFrameLimitFps = 0,
         int monitorMaxHz = 0,
-        string? advisorGoal = null)
+        string? advisorGoal = null,
+        IReadOnlyCollection<string>? scopeProfileIds = null)
     {
         var (resolvedGame, allRows) = GetComparison(minSecondsPerProfile: 3, gameName: gameName, minProfiles: 1);
         if (allRows.Count == 0 || string.IsNullOrWhiteSpace(resolvedGame))
             return null;
+
+        if (scopeProfileIds is { Count: > 0 })
+        {
+            var scoped = allRows.Where(r => scopeProfileIds.Any(id => r.ProfileId.Equals(id, StringComparison.OrdinalIgnoreCase))).ToList();
+            if (scoped.Count >= 2)
+                allRows = scoped;
+        }
 
         string goal = NormalizeGoal(advisorGoal, resolvedGame);
 
@@ -811,20 +967,26 @@ public sealed class ProfileDiffService
 
         var empiricalKnee = FindEmpiricalVfKnee(resolvedGame);
 
-        var withLoad = ready.Where(r => r.AvgGpuLoadPct > 0).ToList();
+        // Filter obvious menu/lobby bias and splash-screen-contaminated profiles (CV > 65%)
+        var peakClockRow = ready.OrderByDescending(r => r.AvgClockMhz).First();
+        var activeCandidates = ready.Where(r =>
+        {
+            bool clockAndPowerOk = peakClockRow.AvgWatts <= 0 ||
+                r.AvgWatts >= peakClockRow.AvgWatts * 0.68 ||
+                r.AvgClockMhz >= peakClockRow.AvgClockMhz * 0.90;
+            bool notSplashPolluted = r.AvgFps <= 40 || r.FpsVariance <= 0 ||
+                (Math.Sqrt(r.FpsVariance) / r.AvgFps) <= 0.65;
+            return clockAndPowerOk && notSplashPolluted;
+        }).ToList();
+        if (activeCandidates.Count < 2)
+            activeCandidates = ready;
+
+        // Compute load-matching strictly across active candidates (never let a stale/polluted baseline break loadMatched!)
+        var withLoad = activeCandidates.Where(r => r.AvgGpuLoadPct > 0).ToList();
         bool hasLoadTelemetry = withLoad.Count >= 2;
         bool isCpuBound = hasLoadTelemetry && withLoad.Average(r => r.AvgGpuLoadPct) < 72.0;
         bool loadMatched = !hasLoadTelemetry || (withLoad.Max(r => r.AvgGpuLoadPct) - withLoad.Min(r => r.AvgGpuLoadPct)) <= 14;
-        bool highLoadBacked = ready.Count(r => r.HighLoadSeconds >= 30) >= 2;
-
-        // Filter obvious menu/lobby bias on legacy profiles lacking GPU load telemetry
-        var peakClockRow = ready.OrderByDescending(r => r.AvgClockMhz).First();
-        var activeCandidates = ready.Where(r =>
-            peakClockRow.AvgWatts <= 0 ||
-            r.AvgWatts >= peakClockRow.AvgWatts * 0.68 ||
-            r.AvgClockMhz >= peakClockRow.AvgClockMhz * 0.90).ToList();
-        if (activeCandidates.Count < 2)
-            activeCandidates = ready;
+        bool highLoadBacked = activeCandidates.Count(r => r.HighLoadSeconds >= 30) >= 2;
 
         static double WeightedFps(DiffRowView r) =>
             r.AvgZeroPointOnePct > 0
@@ -855,8 +1017,8 @@ public sealed class ProfileDiffService
             var contenders = activeCandidates.Where(r =>
             {
                 double clkRatio = r.AvgClockMhz / fastestClock;
-                double? tStat = ComputeWelchT(r, fastest);
-                bool statTied = tStat.HasValue && Math.Abs(tStat.Value) < 1.96;
+                double? tStat = ComputeWelchT(r, fastest, out double critT, out _);
+                bool statTied = tStat.HasValue && Math.Abs(tStat.Value) < critT;
                 double fpsRatio = loadMatched ? (WeightedFps(r) / fastestWfps) : clkRatio;
                 double combined = loadMatched ? (0.60 * clkRatio + 0.40 * fpsRatio) : clkRatio;
                 return (clkRatio >= 0.94 && combined >= 0.95) || (clkRatio >= 0.93 && statTied);
@@ -898,16 +1060,17 @@ public sealed class ProfileDiffService
         string? statNote = null;
         if (compareTo != null)
         {
-            double? tVal = ComputeWelchT(winner, compareTo);
+            double? tVal = ComputeWelchT(winner, compareTo, out double critT, out bool usedBlocks);
             if (tVal.HasValue)
             {
                 double absT = Math.Abs(tVal.Value);
-                if (absT < 1.96)
-                    statNote = $"Welch's t-test: FPS vs {compareTo.ProfileLabel} is statistically tied within match noise (|t|={absT:F2} < 1.96, p>0.05) — winner chosen on efficiency.";
+                string basis = usedBlocks ? "10s-block Welch's t-test" : "Welch's t-test";
+                if (absT < critT)
+                    statNote = $"{basis}: FPS vs {compareTo.ProfileLabel} is statistically tied within match noise (|t|={absT:F2} < {critT:F2}, p>0.05) — winner chosen on efficiency.";
                 else if (tVal.Value > 0)
-                    statNote = $"Welch's t-test: Statistically verified FPS lead over {compareTo.ProfileLabel} (t=+{absT:F2}, 95%+ confidence).";
+                    statNote = $"{basis}: Statistically verified FPS lead over {compareTo.ProfileLabel} (t=+{absT:F2}, 95%+ confidence).";
                 else
-                    statNote = $"Welch's t-test: {compareTo.ProfileLabel} leads slightly in FPS (|t|={absT:F2}), traded for major power/voltage savings.";
+                    statNote = $"{basis}: {compareTo.ProfileLabel} leads slightly in FPS (|t|={absT:F2}), traded for major power/voltage savings.";
             }
         }
 
@@ -1485,8 +1648,12 @@ public sealed class ProfileDiffService
             }
             else
             {
-                _store.Games.RemoveAll(g => g.GameName.Equals(gameName, StringComparison.OrdinalIgnoreCase));
-                if (_store.ActiveGameName.Equals(gameName, StringComparison.OrdinalIgnoreCase))
+                string canon = CanonicalizeGameName(gameName);
+                _store.Games.RemoveAll(g =>
+                    g.GameName.Equals(gameName, StringComparison.OrdinalIgnoreCase) ||
+                    CanonicalizeGameName(g.GameName).Equals(canon, StringComparison.OrdinalIgnoreCase));
+                if (_store.ActiveGameName.Equals(gameName, StringComparison.OrdinalIgnoreCase) ||
+                    CanonicalizeGameName(_store.ActiveGameName).Equals(canon, StringComparison.OrdinalIgnoreCase))
                     _store.ActiveGameName = _store.Games.OrderByDescending(g => g.UpdatedAt).FirstOrDefault()?.GameName ?? "";
                 SaveLocked();
             }
@@ -1529,10 +1696,18 @@ public sealed class ProfileDiffService
 
     private GameProfileDiffSet GetOrCreateGameLocked(string gameName)
     {
-        var existing = _store.Games.FirstOrDefault(g => g.GameName.Equals(gameName, StringComparison.OrdinalIgnoreCase));
-        if (existing != null) return existing;
+        string canon = CanonicalizeGameName(gameName);
+        if (string.IsNullOrWhiteSpace(canon)) canon = gameName;
+        var existing = _store.Games.FirstOrDefault(g =>
+            g.GameName.Equals(canon, StringComparison.OrdinalIgnoreCase) ||
+            CanonicalizeGameName(g.GameName).Equals(canon, StringComparison.OrdinalIgnoreCase));
+        if (existing != null)
+        {
+            existing.GameName = canon;
+            return existing;
+        }
 
-        var created = new GameProfileDiffSet { GameName = gameName, UpdatedAt = DateTime.Now };
+        var created = new GameProfileDiffSet { GameName = canon, UpdatedAt = DateTime.Now };
         _store.Games.Add(created);
         if (_store.Games.Count > MaxStoredGames)
         {
@@ -1548,13 +1723,19 @@ public sealed class ProfileDiffService
     {
         if (!string.IsNullOrWhiteSpace(requestedGame))
         {
-            // Explicit game requested: never fall back to a different game's diff!
-            return _store.Games.FirstOrDefault(g => g.GameName.Equals(requestedGame, StringComparison.OrdinalIgnoreCase));
+            // Explicit game requested: match canonical title too (e.g. "bf6" -> "Battlefield 6"), never fall back to another game!
+            string canon = CanonicalizeGameName(requestedGame);
+            return _store.Games.FirstOrDefault(g =>
+                g.GameName.Equals(requestedGame, StringComparison.OrdinalIgnoreCase) ||
+                CanonicalizeGameName(g.GameName).Equals(canon, StringComparison.OrdinalIgnoreCase));
         }
 
         if (!string.IsNullOrWhiteSpace(_store.ActiveGameName))
         {
-            var active = _store.Games.FirstOrDefault(g => g.GameName.Equals(_store.ActiveGameName, StringComparison.OrdinalIgnoreCase));
+            string canonActive = CanonicalizeGameName(_store.ActiveGameName);
+            var active = _store.Games.FirstOrDefault(g =>
+                g.GameName.Equals(_store.ActiveGameName, StringComparison.OrdinalIgnoreCase) ||
+                CanonicalizeGameName(g.GameName).Equals(canonActive, StringComparison.OrdinalIgnoreCase));
             if (active != null && active.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= minProfiles)
                 return active;
         }
@@ -1596,8 +1777,90 @@ public sealed class ProfileDiffService
                     };
                 }
             }
+
+            if (SanitizeAndMergeStoreLocked())
+                SaveLocked();
         }
         catch { }
+    }
+
+    private bool SanitizeAndMergeStoreLocked()
+    {
+        bool mutated = false;
+        var merged = new Dictionary<string, GameProfileDiffSet>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var g in _store.Games)
+        {
+            string canon = CanonicalizeGameName(g.GameName);
+            if (string.IsNullOrWhiteSpace(canon)) { mutated = true; continue; }
+            if (!string.Equals(g.GameName, canon, StringComparison.Ordinal))
+                mutated = true;
+
+            // Drop obvious desktop-idle garbage (AvgClockMhz < 600) or splash-screen-poisoned legacy runs (CV > 75%)
+            var cleanProfiles = g.Profiles.Where(p =>
+            {
+                bool idleGarbage = p.SampleSeconds >= 10 && p.AvgClockMhz > 0 && p.AvgClockMhz < 600;
+                bool splashGarbage = p.SampleSeconds >= 15 && p.AvgFps > 50 && p.FpsVariance > 0 &&
+                                     (Math.Sqrt(p.FpsVariance) / p.AvgFps) > 0.75;
+                if (idleGarbage || splashGarbage) { mutated = true; return false; }
+                return true;
+            }).ToList();
+
+            if (cleanProfiles.Count == 0 && g.EmpiricalVfBins.Count == 0)
+            {
+                mutated = true;
+                continue;
+            }
+
+            if (!merged.TryGetValue(canon, out var target))
+            {
+                target = new GameProfileDiffSet
+                {
+                    GameName = canon,
+                    UpdatedAt = g.UpdatedAt,
+                    Profiles = cleanProfiles,
+                    EmpiricalVfBins = g.EmpiricalVfBins,
+                };
+                merged[canon] = target;
+            }
+            else
+            {
+                mutated = true;
+                if (g.UpdatedAt > target.UpdatedAt) target.UpdatedAt = g.UpdatedAt;
+                foreach (var p in cleanProfiles)
+                {
+                    var ex = target.Profiles.FirstOrDefault(x => x.ProfileId.Equals(p.ProfileId, StringComparison.OrdinalIgnoreCase));
+                    if (ex == null)
+                        target.Profiles.Add(p);
+                    else if (p.HighLoadSeconds > ex.HighLoadSeconds)
+                    {
+                        target.Profiles.Remove(ex);
+                        target.Profiles.Add(p);
+                    }
+                }
+                foreach (var bin in g.EmpiricalVfBins)
+                {
+                    var exBin = target.EmpiricalVfBins.FirstOrDefault(b => b.BinIndex == bin.BinIndex);
+                    if (exBin == null)
+                        target.EmpiricalVfBins.Add(bin);
+                    else
+                    {
+                        exBin.Samples += bin.Samples;
+                        exBin.SumVoltageMv += bin.SumVoltageMv;
+                        exBin.SumBaseClockMhz += bin.SumBaseClockMhz;
+                        exBin.SumWatts += bin.SumWatts;
+                    }
+                }
+            }
+        }
+
+        if (mutated)
+        {
+            _store.Games = merged.Values.OrderByDescending(g => g.UpdatedAt).Take(MaxStoredGames).ToList();
+            if (!string.IsNullOrWhiteSpace(_store.ActiveGameName))
+                _store.ActiveGameName = CanonicalizeGameName(_store.ActiveGameName);
+        }
+        return mutated;
     }
 
     private void SaveLocked()

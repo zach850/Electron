@@ -50,7 +50,7 @@ public sealed class LinuxMangoHudService
             if (File.Exists(ConfigPath) && !File.Exists(BackupPath))
                 File.Copy(ConfigPath, BackupPath, overwrite: false);
 
-            double alpha = Math.Clamp(cfg.OpacityPct / 100.0, 0.2, 1.0);
+            double alpha = Math.Clamp(cfg.OpacityPct / 100.0, 0.0, 1.0);
             var sb = new StringBuilder();
             sb.AppendLine("# Managed by Electron (Linux) — 1-click backup saved as MangoHud.conf.electron-backup");
             sb.AppendLine($"position={cfg.Position}");

@@ -308,7 +308,7 @@ public partial class MainWindow : Window
 
         var mh = _app.Store.Settings.MangoHud;
         RefreshModularLinuxHudPills();
-        SliderMangoOpacity.Value = Math.Clamp(mh.OpacityPct, 25, 100);
+        SliderMangoOpacity.Value = Math.Clamp(mh.OpacityPct, 0, 100);
         LblMangoOpacity.Text = $"{mh.OpacityPct}%";
         HighlightMangoPos(mh.Position);
         HighlightMangoKey(mh.ToggleKey);

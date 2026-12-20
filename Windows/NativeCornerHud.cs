@@ -25,7 +25,16 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private const int WS_EX_NOACTIVATE = 0x08000000;
 
     private const int GWL_EXSTYLE = -20;
-    private const uint LWA_ALPHA = 0x00000002;
+    private const byte AC_SRC_OVER = 0x00;
+    private const byte AC_SRC_ALPHA = 0x01;
+    private const uint ULW_ALPHA = 0x00000002;
+    private const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWCP_DONOTROUND = 1;
+    private const int DWMWCP_ROUND = 2;
+    private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
     private const int WM_PAINT = 0x000F;
     private const int WM_ERASEBKGND = 0x0014;
     private const int WM_NCHITTEST = 0x0084;
@@ -39,6 +48,21 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private const uint SWP_SHOWWINDOW = 0x0040;
     private const uint SWP_HIDEWINDOW = 0x0080;
     private const uint GW_HWNDPREV = 3;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SIZE { public int Width, Height; }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct BLENDFUNCTION
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
@@ -62,7 +86,27 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private static extern int SetWindowLong(IntPtr hwnd, int index, int newStyle);
 
     [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+    private static extern bool UpdateLayeredWindow(
+        IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+        IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -109,6 +153,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private readonly SolidBrush _brHot = new(HotColor);
     private readonly SolidBrush _brCpu = new(CpuColor);
     private readonly SolidBrush _brCyan = new(CyanColor);
+    private readonly SolidBrush _brTextShadow = new(Color.FromArgb(0, 4, 7, 14));
     private readonly Pen _penSpark = new(SparkColor, 1.3f);
 
     private static readonly StringFormat TypoFormat = CreateTypoFormat();
@@ -134,6 +179,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private readonly List<int> _gpuHistory = new(65);
     private string _position = "top-right";
     private double _targetOpacity = 1.0;
+    private bool _isLayeredMode;
+    private int _currentShadowAlpha;
     private string _layout = "bar"; // "bar" | "stack" | "card"
     private float _fontScale = 1.0f;
     private bool _showFps = true;
@@ -186,7 +233,6 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         _measureG.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         RebuildFonts();
-        ApplyWin11MpoDwmAttributes();
         ApplyNativeOpacityAndStyles(_targetOpacity);
     }
 
@@ -214,34 +260,52 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private int S(double px) => Math.Max(1, (int)Math.Round(px * _dpiScale));
     private float Sf(double px) => (float)(px * _dpiScale);
 
-    private void ApplyWin11MpoDwmAttributes()
+    private void ApplyWin11MpoDwmAttributes(bool layeredMode)
     {
         if (Handle == IntPtr.Zero) return;
         try
         {
             int dark = 1;
-            DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
-            int roundFull = 2;
-            DwmSetWindowAttribute(Handle, 33, ref roundFull, sizeof(int)); // DWMWCP_ROUND (smooth 8px Win11 corners)
-            int borderBgr = 0x003B2A1E; // subtle #1E2A3B Win11 hairline border
-            DwmSetWindowAttribute(Handle, 34, ref borderBgr, sizeof(int)); // DWMWA_BORDER_COLOR
+            DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            int cornerPref = layeredMode ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+            DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
+            int borderBgr = layeredMode ? DWMWA_COLOR_NONE : 0x003B2A1E; // subtle #1E2A3B hairline border in MPO mode
+            DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref borderBgr, sizeof(int));
             int noTransitions = 1;
-            DwmSetWindowAttribute(Handle, 3, ref noTransitions, sizeof(int)); // DWMWA_TRANSITIONS_FORCEDISABLED
+            DwmSetWindowAttribute(Handle, DWMWA_TRANSITIONS_FORCEDISABLED, ref noTransitions, sizeof(int));
         }
         catch { }
+    }
+
+    public static double ClampOpacity(double opacity) => Math.Clamp(opacity, 0.0, 1.0);
+
+    public static int ComputeBackgroundAlpha(double opacity)
+    {
+        double clamped = ClampOpacity(opacity);
+        if (clamped <= 0.005) return 0;
+        return Math.Clamp((int)Math.Round(clamped * 255.0), 1, 255);
+    }
+
+    public static int ComputeTextShadowAlpha(double opacity)
+    {
+        double clamped = ClampOpacity(opacity);
+        if (clamped >= 0.55) return 0;
+        return Math.Clamp((int)Math.Round((1.0 - (clamped / 0.55)) * 210.0), 0, 210);
     }
 
     private void ApplyNativeOpacityAndStyles(double opacity)
     {
         if (Handle == IntPtr.Zero) return;
-        double clamped = Math.Clamp(opacity, 0.45, 1.0);
+        double clamped = ClampOpacity(opacity);
         int exStyle = GetWindowLong(Handle, GWL_EXSTYLE);
         int baseFlags = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 
         if (clamped >= 0.99)
         {
             // Pure opaque non-layered window -> 100% eligible for Windows 11 Hardware MPO plane!
+            _isLayeredMode = false;
             int desired = (exStyle | baseFlags) & ~WS_EX_LAYERED;
+            ApplyWin11MpoDwmAttributes(layeredMode: false);
             if (desired != exStyle)
             {
                 SetWindowLong(Handle, GWL_EXSTYLE, desired);
@@ -250,11 +314,15 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         }
         else
         {
+            // Per-pixel alpha layered window (UpdateLayeredWindow) -> 0% to 95% background opacity with crisp text!
+            _isLayeredMode = true;
             int desired = exStyle | baseFlags | WS_EX_LAYERED;
+            ApplyWin11MpoDwmAttributes(layeredMode: true);
             if (desired != exStyle)
+            {
                 SetWindowLong(Handle, GWL_EXSTYLE, desired);
-            byte alpha = (byte)Math.Clamp((int)Math.Round(clamped * 255.0), 115, 254);
-            SetLayeredWindowAttributes(Handle, 0, alpha, LWA_ALPHA);
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
         }
     }
 
@@ -274,7 +342,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     {
         EnsureCreated();
         _position = cfg.Position;
-        _targetOpacity = Math.Clamp(cfg.Opacity, 0.45, 1.0);
+        _targetOpacity = ClampOpacity(cfg.Opacity);
         _layout = cfg.ResolvedLayout;
         _showFps = cfg.ShowFps;
         _showLows = cfg.ShowLows;
@@ -298,7 +366,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         }
 
         ApplyNativeOpacityAndStyles(_targetOpacity);
-        RecalcBoundsAndPosition(showIfVisible: _visible);
+        RecalcBoundsAndPosition(showIfVisible: false);
         if (_visible) RequestRepaint();
     }
 
@@ -307,7 +375,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         EnsureCreated();
         _visible = true;
         RecalcBoundsAndPosition(showIfVisible: true);
-        RequestRepaint();
+        if (!_isLayeredMode) RequestRepaint();
     }
 
     public void Hide()
@@ -488,13 +556,28 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
         uint flags = SWP_NOACTIVATE;
         if (showIfVisible) flags |= SWP_SHOWWINDOW;
-        if (boundsChanged || showIfVisible)
+        if (_isLayeredMode)
+        {
+            // UpdateLayeredWindow atomically applies position, size, and pixels.
+            // Push pixels first before SWP_SHOWWINDOW so there is zero empty-frame flash.
+            if (showIfVisible)
+            {
+                RenderLayeredHud();
+                SetWindowPos(Handle, HWND_TOPMOST, _x, _y, _width, _height, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+        else if (boundsChanged || showIfVisible)
+        {
             SetWindowPos(Handle, HWND_TOPMOST, _x, _y, _width, _height, flags);
+        }
     }
 
     private void RequestRepaint()
     {
-        if (Handle != IntPtr.Zero && _visible)
+        if (Handle == IntPtr.Zero || !_visible) return;
+        if (_isLayeredMode)
+            RenderLayeredHud();
+        else
             InvalidateRect(Handle, IntPtr.Zero, false);
     }
 
@@ -519,31 +602,123 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         base.WndProc(ref m);
     }
 
+    private static GraphicsPath CreateRoundedRectPath(float x, float y, float w, float h, float r)
+    {
+        var path = new GraphicsPath();
+        float d = Math.Min(r * 2f, Math.Min(w, h));
+        if (d <= 0.5f)
+        {
+            path.AddRectangle(new RectangleF(x, y, w, h));
+            return path;
+        }
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private void RenderToBackBuffer(bool layeredMode)
+    {
+        if (_width <= 0 || _height <= 0) return;
+        if (_backBuffer == null || _backBuffer.Width != _width || _backBuffer.Height != _height)
+        {
+            _backBuffer?.Dispose();
+            _backBuffer = new Bitmap(_width, _height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        }
+
+        _currentShadowAlpha = layeredMode ? ComputeTextShadowAlpha(_targetOpacity) : 0;
+        if (_currentShadowAlpha > 0)
+            _brTextShadow.Color = Color.FromArgb(_currentShadowAlpha, 4, 7, 14);
+
+        using var g = Graphics.FromImage(_backBuffer);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.TextRenderingHint = layeredMode ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
+
+        if (!layeredMode)
+        {
+            g.Clear(BgColor); // Win11 DWM provides the smooth rounded hairline border natively!
+        }
+        else
+        {
+            g.Clear(Color.Transparent);
+            int bgAlpha = ComputeBackgroundAlpha(_targetOpacity);
+            if (bgAlpha > 0)
+            {
+                float radius = Sf(8);
+                using var pill = CreateRoundedRectPath(0.5f, 0.5f, _width - 1f, _height - 1f, radius);
+                using var bgBrush = new SolidBrush(Color.FromArgb(bgAlpha, BgColor.R, BgColor.G, BgColor.B));
+                g.FillPath(bgBrush, pill);
+
+                int borderAlpha = Math.Clamp((int)Math.Round(_targetOpacity * 210.0), 0, 210);
+                if (borderAlpha > 4)
+                {
+                    using var borderPen = new Pen(Color.FromArgb(borderAlpha, 30, 42, 59), 1f);
+                    g.DrawPath(borderPen, pill);
+                }
+            }
+        }
+
+        if (_layout == "bar")
+            DrawWhisperStrip(g);
+        else if (_layout == "stack")
+            DrawVerticalStack(g);
+        else
+            DrawCompactCard(g);
+    }
+
+    private void RenderLayeredHud()
+    {
+        if (Handle == IntPtr.Zero || _width <= 0 || _height <= 0) return;
+        IntPtr screenDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBmp = IntPtr.Zero;
+        try
+        {
+            RenderToBackBuffer(layeredMode: true);
+            if (_backBuffer == null) return;
+
+            screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return;
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return;
+            hBitmap = _backBuffer.GetHbitmap(Color.FromArgb(0));
+            oldBmp = SelectObject(memDc, hBitmap);
+
+            var size = new SIZE { Width = _width, Height = _height };
+            var srcPt = new POINT { X = 0, Y = 0 };
+            var dstPt = new POINT { X = _x, Y = _y };
+            var blend = new BLENDFUNCTION
+            {
+                BlendOp = AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = AC_SRC_ALPHA,
+            };
+
+            UpdateLayeredWindow(Handle, screenDc, ref dstPt, ref size, memDc, ref srcPt, 0, ref blend, ULW_ALPHA);
+        }
+        catch { }
+        finally
+        {
+            if (memDc != IntPtr.Zero && oldBmp != IntPtr.Zero) SelectObject(memDc, oldBmp);
+            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
     private void PaintHud()
     {
         IntPtr hdc = BeginPaint(Handle, out var ps);
         try
         {
-            if (_width <= 0 || _height <= 0) return;
-            if (_backBuffer == null || _backBuffer.Width != _width || _backBuffer.Height != _height)
-            {
-                _backBuffer?.Dispose();
-                _backBuffer = new Bitmap(_width, _height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            }
-
-            using (var g = Graphics.FromImage(_backBuffer))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                g.Clear(BgColor); // Win11 DWM provides the smooth rounded hairline border natively!
-
-                if (_layout == "bar")
-                    DrawWhisperStrip(g);
-                else if (_layout == "stack")
-                    DrawVerticalStack(g);
-                else
-                    DrawCompactCard(g);
-            }
+            if (_isLayeredMode || _width <= 0 || _height <= 0) return;
+            RenderToBackBuffer(layeredMode: false);
+            if (_backBuffer == null) return;
 
             using var screenG = Graphics.FromHdc(hdc);
             screenG.DrawImageUnscaled(_backBuffer, 0, 0);
@@ -559,6 +734,11 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
     private float DrawSeg(Graphics g, string text, Font font, Brush brush, float x, float y)
     {
+        if (_currentShadowAlpha > 8)
+        {
+            float off = Math.Max(1f, Sf(1));
+            g.DrawString(text, font, _brTextShadow, x + off, y + off, TypoFormat);
+        }
         g.DrawString(text, font, brush, x, y, TypoFormat);
         return x + MeasureW(g, text, font);
     }
@@ -788,6 +968,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         _brHot.Dispose();
         _brCpu.Dispose();
         _brCyan.Dispose();
+        _brTextShadow.Dispose();
         _penSpark.Dispose();
     }
 }

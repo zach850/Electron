@@ -195,6 +195,11 @@ public partial class App : System.Windows.Application
                 if (!winId.Equals("stock", StringComparison.OrdinalIgnoreCase))
                     Store.Settings.PerGameProfiles[key] = winId;
                 Store.Save();
+            },
+            () =>
+            {
+                var drs = NvidiaDrs.ReadStatus();
+                return (drs.LowLatencyEnabled, drs.FrameRateLimitFps, drs.MonitorMaxHz);
             });
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
@@ -381,9 +386,7 @@ public partial class App : System.Windows.Application
         {
             string? gName = ActiveGame?.Name;
             if (string.IsNullOrWhiteSpace(gName) && !string.IsNullOrWhiteSpace(snap.ActivePresentProcess))
-                gName = snap.ActivePresentProcess.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                    ? snap.ActivePresentProcess[..^4]
-                    : snap.ActivePresentProcess;
+                gName = GameOptimizerService.ResolveCanonicalGameTitle(snap.ActivePresentProcess);
             if (!string.IsNullOrWhiteSpace(gName))
                 ProfileDiff.RecordSample(gName, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), snap);
         }

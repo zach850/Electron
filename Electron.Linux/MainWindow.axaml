@@ -709,7 +709,7 @@
                     <TextBlock x:Name="LblMangoOpacity" DockPanel.Dock="Right" Text="85%" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
                     <TextBlock Text="Background Opacity" FontSize="12" Foreground="#CBD5E1"/>
                   </DockPanel>
-                  <Slider x:Name="SliderMangoOpacity" Minimum="25" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderMangoOpacity_Changed"/>
+                  <Slider x:Name="SliderMangoOpacity" Minimum="0" Maximum="100" Value="85" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="SliderMangoOpacity_Changed"/>
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Text="Toggle Key:" FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
                     <Button x:Name="BtnMangoKeyF9" Content="F9" Classes="ghost" Padding="10,4" Tag="F9" Click="BtnMangoKey_Click"/>

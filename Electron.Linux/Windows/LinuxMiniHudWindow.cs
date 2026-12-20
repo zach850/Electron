@@ -146,8 +146,10 @@ public sealed class LinuxMiniHudWindow : Window
         foreach (var tb in new[] { _cPower, _cGpu, _cCpu, _cBat, _cFans, _eHeader, _eGpuRow, _eCpuRow, _eBatRow, _eFanRow })
             tb.FontSize = _fontSize;
 
-        byte alpha = (byte)Math.Clamp(Math.Round(cfg.OpacityPct * 255.0 / 100.0), 64, 248);
+        byte alpha = (byte)Math.Clamp(Math.Round(cfg.OpacityPct * 255.0 / 100.0), 0, 248);
+        byte borderAlpha = (byte)Math.Clamp(Math.Round(cfg.OpacityPct * 210.0 / 100.0), 0, 210);
         _shell.Background = new SolidColorBrush(Color.FromArgb(alpha, 9, 14, 24));
+        _shell.BorderBrush = new SolidColorBrush(Color.FromArgb(borderAlpha, 31, 59, 87));
         bool barMode = _layout == "bar";
         _compactRow.IsVisible = barMode;
         _expandedCol.IsVisible = !barMode;
