@@ -46,7 +46,7 @@
                 <TextBlock x:Name="SidePrivilegeLabel" Text="Read-Only Mode" FontSize="11" Foreground="#94A3B8"/>
               </StackPanel>
             </Border>
-            <TextBlock x:Name="SideFooterMeta" Text="Ready" FontSize="10.5" Foreground="#475569" HorizontalAlignment="Center"/>
+            <TextBlock x:Name="SideFooterMeta" Text="Ready" FontSize="10.5" Foreground="#475569" HorizontalAlignment="Stretch" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Top">
@@ -71,8 +71,8 @@
         </Border>
 
         <!-- ==================== TAB 1: OVERVIEW ==================== -->
-        <ScrollViewer x:Name="TabOverview" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabOverview" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="18">
             <DockPanel>
               <Border x:Name="OverviewStatusPill" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -163,8 +163,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 1B: HANDHELD ==================== -->
-        <ScrollViewer x:Name="TabHandheld" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,56">
+        <ScrollViewer x:Name="TabHandheld" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,120" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
@@ -358,8 +358,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 2: TUNING & FAN ==================== -->
-        <ScrollViewer x:Name="TabTuning" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabTuning" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Reset to Stock" Classes="ghost" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnResetStock_Click"/>
@@ -558,8 +558,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 3: OVERLAY (MANGOHUD) ==================== -->
-        <ScrollViewer x:Name="TabOverlay" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabOverlay" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="18">
             <DockPanel>
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
@@ -618,8 +618,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 4: GAMES ==================== -->
-        <ScrollViewer x:Name="TabGames" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabGames" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
             <StackPanel>
               <TextBlock Text="Games &amp; Profiles" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
@@ -654,8 +654,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 5: SYSTEM HEALTH ==================== -->
-        <ScrollViewer x:Name="TabHealth" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabHealth" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
             <StackPanel>
               <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
@@ -678,8 +678,8 @@
         </ScrollViewer>
 
         <!-- ==================== TAB 6: HARDWARE & SENSORS ==================== -->
-        <ScrollViewer x:Name="TabHardware" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Border Padding="24,20,24,48">
+        <ScrollViewer x:Name="TabHardware" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+          <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
             <DockPanel>
               <Button DockPanel.Dock="Right" Content="Copy Specs" Classes="primary" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyLinuxSpecs_Click"/>

@@ -1587,6 +1587,7 @@ public partial class MainWindow : Window
             };
             HhPresetsGrid.Children.Add(btn);
         }
+        TabHandheld.InvalidateMeasure();
     }
 
     private void RefreshHandheldTab(HandheldTelemetrySnapshot h, LinuxTelemetrySnapshot gpu)
