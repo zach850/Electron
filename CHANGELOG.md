@@ -2,6 +2,10 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.7.5] — 2026-12-20
+### Improved (Windows & Linux Parity)
+- **Plain-English Smart Profile Advisor Labels:** Replaced technical `PARETO` / `PARETO OPTIMAL` / `V/F Knee` badges and proposal wording with clear **`EFFICIENT`**, **`OPTIMAL`**, **`Optimal Tune`**, and **`Sweet Spot`** labels with hover tooltips explaining the exact speed-per-watt meaning.
+
 ## [v1.7.4] — 2026-12-20
 ### Added & Improved (Windows & Linux Parity)
 - **0–100% Mini-HUD Background Opacity (`NativeCornerHud` + `LinuxMiniHudWindow` / MangoHud):** Lowered the HUD background opacity floor from `45%` (Windows) / `25%` (Linux) all the way down to **`0%` (transparent floating text)** — Windows uses per-pixel alpha (`UpdateLayeredWindow`) with an adaptive 1px dark drop-shadow below 55% for bright-scene legibility while preserving the pure non-layered **`100% · Hardware MPO`** fast path.
