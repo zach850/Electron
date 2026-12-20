@@ -406,6 +406,12 @@ public sealed class LinuxGpuService : IDisposable
 
     public (bool Ok, string Message) ApplyProfile(string profileId, List<CustomGpuProfile> customProfiles)
     {
+        if (!LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+        {
+            var r = LinuxDaemonClient.Call("gpu_apply_profile", new { profileId, customProfiles });
+            if (r.Ok) _activeProfileId = profileId;
+            return r;
+        }
         if (profileId.Equals("stock", StringComparison.OrdinalIgnoreCase))
             return ResetToStock();
 
@@ -430,8 +436,19 @@ public sealed class LinuxGpuService : IDisposable
 
     public (bool Ok, string Message) ApplyCustomTuning(int vfOffset, int maxClockMhz, int powerWatts, int memOffsetMhz)
     {
+        if (!LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+        {
+            var r = LinuxDaemonClient.Call("gpu_apply_custom", new { vfOffset, maxClockMhz, powerWatts, memOffsetMhz });
+            if (r.Ok)
+            {
+                _activeVfOffsetMhz = vfOffset;
+                _activeClockCapMhz = maxClockMhz;
+                _activeMemOffsetMhz = memOffsetMhz;
+            }
+            return r;
+        }
         if (!LinuxEnvironment.IsRoot())
-            return (false, "Click 'Unlock Tuning (Root)' in the top bar (or launch via sudo -E electron) to apply GPU tuning.");
+            return (false, "Click 'Enable Tuning' in the top bar to start the background tuning daemon.");
 
         int clampedW = Math.Clamp(powerWatts > 0 ? powerWatts : PowerDefaultW, Math.Max(50, PowerMinW), Math.Max(PowerDefaultW, PowerMaxW));
 
@@ -506,8 +523,21 @@ public sealed class LinuxGpuService : IDisposable
 
     public (bool Ok, string Message) ResetToStock()
     {
+        if (!LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+        {
+            var r = LinuxDaemonClient.Call("gpu_reset_stock");
+            if (r.Ok)
+            {
+                _activeVfOffsetMhz = 0;
+                _activeMemOffsetMhz = 0;
+                _activeClockCapMhz = 0;
+                _activeProfileId = "stock";
+                FanCurve.Enabled = false;
+            }
+            return r;
+        }
         if (!LinuxEnvironment.IsRoot())
-            return (false, "Root privileges required to reset hardware clocks/power.");
+            return (false, "Click 'Enable Tuning' in the top bar to reset hardware clocks/power.");
 
         if (_nvmlReady)
         {
@@ -555,8 +585,23 @@ public sealed class LinuxGpuService : IDisposable
 
     public (bool Ok, string Message) SetFanCurveEnabled(bool enabled)
     {
+        if (!LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+        {
+            var r = LinuxDaemonClient.Call("gpu_set_fan_curve", new
+            {
+                enabled,
+                tempLowC = FanCurve.TempLowC,
+                fanLowPct = FanCurve.FanLowPct,
+                tempMidC = FanCurve.TempMidC,
+                fanMidPct = FanCurve.FanMidPct,
+                tempHighC = FanCurve.TempHighC,
+                fanHighPct = FanCurve.FanHighPct,
+            });
+            if (r.Ok) FanCurve.Enabled = enabled;
+            return r;
+        }
         if (enabled && !LinuxEnvironment.IsRoot())
-            return (false, "Click 'Unlock Tuning (Root)' to control GPU fan speed.");
+            return (false, "Click 'Enable Tuning' in the top bar to control GPU fan speed.");
 
         FanCurve.Enabled = enabled;
         _lastAppliedFanPct = -1;

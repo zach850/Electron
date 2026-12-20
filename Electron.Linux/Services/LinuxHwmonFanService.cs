@@ -189,8 +189,20 @@ public sealed class LinuxHwmonFanService : IDisposable
     {
         if (enabled && !IsSupported)
             return (false, "No controllable PWM motherboard/AIO fans found in /sys/class/hwmon.");
+        if (!_bypassRootCheck && !LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+        {
+            Config.Enabled = enabled;
+            if (enabled && Config.EnabledChannels.Count == 0)
+            {
+                foreach (var ch in _channels.Where(c => !c.PossiblePump))
+                    Config.EnabledChannels.Add(ch.Id);
+            }
+            var r = LinuxDaemonClient.Call("pc_fans_sync_config", Config);
+            if (!r.Ok) Config.Enabled = false;
+            return r;
+        }
         if (enabled && !_bypassRootCheck && !LinuxEnvironment.IsRoot())
-            return (false, "Click 'Unlock Tuning (Root)' to control motherboard & AIO fans.");
+            return (false, "Click 'Enable Tuning' in the top bar to control motherboard & AIO fans.");
 
         Config.Enabled = enabled;
         InvalidateWriteCache();
@@ -284,8 +296,10 @@ public sealed class LinuxHwmonFanService : IDisposable
 
     public async Task<(bool Ok, string Message)> IdentifyChannelAsync(string channelId, int durationMs = 4000)
     {
+        if (!_bypassRootCheck && !LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+            return await Task.Run(() => LinuxDaemonClient.Call("pc_fans_identify", new { channelId, durationMs }, timeoutMs: durationMs + 3000));
         if (!_bypassRootCheck && !LinuxEnvironment.IsRoot())
-            return (false, "Click 'Unlock Tuning (Root)' to run the 4-second Identify spin-up test.");
+            return (false, "Click 'Enable Tuning' in the top bar to run the 4-second Identify spin-up test.");
 
         HwmonChannel? ch;
         lock (_lock) ch = _channels.FirstOrDefault(c => c.Id.Equals(channelId, StringComparison.OrdinalIgnoreCase));

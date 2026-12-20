@@ -198,6 +198,12 @@ public sealed class LinuxHealthAuditService
 
     public (bool Ok, string Message) ApplyFix(string id)
     {
+        if (!LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable() &&
+            id is ("max-map-count" or "cpu-governor" or "battery-care"))
+        {
+            return LinuxDaemonClient.Call("health_apply_fix", new { id });
+        }
+
         if (id == "max-map-count")
         {
             return RunRootShell(

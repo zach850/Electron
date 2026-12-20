@@ -110,6 +110,7 @@ public sealed class LinuxHandheldService : IDisposable
     }
 
     private bool HasWritePrivilege() => _bypassRootCheck || LinuxEnvironment.IsRoot();
+    private bool ShouldUseDaemon() => !_bypassRootCheck && !LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable();
 
     // ==================== HARDWARE DISCOVERY ====================
 
@@ -634,6 +635,12 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) ApplyPreset(string presetId, bool? onAcOverride = null)
     {
+        if (ShouldUseDaemon())
+        {
+            var r = LinuxDaemonClient.Call("hh_apply_preset", new { presetId });
+            if (r.Ok) _activePresetId = presetId;
+            return r;
+        }
         var preset = GetPresets().FirstOrDefault(p => p.Id.Equals(presetId, StringComparison.OrdinalIgnoreCase));
         if (preset == null) return (false, $"Unknown handheld preset '{presetId}'.");
 
@@ -723,8 +730,10 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetTdp(int splW, int? spptW = null, int? fpptW = null)
     {
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_tdp", new { splW, spptW, fpptW });
         if (!HasWritePrivilege())
-            return (false, "Root privileges required to change TDP.");
+            return (false, "Click 'Enable Tuning' in the top bar to start the background tuning daemon.");
 
         int curSpl = ReadCurrentSplW();
         int clampedSpl = SafeClamp(splW, SplMinW, SplMaxW);
@@ -806,7 +815,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetThermalProfile(string profile)
     {
-        if (!HasWritePrivilege()) return (false, "Root required for thermal profile.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_thermal", new { profile });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to change thermal profile.");
         if (string.IsNullOrEmpty(_platformProfileFile)) return (false, "Platform profile not available.");
         try
         {
@@ -827,10 +838,12 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) ApplyHardwareFanPreset(string preset, bool saveToSettings = true)
     {
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_fan_preset", new { preset });
         if (!SupportsHardwareFanCurve)
             return (false, "Hardware 8-point fan curve interface (asus_custom_fan_curve) not detected.");
         if (!HasWritePrivilege())
-            return (false, "Root privileges required to write hardware fan curves.");
+            return (false, "Click 'Enable Tuning' to write hardware fan curves.");
 
         string key = preset.Trim().ToLowerInvariant();
         if (key == "auto")
@@ -888,6 +901,8 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) RestoreHardwareFanAuto()
     {
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_fan_preset", new { preset = "auto" });
         if (!SupportsHardwareFanCurve || string.IsNullOrEmpty(_asusCurveHwmonDir))
             return (true, "No hardware fan curve active.");
         if (!HasWritePrivilege())
@@ -969,7 +984,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetCpuBoost(bool enabled)
     {
-        if (!HasWritePrivilege()) return (false, "Root required to toggle CPU boost.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_cpu_boost", new { enabled });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to toggle CPU boost.");
         string val = enabled ? "1" : "0";
         string globalBoost = Path.Combine(_sysRoot, "devices", "system", "cpu", "cpufreq", "boost");
         try
@@ -1000,7 +1017,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetCpuEpp(string epp)
     {
-        if (!HasWritePrivilege()) return (false, "Root required to change AMD EPP.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_cpu_epp", new { epp });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to change AMD EPP.");
         string cpuRoot = Path.Combine(_sysRoot, "devices", "system", "cpu");
         if (!Directory.Exists(cpuRoot)) return (false, "CPU sysfs unavailable.");
         int updated = 0;
@@ -1024,7 +1043,18 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetGpuClockRange(int minMhz, int maxMhz)
     {
-        if (!HasWritePrivilege()) return (false, "Root required to pin GPU clocks.");
+        if (ShouldUseDaemon())
+        {
+            var r = LinuxDaemonClient.Call("hh_set_gpu_clock", new { minMhz, maxMhz });
+            if (r.Ok)
+            {
+                _gpuLockedMinMhz = minMhz > 0 ? minMhz : 0;
+                _gpuLockedMaxMhz = maxMhz > 0 ? maxMhz : 0;
+                _gpuClockMode = (minMhz <= 0 && maxMhz <= 0) ? "auto" : "manual";
+            }
+            return r;
+        }
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to pin GPU clocks.");
         if (string.IsNullOrEmpty(_drmDeviceDir)) return (false, "No AMD DRM GPU detected.");
 
         string perfFile = Path.Combine(_drmDeviceDir, "power_dpm_force_performance_level");
@@ -1062,7 +1092,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetChargeLimit(int limitPct)
     {
-        if (!HasWritePrivilege()) return (false, "Root required to change battery charge limit.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_charge_limit", new { limitPct });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to change battery charge limit.");
         int clamped = Math.Clamp(limitPct, 60, 100);
         try
         {
@@ -1084,7 +1116,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetBootSound(bool enabled)
     {
-        if (!HasWritePrivilege()) return (false, "Root required.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_boot_sound", new { enabled });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to change boot sound.");
         if (string.IsNullOrEmpty(_armouryDir)) return (false, "ASUS Armoury not present.");
         string f = Path.Combine(_armouryDir, "boot_sound", "current_value");
         if (!File.Exists(f)) return (false, "boot_sound unavailable.");
@@ -1100,7 +1134,9 @@ public sealed class LinuxHandheldService : IDisposable
 
     public (bool Ok, string Message) SetMcuPowersave(bool enabled)
     {
-        if (!HasWritePrivilege()) return (false, "Root required.");
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_mcu_powersave", new { enabled });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to toggle MCU power save.");
         if (string.IsNullOrEmpty(_armouryDir)) return (false, "ASUS Armoury not present.");
         string f = Path.Combine(_armouryDir, "mcu_powersave", "current_value");
         if (!File.Exists(f)) return (false, "mcu_powersave unavailable.");

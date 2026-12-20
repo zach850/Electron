@@ -33,6 +33,12 @@ fi
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   echo "Removing Electron..."
+  if [[ -f /etc/systemd/system/electron-daemon.service || -f /etc/udev/rules.d/99-electron-tuning.rules ]]; then
+    echo "Removing background tuning daemon & udev rules (requires sudo)..."
+    sudo systemctl disable --now electron-daemon.service 2>/dev/null || true
+    sudo rm -f /etc/systemd/system/electron-daemon.service /etc/udev/rules.d/99-electron-tuning.rules
+    sudo systemctl daemon-reload 2>/dev/null || true
+  fi
   rm -rf "$INSTALL_DIR" "$BIN_DIR/electron" "$APP_DIR/electron.desktop" "$ICON_DIR/electron.png"
   echo "Electron removed cleanly."
   exit 0
@@ -111,7 +117,8 @@ update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 echo "[3/3] Done!"
 echo ""
 echo "  Launch Electron from your app menu, or run:"
-echo "    electron                 (read-only telemetry + MangoHud + Games)"
-echo "    sudo -E electron         (or click 'Unlock Tuning (Root)' inside the app)"
+echo "    electron                      (opens immediately as your normal user)"
+echo "    electron --install-daemon     (optional 1-time setup: zero-password tuning on every launch!)"
 echo ""
+echo "  You can also click 'Enable Tuning' inside the app to enable the background tuning daemon in 1 click."
 echo "  Tip: Ensure ~/.local/bin is in your PATH."

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using ElectronLinux.Models;
@@ -18,6 +20,14 @@ internal sealed class Program
             return RunStressSelfTest();
         if (args.Any(a => a.Equals("--probe", StringComparison.OrdinalIgnoreCase)))
             return RunLiveHardwareProbe();
+        if (args.Any(a => a.Equals("--daemon", StringComparison.OrdinalIgnoreCase)))
+            return RunDaemonMode(args);
+        if (args.Any(a => a.Equals("--install-daemon", StringComparison.OrdinalIgnoreCase)))
+        {
+            var r = LinuxDaemonClient.InstallAndStartDaemon();
+            Console.WriteLine(r.Message);
+            return r.Ok ? 0 : 1;
+        }
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -52,6 +62,29 @@ internal sealed class Program
             catch { }
             return 1;
         }
+    }
+
+    private static int RunDaemonMode(string[] args)
+    {
+        string sockPath = LinuxDaemonClient.DefaultSocketPath;
+        string? sockGroup = null;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--socket", StringComparison.OrdinalIgnoreCase))
+                sockPath = args[i + 1];
+            else if (args[i].Equals("--socket-group", StringComparison.OrdinalIgnoreCase))
+                sockGroup = args[i + 1];
+            else if (args[i].Equals("--user-home", StringComparison.OrdinalIgnoreCase))
+                Environment.SetEnvironmentVariable("ELECTRON_USER_HOME", args[i + 1]);
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, ev) => { ev.Cancel = true; cts.Cancel(); };
+        using var sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
+
+        using var server = new LinuxDaemonServer(sockPath, sockGroup);
+        server.RunAsync(cts.Token).GetAwaiter().GetResult();
+        return 0;
     }
 
     /// <summary>
@@ -596,6 +629,48 @@ internal sealed class Program
             LinuxEnvironment.SignalElevatedReady();
             LinuxEnvironment.ElevatedReadyFile = null;
             Assert(File.Exists(readyProbe), "Elevated window startup handshake wrote ready-file signal cleanly");
+
+            // 12. Headless Background Tuning Daemon (Unix Domain Socket IPC + Security Whitelist + End-to-End Hardware Writes)
+            string testSock = Path.Combine(tmp, "electrond.sock");
+            string prevSock = LinuxDaemonClient.SocketPath;
+            using (var daemonCts = new CancellationTokenSource())
+            using (var daemon = new LinuxDaemonServer(testSock, socketGroup: null, sysRootOverride: fakeSys, drmRootOverride: drmRoot, hwmonRootOverride: hwRoot, configDirOverride: hhCfgDir))
+            {
+                var daemonTask = daemon.RunAsync(daemonCts.Token);
+                var waitEnd = DateTime.UtcNow.AddSeconds(3);
+                while (!File.Exists(testSock) && DateTime.UtcNow < waitEnd) Thread.Sleep(30);
+
+                LinuxDaemonClient.SocketPath = testSock;
+                LinuxDaemonClient.InvalidateCache();
+                Assert(LinuxDaemonClient.IsAvailable(forceCheck: true), "electron-daemon Unix socket started and passed ping check");
+
+                // Legitimate whitelisted handheld TDP & 8-pt EC fan curve over Unix socket
+                var dTdp = LinuxDaemonClient.Call("hh_set_tdp", new { splW = 14, spptW = 19, fpptW = 24 });
+                Assert(dTdp.Ok && File.ReadAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value")).Trim() == "14",
+                    $"Daemon IPC applied handheld TDP cleanly ({dTdp.Message})");
+
+                var dFan = LinuxDaemonClient.Call("hh_set_fan_preset", new { preset = "whisper" });
+                Assert(dFan.Ok && File.ReadAllText(Path.Combine(hhHw11, "pwm1_enable")).Trim() == "1",
+                    $"Daemon IPC applied 8-pt EC fan curve cleanly ({dFan.Message})");
+
+                // Security whitelist enforcement: reject arbitrary / unknown commands & non-whitelisted health IDs
+                var dReject1 = LinuxDaemonClient.Call("exec_shell", new { cmd = "id" });
+                var dReject2 = LinuxDaemonClient.Call("health_apply_fix", new { id = "rm-rf" });
+                Assert(!dReject1.Ok && !dReject2.Ok, "Daemon security whitelist rejected non-whitelisted commands cleanly");
+
+                // Systemd unit & udev rules generation check
+                string execStart = LinuxDaemonClient.BuildDaemonExecStart("/usr/local/bin/Electron", null, "/home/user", "user");
+                string unitText = LinuxDaemonClient.BuildSystemdUnit(execStart, "/home/user");
+                string udevText = LinuxDaemonClient.BuildUdevRules();
+                Assert(unitText.Contains("--daemon") && unitText.Contains("DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-daemon") && udevText.Contains("asus-armoury"),
+                    "Generated electron-daemon.service systemd unit & 99-electron-tuning.rules verified");
+
+                daemonCts.Cancel();
+                daemonTask.GetAwaiter().GetResult();
+            }
+            LinuxDaemonClient.SocketPath = prevSock;
+            LinuxDaemonClient.InvalidateCache();
+            Assert(!File.Exists(testSock), "electron-daemon cleaned up Unix socket cleanly on shutdown");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

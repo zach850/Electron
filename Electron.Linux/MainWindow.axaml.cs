@@ -64,11 +64,8 @@ public partial class MainWindow : Window
             RefreshGamesFocusBanner();
         });
 
-        bool isRoot = LinuxEnvironment.IsRoot();
-        BtnUnlockRoot.IsVisible = !isRoot;
+        RefreshPrivilegeUi();
         TopHandheldBadge.IsVisible = _app.Handheld.IsHandheld;
-        SidePrivilegeLabel.Text = isRoot ? "Root Tuning Active" : "Read-Only (Click Unlock)";
-        SidePrivilegeLabel.Foreground = BrushHex(isRoot ? "#34D399" : "#94A3B8");
         SideBackendLabel.Text = _app.Handheld.IsHandheld
             ? $"{_app.Handheld.Backend} + EC"
             : (_app.Gpu.Vendor == "NVIDIA"
@@ -397,16 +394,27 @@ public partial class MainWindow : Window
         SelectTab("tuning");
     }
 
+    private void RefreshPrivilegeUi()
+    {
+        bool isRoot = LinuxEnvironment.IsRoot();
+        bool daemonReady = !isRoot && LinuxDaemonClient.IsAvailable(forceCheck: true);
+        BtnUnlockRoot.IsVisible = !isRoot && !daemonReady;
+        SidePrivilegeLabel.Text = isRoot
+            ? "Root Tuning Active"
+            : (daemonReady ? "Daemon Tuning Active" : "Read-Only (Click Enable)");
+        SidePrivilegeLabel.Foreground = BrushHex((isRoot || daemonReady) ? "#34D399" : "#94A3B8");
+    }
+
     private async void BtnUnlockRoot_Click(object? s, RoutedEventArgs e)
     {
         BtnUnlockRoot.IsEnabled = false;
-        BtnUnlockRoot.Content = "Waiting for password...";
-        ShowToast("Enter your Linux password in the system prompt — keeping this window open until root Electron starts.");
-        var res = await Task.Run(LinuxEnvironment.RelaunchAsRoot);
+        BtnUnlockRoot.Content = "Enabling daemon...";
+        ShowToast("Enter your password once to install the background tuning daemon (zero password prompts on future launches).");
+        var res = await Task.Run(LinuxDaemonClient.InstallAndStartDaemon);
         BtnUnlockRoot.IsEnabled = true;
-        BtnUnlockRoot.Content = "Unlock Tuning (Root)";
+        BtnUnlockRoot.Content = "Enable Tuning";
+        RefreshPrivilegeUi();
         ShowToast(res.Message, !res.Ok);
-        if (res.Ok) Close();
     }
 
     // ==================== OVERVIEW CHART & PROFILES ====================

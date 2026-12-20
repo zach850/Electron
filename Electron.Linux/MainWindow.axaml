@@ -17,7 +17,7 @@
           <Border Background="#0F1625" BorderBrush="#1E2B42" BorderThickness="1" CornerRadius="8" Padding="10,5">
             <TextBlock x:Name="TopGpuPill" Text="Detecting GPU..." FontSize="11.5" Foreground="#CBD5E1"/>
           </Border>
-          <Button x:Name="BtnUnlockRoot" Content="Unlock Tuning (Root)" Classes="ghost" Padding="10,5" FontSize="11.5" Click="BtnUnlockRoot_Click"/>
+          <Button x:Name="BtnUnlockRoot" Content="Enable Tuning" Classes="ghost" Padding="10,5" FontSize="11.5" Click="BtnUnlockRoot_Click"/>
         </StackPanel>
 
         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
