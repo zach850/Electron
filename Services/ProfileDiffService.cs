@@ -82,6 +82,15 @@ public sealed class ProfileDiffService
         public int LastObservedVfOffsetMhz { get; set; }
         public int LastObservedMemOffsetMhz { get; set; }
 
+        // SOTA #4: Live Stutter Root-Cause Attribution & Render-Queue Saturation (O(1), zero extra syscalls)
+        public int CpuHitchTicks { get; set; }
+        public int GpuHitchTicks { get; set; }
+        public int VramHitchTicks { get; set; }
+        public int ThrottleHitchTicks { get; set; }
+        public double WorstTailMs { get; set; }
+        public int PeakVramPct { get; set; }
+        public int QueueSaturatedSeconds { get; set; }
+
         // Separate high-load (>= 70% GPU load) accumulators for pure apples-to-apples comparisons
         public int HighLoadSeconds { get; set; }
         public double HighSumFps { get; set; }
@@ -112,6 +121,8 @@ public sealed class ProfileDiffService
         public int AvgGpuLoadPct => GpuLoadCount > 0 ? (int)Math.Round(SumGpuLoadPct / GpuLoadCount) : 0;
         public int PowerThrottlePct => SampleSeconds > 0 ? (int)Math.Round(PowerThrottleSeconds * 100.0 / SampleSeconds) : 0;
         public int ThermalThrottlePct => SampleSeconds > 0 ? (int)Math.Round(ThermalThrottleSeconds * 100.0 / SampleSeconds) : 0;
+        public int TotalHitchTicks => CpuHitchTicks + GpuHitchTicks + VramHitchTicks + ThrottleHitchTicks;
+        public int QueueSaturatedPct => SampleSeconds > 0 ? (int)Math.Round(QueueSaturatedSeconds * 100.0 / SampleSeconds) : 0;
 
         public double FpsVariance => WelfordFpsCount > 1 ? WelfordFpsM2 / (WelfordFpsCount - 1) : 0;
         public double HighFpsVariance => HighWelfordFpsCount > 1 ? HighWelfordFpsM2 / (HighWelfordFpsCount - 1) : FpsVariance;
@@ -160,6 +171,14 @@ public sealed class ProfileDiffService
         public int AvgGpuLoadPct { get; init; }
         public int PowerThrottlePct { get; init; }
         public int ThermalThrottlePct { get; init; }
+        public int CpuHitchTicks { get; init; }
+        public int GpuHitchTicks { get; init; }
+        public int VramHitchTicks { get; init; }
+        public int ThrottleHitchTicks { get; init; }
+        public int TotalHitchTicks => CpuHitchTicks + GpuHitchTicks + VramHitchTicks + ThrottleHitchTicks;
+        public double WorstTailMs { get; init; }
+        public int PeakVramPct { get; init; }
+        public int QueueSaturatedPct { get; init; }
         public int ObservedVfOffsetMhz { get; init; }
         public int ObservedMemOffsetMhz { get; init; }
         public bool IsParetoOptimal { get; init; }
@@ -195,6 +214,10 @@ public sealed class ProfileDiffService
         public string? StatisticalNote { get; init; }
         public string? ThrottleDiagnosis { get; init; }
         public string? EccRegressionWarning { get; init; }
+        public string? StutterRootCause { get; init; }
+        public string? InputLatencyNote { get; init; }
+        public bool SuggestEnableLowLatency { get; init; }
+        public int SuggestedLatencyCapFps { get; init; }
         public EmpiricalVfKnee? MeasuredKnee { get; init; }
         public bool IsCpuBound { get; init; }
         public bool ParetoOptimalAchieved { get; init; }
@@ -313,17 +336,60 @@ public sealed class ProfileDiffService
             entry.WelfordFpsM2 += d1 * d2;
 
             // SOTA #3: NVML throttle-reason + active V/F & VRAM offset capture
+            bool isPowerThrot = false, isThermalThrot = false;
             if (!string.IsNullOrEmpty(snap.ThrottleReason))
             {
                 if (snap.ThrottleReason.Contains("Power", StringComparison.OrdinalIgnoreCase))
+                {
                     entry.PowerThrottleSeconds++;
+                    isPowerThrot = true;
+                }
                 if (snap.ThrottleReason.Contains("Thermal", StringComparison.OrdinalIgnoreCase))
+                {
                     entry.ThermalThrottleSeconds++;
+                    isThermalThrot = true;
+                }
             }
             if (snap.SupportsVfOffset)
             {
                 entry.LastObservedVfOffsetMhz = snap.CoreVfOffsetMhz;
                 entry.LastObservedMemOffsetMhz = snap.MemVfOffsetMhz;
+            }
+
+            // SOTA #4: O(1) Stutter Root-Cause Classifier & Render-Queue Latency Saturation
+            int vramPct = snap.VramTotalMb > 0 ? (int)Math.Round(snap.VramUsedMb * 100.0 / snap.VramTotalMb) : 0;
+            if (vramPct > entry.PeakVramPct) entry.PeakVramPct = vramPct;
+
+            bool gpuBusyRatioHigh = snap.GpuBusyMs <= 0.1 || snap.FrametimeMs <= 0.5 ||
+                                    (snap.GpuBusyMs / snap.FrametimeMs) >= 0.88;
+            if (snap.GpuLoadPercent >= 96 && gpuBusyRatioHigh)
+                entry.QueueSaturatedSeconds++;
+
+            double baselineMs = snap.FpsCurrent > 1
+                ? 1000.0 / snap.FpsCurrent
+                : (entry.AvgFps > 1 ? 1000.0 / entry.AvgFps : snap.FrametimeMs);
+            double tailMs = snap.FpsZeroPointOnePercentLow > 1
+                ? 1000.0 / snap.FpsZeroPointOnePercentLow
+                : (snap.FpsOnePercentLow > 1 ? 1000.0 / snap.FpsOnePercentLow : snap.FrametimeMs);
+
+            bool isHitch = baselineMs > 0 &&
+                (snap.FrametimeMs >= Math.Max(28.0, baselineMs * 2.1) ||
+                 (tailMs >= 25.0 && tailMs >= baselineMs * 2.4));
+            if (isHitch)
+            {
+                if (tailMs > entry.WorstTailMs) entry.WorstTailMs = Math.Round(tailMs, 1);
+                bool clockDip = entry.SampleSeconds >= 10 && entry.AvgClockMhz > 500 &&
+                                snap.CoreClockMhz > 0 && snap.CoreClockMhz <= entry.AvgClockMhz - 150 &&
+                                snap.GpuLoadPercent >= 80;
+                if (vramPct >= 90)
+                    entry.VramHitchTicks++;
+                else if (isPowerThrot || isThermalThrot || clockDip)
+                    entry.ThrottleHitchTicks++;
+                else if ((snap.GpuBusyMs > 0.1 && snap.FrametimeMs > 0.5 && (snap.GpuBusyMs / snap.FrametimeMs) < 0.60) ||
+                         (snap.GpuLoadPercent > 0 && snap.GpuLoadPercent < 78))
+                    entry.CpuHitchTicks++;
+                else
+                    entry.GpuHitchTicks++;
             }
 
             bool isHighLoad = snap.GpuLoadPercent >= HighLoadThresholdPct ||
@@ -400,23 +466,23 @@ public sealed class ProfileDiffService
         if (changed) DiffUpdated?.Invoke();
     }
 
-    public List<string> GetTrackedGameNames(int minSecondsPerProfile = 3)
+    public List<string> GetTrackedGameNames(int minSecondsPerProfile = 3, int minProfiles = 1)
     {
         lock (_lock)
         {
             return _store.Games
-                .Where(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+                .Where(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= minProfiles)
                 .OrderByDescending(g => g.UpdatedAt)
                 .Select(g => g.GameName)
                 .ToList();
         }
     }
 
-    public (string GameName, List<DiffRowView> Rows) GetComparison(int minSecondsPerProfile = 3, string? gameName = null)
+    public (string GameName, List<DiffRowView> Rows) GetComparison(int minSecondsPerProfile = 3, string? gameName = null, int minProfiles = 2)
     {
         lock (_lock)
         {
-            var gameSet = ResolveGameLocked(gameName, minSecondsPerProfile);
+            var gameSet = ResolveGameLocked(gameName, minSecondsPerProfile, minProfiles);
             if (gameSet == null)
                 return ("", new List<DiffRowView>());
 
@@ -430,10 +496,10 @@ public sealed class ProfileDiffService
                 .ThenBy(p => p.ProfileLabel, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            if (qualified.Count < 2)
+            if (qualified.Count < minProfiles)
                 return (gameSet.GameName, new List<DiffRowView>());
 
-            bool useHighLoad = qualified.Count(p => p.HighLoadSeconds >= 20) >= 2;
+            bool useHighLoad = qualified.Count(p => p.HighLoadSeconds >= 20) >= Math.Min(2, qualified.Count);
             var baseline = qualified.FirstOrDefault(p => p.ProfileId.Equals("stock", StringComparison.OrdinalIgnoreCase)) ?? qualified[0];
 
             double baseFps = useHighLoad && baseline.HighLoadSeconds >= 20 ? baseline.HighAvgFps : baseline.AvgFps;
@@ -464,7 +530,11 @@ public sealed class ProfileDiffService
                 double tDelta = !isBase ? Math.Round(temp - baseTemp, 1) : 0;
 
                 string summary;
-                if (isBase)
+                if (qualified.Count == 1)
+                {
+                    summary = "Observed";
+                }
+                else if (isBase)
                 {
                     summary = "Baseline";
                 }
@@ -497,6 +567,13 @@ public sealed class ProfileDiffService
                     AvgGpuLoadPct = p.AvgGpuLoadPct,
                     PowerThrottlePct = p.PowerThrottlePct,
                     ThermalThrottlePct = p.ThermalThrottlePct,
+                    CpuHitchTicks = p.CpuHitchTicks,
+                    GpuHitchTicks = p.GpuHitchTicks,
+                    VramHitchTicks = p.VramHitchTicks,
+                    ThrottleHitchTicks = p.ThrottleHitchTicks,
+                    WorstTailMs = p.WorstTailMs,
+                    PeakVramPct = p.PeakVramPct,
+                    QueueSaturatedPct = p.QueueSaturatedPct,
                     ObservedVfOffsetMhz = p.LastObservedVfOffsetMhz,
                     ObservedMemOffsetMhz = p.LastObservedMemOffsetMhz,
                     IsBaseline = isBase,
@@ -536,6 +613,13 @@ public sealed class ProfileDiffService
                     AvgGpuLoadPct = r.AvgGpuLoadPct,
                     PowerThrottlePct = r.PowerThrottlePct,
                     ThermalThrottlePct = r.ThermalThrottlePct,
+                    CpuHitchTicks = r.CpuHitchTicks,
+                    GpuHitchTicks = r.GpuHitchTicks,
+                    VramHitchTicks = r.VramHitchTicks,
+                    ThrottleHitchTicks = r.ThrottleHitchTicks,
+                    WorstTailMs = r.WorstTailMs,
+                    PeakVramPct = r.PeakVramPct,
+                    QueueSaturatedPct = r.QueueSaturatedPct,
                     ObservedVfOffsetMhz = r.ObservedVfOffsetMhz,
                     ObservedMemOffsetMhz = r.ObservedMemOffsetMhz,
                     IsParetoOptimal = !dominated,
@@ -646,23 +730,46 @@ public sealed class ProfileDiffService
         bool supportsVfOffset,
         IReadOnlyList<CustomGpuProfile> existingCustomProfiles,
         string? gameName = null,
-        int minSecondsPerProfile = MinSecondsForRecommendation)
+        int minSecondsPerProfile = MinSecondsForRecommendation,
+        bool lowLatencyEnabled = false,
+        uint drsFrameLimitFps = 0,
+        int monitorMaxHz = 0)
     {
-        var (resolvedGame, allRows) = GetComparison(minSecondsPerProfile: 3, gameName: gameName);
-        if (allRows.Count < 2 || string.IsNullOrWhiteSpace(resolvedGame))
+        var (resolvedGame, allRows) = GetComparison(minSecondsPerProfile: 3, gameName: gameName, minProfiles: 1);
+        if (allRows.Count == 0 || string.IsNullOrWhiteSpace(resolvedGame))
             return null;
+
+        // Instant Single-Profile Advisor: works with ZERO manual profile switching!
+        if (allRows.Count == 1)
+        {
+            return EvaluateSingleProfileRecommendation(
+                resolvedGame, allRows[0], gpuRec, powerMaxW,
+                learnedSafeMaxVfOffsetMhz, learnedSafeMaxMemOffsetMhz,
+                supportsVfOffset, existingCustomProfiles, minSecondsPerProfile,
+                lowLatencyEnabled, drsFrameLimitFps, monitorMaxHz);
+        }
 
         var ready = allRows.Where(r => r.SampleSeconds >= minSecondsPerProfile).ToList();
         if (ready.Count < 2)
         {
-            int bestSec = allRows.OrderByDescending(r => r.SampleSeconds).Skip(1).First().SampleSeconds;
+            // If 1 profile already has >= minSecondsPerProfile, still provide instant single-profile advice while collecting profile 2
+            var readyOne = ready.FirstOrDefault();
+            if (readyOne != null)
+            {
+                return EvaluateSingleProfileRecommendation(
+                    resolvedGame, readyOne, gpuRec, powerMaxW,
+                    learnedSafeMaxVfOffsetMhz, learnedSafeMaxMemOffsetMhz,
+                    supportsVfOffset, existingCustomProfiles, minSecondsPerProfile,
+                    lowLatencyEnabled, drsFrameLimitFps, monitorMaxHz);
+            }
+            int bestSec = allRows.OrderByDescending(r => r.SampleSeconds).First().SampleSeconds;
             int need = Math.Max(1, minSecondsPerProfile - bestSec);
             return new ProfileRecommendation
             {
                 GameName = resolvedGame,
                 IsReady = false,
                 ConfidenceBadge = "Collecting",
-                StatusNote = $"Play ~{need}s more active gameplay on a 2nd profile to unlock SOTA hardware analysis.",
+                StatusNote = $"Play ~{need}s more active gameplay to unlock instant hardware recommendations.",
             };
         }
 
@@ -835,6 +942,9 @@ public sealed class ProfileDiffService
             ? $"Pareto-Optimal for {resolvedGame}: {winner.ProfileLabel}"
             : $"Best for {resolvedGame}: {winner.ProfileLabel}";
 
+        string? stutterNote = BuildStutterRootCauseNote(ready);
+        var (latencyNote, suggestLl, suggestedCap) = BuildInputLatencyGuard(winner, lowLatencyEnabled, drsFrameLimitFps, monitorMaxHz);
+
         return new ProfileRecommendation
         {
             GameName = resolvedGame,
@@ -847,11 +957,181 @@ public sealed class ProfileDiffService
             StatisticalNote = statNote,
             ThrottleDiagnosis = throttleDiag,
             EccRegressionWarning = eccWarning,
+            StutterRootCause = stutterNote,
+            InputLatencyNote = latencyNote,
+            SuggestEnableLowLatency = suggestLl,
+            SuggestedLatencyCapFps = suggestedCap,
             MeasuredKnee = empiricalKnee,
             IsCpuBound = isCpuBound,
             ParetoOptimalAchieved = paretoConverged,
             CustomProposals = proposals,
         };
+    }
+
+    private static ProfileRecommendation EvaluateSingleProfileRecommendation(
+        string gameName,
+        DiffRowView obs,
+        SmartUndervoltRecommendation gpuRec,
+        int powerMaxW,
+        int learnedSafeMaxVfOffsetMhz,
+        int learnedSafeMaxMemOffsetMhz,
+        bool supportsVfOffset,
+        IReadOnlyList<CustomGpuProfile> existingCustomProfiles,
+        int minSeconds,
+        bool lowLatencyEnabled,
+        uint drsFrameLimitFps,
+        int monitorMaxHz)
+    {
+        if (obs.SampleSeconds < minSeconds)
+        {
+            int need = Math.Max(1, minSeconds - obs.SampleSeconds);
+            return new ProfileRecommendation
+            {
+                GameName = gameName,
+                IsReady = false,
+                ConfidenceBadge = "Collecting",
+                StatusNote = $"Recording {gameName} on {obs.ProfileLabel} ({obs.SampleSeconds}s) — ~{need}s more active gameplay to unlock instant recommendations.",
+            };
+        }
+
+        bool isCpuBound = obs.AvgGpuLoadPct > 0 && obs.AvgGpuLoadPct < 72;
+        bool powerThrottled = obs.PowerThrottlePct >= 20;
+        bool thermalThrottled = obs.ThermalThrottlePct >= 10 || obs.AvgHotspotC >= 86 || obs.AvgTempC >= 78;
+        bool highVoltage = obs.AvgVoltageMv >= 1020;
+        double powerHeadroomW = powerMaxW > 0 ? Math.Max(0, Math.Round(powerMaxW - obs.AvgWatts, 0)) : 0;
+
+        string recPresetId;
+        string recPresetLabel;
+        string headline;
+        string proof;
+        string? throttleDiag = null;
+
+        if (isCpuBound)
+        {
+            recPresetId = "quiet-uv";
+            recPresetLabel = "Quiet";
+            headline = $"{gameName} is CPU-Limited — Save Power & Heat";
+            proof = $"Observed {obs.AvgGpuLoadPct}% GPU load on {obs.ProfileLabel} ({obs.AvgWatts:F0}W, {obs.AvgTempC:F1}°C). Extra GPU voltage won't raise FPS — Quiet or Ultra Cool maximizes efficiency.";
+        }
+        else if (thermalThrottled)
+        {
+            recPresetId = "balanced-uv";
+            recPresetLabel = "Balanced";
+            headline = $"Undervolt Recommended for {gameName}";
+            string hsPart = obs.AvgHotspotC > 0 ? $" (Hotspot {obs.AvgHotspotC:F0}°C)" : "";
+            proof = $"{obs.ProfileLabel} ran warm at {obs.AvgTempC:F1}°C{hsPart} and {obs.AvgWatts:F0}W — undervolting with Balanced cuts heat & voltage without losing sustained clocks.";
+            if (obs.ThermalThrottlePct >= 10)
+                throttleDiag = $"{obs.ProfileLabel} hit Thermal Throttling {obs.ThermalThrottlePct}% of active time — aggressive OC suppressed.";
+        }
+        else if (powerThrottled || highVoltage)
+        {
+            recPresetId = "balanced-uv";
+            recPresetLabel = "Balanced";
+            headline = $"Undervolt Recommended for {gameName}";
+            string vPart = obs.AvgVoltageMv > 0 ? $" at {obs.AvgVoltageMv} mV" : "";
+            proof = $"{obs.ProfileLabel} ran{vPart} ({obs.AvgWatts:F0}W, {obs.AvgClockMhz} MHz) — Balanced or Sweet Spot cuts voltage/watts while holding higher efficiency.";
+            if (powerThrottled)
+                throttleDiag = $"{obs.ProfileLabel} hit Power-Limit Throttling {obs.PowerThrottlePct}% of active time — undervolting with full {powerMaxW}W BIOS headroom directly raises clocks.";
+        }
+        else
+        {
+            // Cool with headroom (e.g. Overwatch running Quiet at 55°C / 912 mV / 153W / 264W max!)
+            bool onQuiet = obs.ProfileId.Equals("quiet-uv", StringComparison.OrdinalIgnoreCase);
+            recPresetId = onQuiet ? "balanced-uv" : obs.ProfileId;
+            recPresetLabel = onQuiet ? "Balanced" : obs.ProfileLabel;
+            headline = $"Tuning Ideas for {gameName} (from {obs.ProfileLabel} telemetry)";
+            string hsPart = obs.AvgHotspotC > 0 ? $" (Hotspot {obs.AvgHotspotC:F0}°C)" : "";
+            string vPart = obs.AvgVoltageMv > 0 ? $", {obs.AvgVoltageMv} mV" : "";
+            string hPart = powerHeadroomW >= 25 ? $" with ~{powerHeadroomW:F0}W BIOS headroom" : "";
+            proof = $"{obs.ProfileLabel} runs cool at {obs.AvgTempC:F1}°C{hsPart}{vPart}, {obs.AvgWatts:F0}W ({obs.AvgClockMhz} MHz){hPart} — you have plenty of headroom to step up clocks while staying cool.";
+        }
+
+        var proposals = new List<ProposedCustomProfile>();
+        if (supportsVfOffset && powerMaxW > 0)
+        {
+            proposals = BuildCustomProposals(
+                gameName,
+                new List<DiffRowView> { obs },
+                gpuRec,
+                powerMaxW,
+                learnedSafeMaxVfOffsetMhz,
+                learnedSafeMaxMemOffsetMhz,
+                isCpuBound,
+                empiricalKnee: null,
+                thermallyLimited: thermalThrottled,
+                existingCustomProfiles: existingCustomProfiles);
+        }
+
+        string? stutterNote = BuildStutterRootCauseNote(new List<DiffRowView> { obs });
+        var (latencyNote, suggestLl, suggestedCap) = BuildInputLatencyGuard(obs, lowLatencyEnabled, drsFrameLimitFps, monitorMaxHz);
+
+        return new ProfileRecommendation
+        {
+            GameName = gameName,
+            IsReady = true,
+            ConfidenceBadge = isCpuBound ? "CPU-Limited" : "Single-Profile Telemetry",
+            WinnerProfileId = recPresetId,
+            WinnerProfileLabel = recPresetLabel,
+            Headline = headline,
+            HardwareProof = proof,
+            StatisticalNote = "Tip: Create a custom profile below or test a 2nd preset to unlock full A/B Kneedle V/F knee & Welch's t-test proof.",
+            ThrottleDiagnosis = throttleDiag,
+            StutterRootCause = stutterNote,
+            InputLatencyNote = latencyNote,
+            SuggestEnableLowLatency = suggestLl,
+            SuggestedLatencyCapFps = suggestedCap,
+            IsCpuBound = isCpuBound,
+            CustomProposals = proposals,
+        };
+    }
+
+    private static string? BuildStutterRootCauseNote(IReadOnlyList<DiffRowView> rows)
+    {
+        int cpu = rows.Sum(r => r.CpuHitchTicks);
+        int gpu = rows.Sum(r => r.GpuHitchTicks);
+        int vram = rows.Sum(r => r.VramHitchTicks);
+        int throt = rows.Sum(r => r.ThrottleHitchTicks);
+        int total = cpu + gpu + vram + throt;
+        if (total < 5) return null;
+
+        double worstMs = rows.Max(r => r.WorstTailMs);
+        int peakVram = rows.Max(r => r.PeakVramPct);
+        string worstPart = worstMs > 0 ? $", worst {worstMs:F0} ms" : "";
+
+        int vramPct = (int)Math.Round(vram * 100.0 / total);
+        int throtPct = (int)Math.Round(throt * 100.0 / total);
+        int cpuPct = (int)Math.Round(cpu * 100.0 / total);
+        int gpuPct = Math.Max(0, 100 - vramPct - throtPct - cpuPct);
+
+        if (vramPct >= 40)
+            return $"Stutter Root Cause ({total} hitches{worstPart}): {vramPct}% VRAM spillover (peak {peakVram}% VRAM) — drop Textures 1 step to eliminate PCIe paging stutters.";
+        if (throtPct >= 35)
+            return $"Stutter Root Cause ({total} hitches{worstPart}): {throtPct}% Power/Thermal clock-drop hitches — undervolting with Balanced or Sweet Spot flattens frametimes.";
+        if (cpuPct >= 50)
+            return $"Stutter Root Cause ({total} hitches{worstPart}): {cpuPct}% CPU/shader-compile hitches ({gpuPct}% GPU) — raising GPU voltage won't fix these; trim View Distance / Crowds.";
+        return $"Stutter Root Cause ({total} hitches{worstPart}): {gpuPct}% GPU-burst hitches ({cpuPct}% CPU) — lower Volumetrics/Shadows or raise DLSS 1 step for smoother 0.1% lows.";
+    }
+
+    private static (string? Note, bool SuggestLowLatency, int SuggestedCapFps) BuildInputLatencyGuard(
+        DiffRowView primary,
+        bool lowLatencyEnabled,
+        uint drsFrameLimitFps,
+        int monitorMaxHz)
+    {
+        if (primary.QueueSaturatedPct < 55 || primary.AvgFps < 45)
+            return (null, false, 0);
+
+        // If user already has Low Latency Mode OR a frame rate cap active, render queue is already guarded
+        if (lowLatencyEnabled || drsFrameLimitFps > 0)
+            return (null, false, 0);
+
+        int rawCap = (int)(Math.Round((primary.AvgFps * 0.94) / 5.0) * 5);
+        if (monitorMaxHz >= 120)
+            rawCap = Math.Min(rawCap, monitorMaxHz - 3);
+        int cap = Math.Max(60, rawCap);
+
+        string note = $"Render-Queue Latency Guard: GPU pegged at 96–100% load {primary.QueueSaturatedPct}% of active time ({primary.AvgFps:F0} FPS avg) without Low Latency Mode — DX12 queue buildup can add +15–30 ms input lag. Enable Low Latency Mode or cap at ~{cap} FPS for snappier aim & flatter 1% lows.";
+        return (note, true, cap);
     }
 
     private static string? DetectGddrEccRegression(
@@ -974,8 +1254,12 @@ public sealed class ProfileDiffService
             .OrderByDescending(r => r.AvgClockMhz)
             .FirstOrDefault();
 
-        int observedPeakClock = hiRow?.AvgClockMhz ?? Math.Max(balPreset.MaxClockMhz + 75, gpuRec.StockMaxBoostMhz - 90);
-        int baseUvClock = uvRow?.AvgClockMhz ?? balPreset.MaxClockMhz;
+        int observedPeakClock = candidates.Count >= 2 && hiRow != null
+            ? hiRow.AvgClockMhz
+            : Math.Max(balPreset.MaxClockMhz + 90, gpuRec.StockMaxBoostMhz > 0 ? gpuRec.StockMaxBoostMhz - 90 : balPreset.MaxClockMhz + 90);
+        int baseUvClock = uvRow != null
+            ? Math.Max(balPreset.MaxClockMhz, uvRow.AvgClockMhz)
+            : balPreset.MaxClockMhz;
 
         // Proposal A: "<Game> Sweet Spot" — anchored on the Kneedle empirical V/F knee when measured!
         int sweetCap;
@@ -1054,13 +1338,14 @@ public sealed class ProfileDiffService
     private static string ShortGameTag(string gameName)
     {
         if (gameName.Contains("Battlefield 6", StringComparison.OrdinalIgnoreCase)) return "BF6";
+        if (gameName.Contains("Overwatch", StringComparison.OrdinalIgnoreCase)) return "OW";
         if (gameName.Contains("Counter-Strike 2", StringComparison.OrdinalIgnoreCase)) return "CS2";
         if (gameName.Contains("Call of Duty", StringComparison.OrdinalIgnoreCase)) return "COD";
         if (gameName.Contains("Cyberpunk", StringComparison.OrdinalIgnoreCase)) return "CP2077";
         if (gameName.Contains("Red Dead", StringComparison.OrdinalIgnoreCase)) return "RDR2";
         if (gameName.Contains("Baldur", StringComparison.OrdinalIgnoreCase)) return "BG3";
         if (gameName.Contains("Silent Hill 2", StringComparison.OrdinalIgnoreCase)) return "SH2";
-        string clean = gameName.Trim();
+        string clean = CustomGpuProfile.NormalizeGameToken(gameName);
         return clean.Length <= 12 ? clean : clean[..12].Trim();
     }
 
@@ -1135,7 +1420,7 @@ public sealed class ProfileDiffService
         return created;
     }
 
-    private GameProfileDiffSet? ResolveGameLocked(string? requestedGame, int minSecondsPerProfile)
+    private GameProfileDiffSet? ResolveGameLocked(string? requestedGame, int minSecondsPerProfile, int minProfiles = 2)
     {
         if (!string.IsNullOrWhiteSpace(requestedGame))
         {
@@ -1146,12 +1431,12 @@ public sealed class ProfileDiffService
         if (!string.IsNullOrWhiteSpace(_store.ActiveGameName))
         {
             var active = _store.Games.FirstOrDefault(g => g.GameName.Equals(_store.ActiveGameName, StringComparison.OrdinalIgnoreCase));
-            if (active != null && active.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+            if (active != null && active.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= minProfiles)
                 return active;
         }
 
         return _store.Games
-            .OrderByDescending(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= 2)
+            .OrderByDescending(g => g.Profiles.Count(p => p.SampleSeconds >= minSecondsPerProfile) >= minProfiles)
             .ThenByDescending(g => g.UpdatedAt)
             .FirstOrDefault();
     }

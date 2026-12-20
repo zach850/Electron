@@ -2,6 +2,15 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.5.7] — 2026-12-19
+### Added
+- **Instant Single-Profile Advisor (Windows & Linux):** Generates actionable hardware recommendations and game-scoped **Sweet Spot / Max Push / Ultra Cool** proposals after 45s on just 1 profile (zero manual switching required), upgrading seamlessly to full A/B Kneedle + Welch's t-test once a 2nd profile is tested.
+- **Live Stutter Root-Cause Classifier (O(1), 0% Extra Overhead):** Correlates ETW frametime spikes with `GpuBusyMs`, VRAM pressure (`≥ 90%`), and NVML throttle/clock dips to attribute stutters to **CPU/Shader-Compile**, **VRAM Spillover**, **Power/Thermal Clock-Drop**, or **GPU Burst** with targeted fix advice.
+- **Render-Queue Input-Latency Guard (Windows & Linux):** Detects sustained 96–100% GPU render-queue saturation without Low Latency Mode / FPS cap, calculates a monitor-VRR-aware smooth FPS ceiling, and offers a 1-click **`Enable Low Latency Mode`** button on NVIDIA GPUs.
+
+### Improved
+- **Prominent Games Tab Layout:** Moved the **Smart Profile Advisor & A/B Diff** card above `Your Games` so recommendations are immediately visible without scrolling past your game library.
+
 ## [v1.5.6] — 2026-12-19
 ### Added
 - **Game-Scoped Custom Profiles (Windows & Linux):** Added `ScopedGame` + **`Apply To: All Games ▾`** picker in Custom Profile Builder. Custom profiles created from the Smart Profile Advisor (e.g. `BF6 Sweet Spot` / `BF6 Max Push`) are automatically scoped and assigned to that single game only — appearing exclusively on that game's row (and on Overview while that game is active) with zero pill clutter on other titles.

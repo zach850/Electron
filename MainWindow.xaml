@@ -689,6 +689,23 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Automatic Smart Profile Advisor & In-Game A/B Diff (Shows as soon as 1+ profile is recorded!) -->
+                            <Border x:Name="ProfileDiffCard" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#1B3B52" Margin="0,0,0,18">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,12">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                            <Button Content="Export CSV" Style="{StaticResource GhostButton}" Padding="11,5" FontSize="11.5" Margin="0,0,6,0" Click="BtnExportProfileDiff_Click"/>
+                                            <Button Content="Clear" Style="{StaticResource GhostButton}" Padding="11,5" FontSize="11.5" Click="BtnClearProfileDiff_Click"/>
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock x:Name="TxtProfileDiffTitle" Text="Smart Profile Advisor" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock Text="Auto-recorded active gameplay FPS, 1% / 0.1% Low, Clocks, Voltage &amp; Watts (menus filtered out, 2s settle guard)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <StackPanel x:Name="ProfileDiffRowsPanel"/>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Unified Game Library: Per-Game GPU Tuning + Upscalers + Custom EXEs -->
                             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,18">
                                 <StackPanel>
@@ -714,23 +731,6 @@
                                             <WrapPanel x:Name="CustomExesPanel" Margin="0,8,0,0"/>
                                         </StackPanel>
                                     </Border>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Automatic In-Game A/B Profile Diff (Hidden until >= 2 profiles tested in a game!) -->
-                            <Border x:Name="ProfileDiffCard" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#1B3B52" Margin="0,0,0,18">
-                                <StackPanel>
-                                    <DockPanel Margin="0,0,0,12">
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                                            <Button Content="Export CSV" Style="{StaticResource GhostButton}" Padding="11,5" FontSize="11.5" Margin="0,0,6,0" Click="BtnExportProfileDiff_Click"/>
-                                            <Button Content="Clear" Style="{StaticResource GhostButton}" Padding="11,5" FontSize="11.5" Click="BtnClearProfileDiff_Click"/>
-                                        </StackPanel>
-                                        <StackPanel>
-                                            <TextBlock x:Name="TxtProfileDiffTitle" Text="In-Game Profile Comparison" FontSize="15" FontWeight="SemiBold"/>
-                                            <TextBlock Text="Auto-recorded active gameplay FPS, 1% / 0.1% Low, Clocks, Voltage &amp; Watts (menus filtered out, 2s settle guard)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                    <StackPanel x:Name="ProfileDiffRowsPanel"/>
                                 </StackPanel>
                             </Border>
 

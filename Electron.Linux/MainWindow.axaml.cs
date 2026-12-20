@@ -1879,7 +1879,7 @@ public partial class MainWindow : Window
         if (!force && (DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 2.5) return;
         _lastDiffRenderUtc = DateTime.UtcNow;
 
-        var trackedGames = _app.ProfileDiff.GetTrackedGameNames();
+        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 1);
         if (trackedGames.Count == 0)
         {
             ProfileDiffCard.IsVisible = false;
@@ -1892,8 +1892,8 @@ public partial class MainWindow : Window
             _selectedDiffGame = trackedGames[0];
         }
 
-        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame);
-        if (rows.Count < 2)
+        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: _selectedDiffGame, minProfiles: 1);
+        if (rows.Count == 0)
         {
             ProfileDiffCard.IsVisible = false;
             return;
@@ -1910,7 +1910,9 @@ public partial class MainWindow : Window
             game);
 
         ProfileDiffCard.IsVisible = true;
-        TxtProfileDiffTitle.Text = $"In-Game Profile Diff — {game}";
+        TxtProfileDiffTitle.Text = rows.Count >= 2
+            ? $"In-Game Profile Diff & Advisor — {game}"
+            : $"Smart Profile Advisor — {game}";
         ProfileDiffRowsPanel.Children.Clear();
 
         if (trackedGames.Count > 1)
@@ -1939,7 +1941,7 @@ public partial class MainWindow : Window
 
         foreach (var r in rows)
         {
-            bool isWinner = rec is { IsReady: true } && r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
+            bool isWinner = rows.Count >= 2 && rec is { IsReady: true } && r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
             var dp = new DockPanel();
             string deltaHex = r.IsBaseline ? "#94A3B8" : (r.WattsDelta <= -10 || r.FpsDeltaPct >= 1.0 ? "#34D399" : "#22D3EE");
             var right = new TextBlock
@@ -2017,6 +2019,12 @@ public partial class MainWindow : Window
 
                 if (!string.IsNullOrEmpty(rec.StatisticalNote))
                     recStack.Children.Add(new TextBlock { Text = rec.StatisticalNote, FontSize = 11, Foreground = BrushHex("#94A3B8"), TextWrapping = TextWrapping.Wrap });
+
+                if (!string.IsNullOrEmpty(rec.StutterRootCause))
+                    recStack.Children.Add(new TextBlock { Text = rec.StutterRootCause, FontSize = 11.2, FontWeight = FontWeight.Medium, Foreground = BrushHex("#FBBF24"), TextWrapping = TextWrapping.Wrap });
+
+                if (!string.IsNullOrEmpty(rec.InputLatencyNote))
+                    recStack.Children.Add(new TextBlock { Text = rec.InputLatencyNote, FontSize = 11.2, FontWeight = FontWeight.Medium, Foreground = BrushHex("#38BDF8"), TextWrapping = TextWrapping.Wrap });
 
                 foreach (var prop in rec.CustomProposals)
                 {

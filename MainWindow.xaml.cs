@@ -413,10 +413,10 @@ public partial class MainWindow : Window
 
     private void BtnExportProfileDiff_Click(object sender, RoutedEventArgs e)
     {
-        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame);
-        if (rows.Count < 2)
+        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame, minProfiles: 1);
+        if (rows.Count == 0)
         {
-            ShowToast("Switch between 2+ profiles in-game first to generate a diff.", isError: true);
+            ShowToast("Play a game for a few seconds first to record telemetry.", isError: true);
             return;
         }
         var dlg = new SaveFileDialog
@@ -452,7 +452,7 @@ public partial class MainWindow : Window
         if (!force && (DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 2.5) return;
         _lastDiffRenderUtc = DateTime.UtcNow;
 
-        var trackedGames = _app.ProfileDiff.GetTrackedGameNames();
+        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 1);
         if (trackedGames.Count == 0)
         {
             ProfileDiffCard.Visibility = Visibility.Collapsed;
@@ -465,13 +465,14 @@ public partial class MainWindow : Window
             _selectedDiffGame = trackedGames[0];
         }
 
-        var (game, rows) = _app.ProfileDiff.GetComparison(gameName: _selectedDiffGame);
-        if (rows.Count < 2)
+        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: _selectedDiffGame, minProfiles: 1);
+        if (rows.Count == 0)
         {
             ProfileDiffCard.Visibility = Visibility.Collapsed;
             return;
         }
 
+        var drsStatus = _app.NvidiaDrs.ReadStatus();
         var gpuRec = _app.Nvml.GetSmartUndervoltRecommendation();
         var rec = _app.ProfileDiff.EvaluateRecommendation(
             gpuRec,
@@ -480,10 +481,15 @@ public partial class MainWindow : Window
             _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxMemOffsetMhz,
             _app.LatestTelemetry.SupportsVfOffset || _app.Nvml.IsNvidia,
             _app.Store.Settings.CustomProfiles,
-            game);
+            game,
+            lowLatencyEnabled: drsStatus.LowLatencyEnabled,
+            drsFrameLimitFps: drsStatus.FrameRateLimitFps,
+            monitorMaxHz: drsStatus.MonitorMaxHz);
 
         ProfileDiffCard.Visibility = Visibility.Visible;
-        TxtProfileDiffTitle.Text = $"In-Game Profile Diff — {game}";
+        TxtProfileDiffTitle.Text = rows.Count >= 2
+            ? $"In-Game Profile Diff & Advisor — {game}"
+            : $"Smart Profile Advisor — {game}";
         ProfileDiffRowsPanel.Children.Clear();
 
         // Multi-game switcher pills when > 1 game has recorded comparisons
@@ -517,7 +523,7 @@ public partial class MainWindow : Window
 
         foreach (var r in rows)
         {
-            bool isWinner = rec is { IsReady: true } &&
+            bool isWinner = rows.Count >= 2 && rec is { IsReady: true } &&
                             r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
 
             var row = new Border
@@ -689,6 +695,32 @@ public partial class MainWindow : Window
                     });
                 }
 
+                if (!string.IsNullOrEmpty(rec.StutterRootCause))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = rec.StutterRootCause,
+                        FontSize = 11.2,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    });
+                }
+
+                if (!string.IsNullOrEmpty(rec.InputLatencyNote))
+                {
+                    recStack.Children.Add(new TextBlock
+                    {
+                        Text = rec.InputLatencyNote,
+                        FontSize = 11.2,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 4, 0, 0),
+                    });
+                }
+
                 foreach (var proposal in rec.CustomProposals)
                 {
                     var tierColor = proposal.Tier switch
@@ -756,6 +788,28 @@ public partial class MainWindow : Window
                     };
                     createBtn.Click += (_, _) => CreateAndTrySweetSpotProfile(targetGameName, captured);
                     actionRow.Children.Add(createBtn);
+                }
+
+                if (rec.SuggestEnableLowLatency && drsStatus.Available)
+                {
+                    var llBtn = new Button
+                    {
+                        Content = "Enable Low Latency Mode",
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(11, 5, 11, 5),
+                        FontSize = 11.5,
+                        Margin = new Thickness(0, 0, 8, 4),
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                        Foreground = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                    };
+                    llBtn.Click += (_, _) =>
+                    {
+                        var r = _app.NvidiaDrs.SetLowLatencyDriverMode(true);
+                        ShowToast(r.Message, !r.Ok);
+                        RefreshNvidiaDrsUi();
+                        RenderProfileDiffCard(force: true);
+                    };
+                    actionRow.Children.Add(llBtn);
                 }
 
                 recStack.Children.Add(actionRow);
