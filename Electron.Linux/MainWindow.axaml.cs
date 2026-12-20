@@ -2778,14 +2778,91 @@ public partial class MainWindow : Window
     }
 
     // ==================== SYSTEM HEALTH ====================
+    private LinuxHealthReport? _lastHealthReport;
+
+    private async void BtnCopyHealthReport_Click(object? s, RoutedEventArgs e)
+    {
+        var specs = _app.HardwareSpecs.GetSpecs();
+        var report = _lastHealthReport ?? _app.HealthAudit.RunAudit();
+        string text = LinuxHealthAuditService.FormatPlainTextReport(report, specs);
+        if (Clipboard != null)
+            await Clipboard.SetTextAsync(text);
+        ShowToast("Copied full Linux System Health snapshot to clipboard.");
+    }
+
     private void RenderHealthReport(LinuxHealthReport report)
     {
+        _lastHealthReport = report;
         TxtHealthScore.Text = $"{report.Score}";
         TxtHealthScore.Foreground = BrushHex(report.Score >= 85 ? "#34D399" : report.Score >= 65 ? "#F59E0B" : "#FB7185");
-        TxtHealthSub.Text = report.Score >= 90 ? "Your Linux gaming setup looks great." : "A few proven Linux gaming optimizations are available below.";
+        int issueCount = report.Items.Count(i => i.Status != "optimal");
+        TxtHealthSub.Text = issueCount == 0
+            ? "All hardware, storage, kernel stability & gaming checks look healthy."
+            : $"{issueCount} check{(issueCount == 1 ? "" : "s")} flagged below — hardware, storage & 14-day kernel log verified.";
+
+        // 4-Pillar Snapshot Bar (Hardware · Storage · Stability (14d) · Gaming OS)
+        HealthPillarsPanel.Children.Clear();
+        for (int idx = 0; idx < report.Pillars.Count; idx++)
+        {
+            var pillar = report.Pillars[idx];
+            string dotHex = pillar.Status switch { "action" => "#FB7185", "warn" => "#F59E0B", _ => "#34D399" };
+            string borderHex = pillar.Status switch { "action" => "#5F1F2E", "warn" => "#5A3E12", _ => "#1E293B" };
+            string bgHex = pillar.Status switch { "action" => "#1C0F16", "warn" => "#1B160E", _ => "#0F1622" };
+
+            var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            topRow.Children.Add(new Border
+            {
+                Width = 7,
+                Height = 7,
+                CornerRadius = new CornerRadius(4),
+                Background = BrushHex(dotHex),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            topRow.Children.Add(new TextBlock
+            {
+                Text = pillar.Name,
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = BrushHex("#94A3B8"),
+            });
+
+            var stack = new StackPanel { Spacing = 3 };
+            stack.Children.Add(topRow);
+            stack.Children.Add(new TextBlock
+            {
+                Text = pillar.Value,
+                FontSize = 14,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = BrushHex(pillar.Status == "optimal" ? "#F8FAFC" : dotHex),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = pillar.Subtext,
+                FontSize = 11,
+                Foreground = BrushHex("#64748B"),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+
+            var pCard = new Border
+            {
+                Background = BrushHex(bgHex),
+                BorderBrush = BrushHex(borderHex),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(13, 11),
+                Margin = new Thickness(idx > 0 ? 10 : 0, 0, 0, 0),
+                Child = stack,
+            };
+            ToolTip.SetTip(pCard, $"{pillar.Name}: {pillar.Value} — {pillar.Subtext}");
+            HealthPillarsPanel.Children.Add(pCard);
+        }
 
         HealthItemsPanel.Children.Clear();
-        foreach (var item in report.Items)
+        var orderedItems = report.Items
+            .OrderBy(i => i.Status == "action" ? 0 : i.Status == "warn" ? 1 : 2)
+            .ToList();
+        foreach (var item in orderedItems)
         {
             string colorHex = item.Status switch { "action" => "#FB7185", "warn" => "#F59E0B", _ => "#34D399" };
             string label = item.Status switch { "action" => "Fix Recommended", "warn" => "Can Improve", _ => "Optimal" };

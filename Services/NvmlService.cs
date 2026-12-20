@@ -97,6 +97,9 @@ public sealed class NvmlService : IDisposable
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetMemoryInfo")]
     private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory mem);
 
+    [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetBAR1MemoryInfo")]
+    private static extern int nvmlDeviceGetBAR1MemoryInfo(IntPtr device, out NvmlMemory bar1);
+
     [DllImport("nvml.dll", EntryPoint = "nvmlDeviceGetPowerUsage")]
     private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMw);
 
@@ -238,6 +241,18 @@ public sealed class NvmlService : IDisposable
     private int _cachedCoreVfOff;
     private int _cachedMemVfOff;
     private ulong _cachedThrottleBits;
+
+    public int GetBar1TotalMb()
+    {
+        if (!_nvmlReady || _device == IntPtr.Zero) return 0;
+        try
+        {
+            if (nvmlDeviceGetBAR1MemoryInfo(_device, out var bar1) == 0 && bar1.Total > 0)
+                return (int)(bar1.Total / (1024UL * 1024UL));
+        }
+        catch { }
+        return 0;
+    }
 
     public bool IsDirectNvmlReady => _nvmlReady || (_fallbackBackend?.IsReady ?? false);
     public bool IsNvidia => _nvmlReady;

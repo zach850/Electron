@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using ElectronLinux.Models;
 
 namespace ElectronLinux.Services;
@@ -15,6 +16,10 @@ public sealed class LinuxHealthAuditService
 {
     private readonly LinuxGpuService _gpu;
     private readonly LinuxHandheldService? _handheld;
+    private DateTime _lastJournalCheckUtc = DateTime.MinValue;
+    private bool _cachedJournalAvailable;
+    private int _cachedKernelHwErrors;
+    private int _cachedGpuResets;
 
     public LinuxHealthAuditService(LinuxGpuService gpu, LinuxHandheldService? handheld = null)
     {
@@ -26,6 +31,94 @@ public sealed class LinuxHealthAuditService
     {
         var items = new List<LinuxHealthItem>();
         int score = 100;
+        var liveGpu = _gpu.Poll();
+
+        // 0A. 14-Day Kernel & GPU Stability (journalctl -k hardware MCE & GPU reset check)
+        var (logAvail, hwErrs, gpuResets) = ReadLinuxStability14d();
+        string stabStatus = !logAvail ? "optimal" : ((hwErrs > 0 || gpuResets >= 2) ? "action" : (gpuResets > 0 ? "warn" : "optimal"));
+        if (stabStatus == "action") score -= 14; else if (stabStatus == "warn") score -= 7;
+        items.Add(new LinuxHealthItem
+        {
+            Id = "stability-14d",
+            Title = "14-Day Kernel & GPU Stability",
+            Status = stabStatus,
+            CurrentValue = !logAvail
+                ? "Unavailable (journalctl -k unreadable)"
+                : ((hwErrs + gpuResets) == 0 ? "0 MCE Errors · 0 GPU Resets (14d)" : $"{hwErrs} Hardware MCE · {gpuResets} GPU Reset(s) (14d)"),
+            RecommendedValue = "0 MCE · 0 GPU Resets",
+            Impact = !logAvail
+                ? "Could not query systemd kernel journal (add user to systemd-journal group or run with daemon)."
+                : ((hwErrs + gpuResets) == 0
+                    ? "Verified 14-day kernel journal: 0 machine-check hardware errors and 0 GPU reset / NVRM Xid events."
+                    : "Kernel journal recorded hardware MCE or GPU reset events over the last 14 days."),
+            CanAutoFix = false,
+        });
+
+        // 0B. NVMe / SSD Temp & Free-Space Headroom
+        var (nvmeTempC, worstMount, freePct, freeGb) = ReadLinuxStorageHealth();
+        string storStatus = freePct < 8.0 ? "action" : ((freePct < 15.0 || nvmeTempC >= 65) ? "warn" : "optimal");
+        if (storStatus == "action") score -= 12; else if (storStatus == "warn") score -= 6;
+        string tempPart = nvmeTempC > 0 ? $" · NVMe {nvmeTempC}°C" : "";
+        items.Add(new LinuxHealthItem
+        {
+            Id = "storage-health",
+            Title = "SSD / NVMe Temp & Free-Space Headroom",
+            Status = storStatus,
+            CurrentValue = $"{worstMount} {freePct:F0}% Free ({freeGb:F0} GB){tempPart}",
+            RecommendedValue = "<65°C · ≥15% Free Space",
+            Impact = freePct < 15.0
+                ? $"Mount {worstMount} is at {freePct:F0}% free — below 15%, dynamic NVMe SLC write cache shrinks and GC latency rises."
+                : (nvmeTempC >= 65
+                    ? $"NVMe hwmon sensor reads {nvmeTempC}°C (near typical 70°C thermal throttle threshold)."
+                    : "Fixed volume free space is ≥15% and NVMe hwmon temp is below 65°C."),
+            CanAutoFix = false,
+        });
+
+        // 0C. Thermal Paste & Cooling Health (Load-Aware GPU Hotspot ΔT = P × R_th)
+        if (liveGpu.TempC > 0)
+        {
+            double hsDelta = liveGpu.HotspotTempC > liveGpu.TempC ? Math.Round(liveGpu.HotspotTempC - liveGpu.TempC, 1) : 0;
+            bool underLoad = liveGpu.GpuLoadPercent >= 50 || liveGpu.PowerDrawW >= 80;
+            bool hotIdle = !underLoad && liveGpu.GpuLoadPercent < 12 && liveGpu.TempC >= 62;
+            string thermStatus = (hsDelta >= 25.0 || hotIdle || liveGpu.TempC >= 85)
+                ? "action"
+                : ((underLoad && hsDelta >= 18.0) ? "warn" : "optimal");
+            if (thermStatus == "action") score -= 12; else if (thermStatus == "warn") score -= 6;
+            string loadTag = underLoad ? "Load" : "Idle";
+            string hsStr = hsDelta > 0 ? $" · Hotspot Δ {hsDelta:F0}°C ({liveGpu.HotspotTempC:F0}°C, {loadTag})" : $" ({loadTag})";
+            items.Add(new LinuxHealthItem
+            {
+                Id = "thermal-health",
+                Title = "Thermal Paste & Cooling Health",
+                Status = thermStatus,
+                CurrentValue = $"GPU {liveGpu.TempC}°C{hsStr}",
+                RecommendedValue = "Load Hotspot Δ ≤15°C · Idle <62°C",
+                Impact = hsDelta >= 25.0
+                    ? $"Measured {hsDelta:F0}°C core-to-hotspot delta — elevated thermal resistance indicates aging paste or cooler mount issue."
+                    : (underLoad
+                        ? $"Measured under load ({liveGpu.GpuLoadPercent}% GPU, {liveGpu.PowerDrawW:F0}W) — core-to-hotspot Δ is within normal range."
+                        : "Idle GPU sensors nominal — hotspot thermal-paste delta is most diagnostic under ≥50% GPU load."),
+                CanAutoFix = false,
+            });
+        }
+
+        // 0D. Live RAM Pressure (/proc/meminfo)
+        double ramUsedPct = liveGpu.RamTotalGb > 1 ? (liveGpu.RamUsedGb * 100.0 / liveGpu.RamTotalGb) : 0;
+        if (ramUsedPct > 0)
+        {
+            bool highRam = ramUsedPct >= 88.0;
+            if (highRam) score -= 6;
+            items.Add(new LinuxHealthItem
+            {
+                Id = "ram-pressure",
+                Title = "System Memory Pressure",
+                Status = highRam ? "warn" : "optimal",
+                CurrentValue = $"{liveGpu.RamUsedGb:F1} / {liveGpu.RamTotalGb:F0} GB ({ramUsedPct:F0}%)",
+                RecommendedValue = "<85% Used",
+                Impact = highRam ? "High RAM pressure can trigger swap thrashing & frametime hitches." : "Plenty of free RAM headroom.",
+                CanAutoFix = false,
+            });
+        }
 
         // 1. vm.max_map_count (Critical for modern Steam/Proton DX12 games!)
         long mapCount = ReadLong("/proc/sys/vm/max_map_count");
@@ -189,11 +282,136 @@ public sealed class LinuxHealthAuditService
             });
         }
 
+        static string Rollup(IEnumerable<LinuxHealthItem> grp)
+        {
+            var l = grp.ToList();
+            if (l.Any(i => i.Status == "action")) return "action";
+            if (l.Any(i => i.Status == "warn")) return "warn";
+            return "optimal";
+        }
+
+        var hwGrp = items.Where(i => i.Id is "thermal-health" or "ram-pressure" or "amd-overdrive" or "handheld-kernel" or "battery-care");
+        var storGrp = items.Where(i => i.Id is "storage-health" or "shader-cache");
+        var stabGrp = items.Where(i => i.Id == "stability-14d");
+        var osGrp = items.Where(i => i.Id is "max-map-count" or "cpu-governor" or "gamemode" or "mangohud");
+
+        string hwVal = liveGpu.TempC > 0
+            ? (liveGpu.HotspotTempC > liveGpu.TempC ? $"{liveGpu.TempC}°C · Δ{liveGpu.HotspotTempC - liveGpu.TempC:F0}°C" : $"{liveGpu.TempC}°C GPU")
+            : "Sensors N/A";
+        int osFixCnt = osGrp.Count(i => i.Status is "action" or "warn");
+
+        var pillars = new List<LinuxHealthPillarSummary>
+        {
+            new() { Name = "Hardware", Status = Rollup(hwGrp), Value = hwVal, Subtext = liveGpu.RamTotalGb > 1 ? $"{liveGpu.RamTotalGb:F0} GB RAM · {_gpu.Vendor}" : _gpu.Vendor },
+            new() { Name = "Storage", Status = Rollup(storGrp), Value = $"{freePct:F0}% Free", Subtext = $"{worstMount} ({freeGb:F0} GB){tempPart}" },
+            new() { Name = "Stability (14d)", Status = Rollup(stabGrp), Value = !logAvail ? "Log N/A" : ((hwErrs + gpuResets) == 0 ? "0 Crashes" : $"{hwErrs + gpuResets} Event(s)"), Subtext = !logAvail ? "journalctl unreadable" : $"{hwErrs} MCE · {gpuResets} GPU Reset" },
+            new() { Name = "Gaming OS", Status = Rollup(osGrp), Value = osFixCnt == 0 ? "All Tuned" : $"{osFixCnt} To Fix", Subtext = "Kernel & Proton Stack" },
+        };
+
         return new LinuxHealthReport
         {
             Score = Math.Clamp(score, 0, 100),
+            Pillars = pillars,
             Items = items,
         };
+    }
+
+    public static string FormatPlainTextReport(LinuxHealthReport report, LinuxHardwareSpecs? specs = null)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"=== Electron Linux PC Health Snapshot ({DateTime.Now:yyyy-MM-dd HH:mm}) ===");
+        sb.AppendLine($"Overall Score: {report.Score}/100");
+        if (specs != null)
+            sb.AppendLine($"System: {specs.CpuModel} · {specs.RamTotalGb:F0} GB RAM · {specs.OsDistro} ({specs.KernelVersion})");
+        foreach (var p in report.Pillars)
+            sb.AppendLine($"  [{p.Status.ToUpperInvariant(),-7}] {p.Name,-15}: {p.Value} ({p.Subtext})");
+        sb.AppendLine();
+        foreach (var it in report.Items)
+            sb.AppendLine($"  [{it.Status.ToUpperInvariant(),-7}] {it.Title}: {it.CurrentValue}");
+        return sb.ToString().TrimEnd();
+    }
+
+    private (bool Available, int HwErrors, int GpuResets) ReadLinuxStability14d()
+    {
+        if (!OperatingSystem.IsLinux()) return (false, 0, 0);
+        if ((DateTime.UtcNow - _lastJournalCheckUtc).TotalMinutes < 5.0)
+            return (_cachedJournalAvailable, _cachedKernelHwErrors, _cachedGpuResets);
+        _lastJournalCheckUtc = DateTime.UtcNow;
+        int mce = 0, resets = 0;
+        bool avail = false;
+        try
+        {
+            var psi = new ProcessStartInfo("journalctl", "-k --since \"14 days ago\" -p err --no-pager -n 200")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            using var p = Process.Start(psi);
+            if (p != null)
+            {
+                string outTxt = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(1500);
+                if (p.ExitCode == 0)
+                {
+                    avail = true;
+                    foreach (var line in outTxt.Split('\n'))
+                    {
+                        if (line.Contains("mce:", StringComparison.OrdinalIgnoreCase) || line.Contains("Hardware Error", StringComparison.OrdinalIgnoreCase)) mce++;
+                        if (line.Contains("GPU reset", StringComparison.OrdinalIgnoreCase) || line.Contains("NVRM: Xid", StringComparison.OrdinalIgnoreCase)) resets++;
+                    }
+                }
+            }
+        }
+        catch { }
+        _cachedJournalAvailable = avail;
+        _cachedKernelHwErrors = mce;
+        _cachedGpuResets = resets;
+        return (avail, mce, resets);
+    }
+
+    private static (int NvmeTempC, string WorstMount, double LowestFreePct, double LowestFreeGb) ReadLinuxStorageHealth()
+    {
+        int maxTemp = 0;
+        try
+        {
+            if (OperatingSystem.IsLinux() && Directory.Exists("/sys/class/nvme"))
+            {
+                foreach (var nv in Directory.GetDirectories("/sys/class/nvme"))
+                {
+                    foreach (var hw in Directory.GetDirectories(nv, "hwmon*", SearchOption.AllDirectories))
+                    {
+                        string tf = Path.Combine(hw, "temp1_input");
+                        if (File.Exists(tf) && int.TryParse(File.ReadAllText(tf).Trim(), out int mc))
+                        {
+                            int c = mc / 1000;
+                            if (c > maxTemp && c < 120) maxTemp = c;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        double lowPct = 100.0, lowGb = 0;
+        string worst = "/";
+        try
+        {
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                if (!d.IsReady || d.TotalSize < 10L * 1024 * 1024 * 1024) continue;
+                if (d.DriveType != DriveType.Fixed) continue;
+                double pct = (d.AvailableFreeSpace * 100.0) / d.TotalSize;
+                if (pct < lowPct)
+                {
+                    lowPct = pct;
+                    lowGb = d.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                    worst = d.Name;
+                }
+            }
+        }
+        catch { }
+        return (maxTemp, worst, Math.Round(lowPct, 1), Math.Round(lowGb, 0));
     }
 
     public (bool Ok, string Message) ApplyFix(string id)

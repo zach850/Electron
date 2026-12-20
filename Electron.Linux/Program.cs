@@ -334,10 +334,11 @@ internal sealed class Program
             var ueRest = scanner.RestoreUeBackup(ues[0]);
             Assert(ueRest.Ok && File.ReadAllText(ueIni).Contains("sg.ShadowQuality=3"), "Proton UE backup restored cleanly");
 
-            // 5. Linux Health Audit test
+            // 5. Linux Health Audit test (4 pillars + plain-text report)
             var health = new LinuxHealthAuditService(gpu).RunAudit();
-            Assert(health.Score >= 0 && health.Score <= 100 && health.Items.Count >= 4,
-                $"Linux Health Audit ran cleanly (Score={health.Score}, Items={health.Items.Count})");
+            string healthTxt = LinuxHealthAuditService.FormatPlainTextReport(health);
+            Assert(health.Score >= 0 && health.Score <= 100 && health.Items.Count >= 6 && health.Pillars.Count == 4 && healthTxt.Contains("Overall Score:"),
+                $"Linux Health Audit ran cleanly (Score={health.Score}, Pillars={health.Pillars.Count}, Items={health.Items.Count})");
 
             // 6. Native Linux Hardware Inspector (/proc + DMI) test
             string fakeProc = Path.Combine(tmp, "proc");

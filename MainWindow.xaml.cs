@@ -4220,6 +4220,22 @@ public partial class MainWindow : Window
     };
 
     // ==================== SYSTEM HEALTH ====================
+    private HealthAuditReport? _lastHealthReport;
+
+    private void BtnCopyHealthReport_Click(object sender, RoutedEventArgs e)
+    {
+        var specs = _app.HardwareSpecs.GetSpecs();
+        var report = _lastHealthReport ?? _app.HealthAudit.RunAudit(
+            specs, _app.LatestTelemetry.PcieLink, _app.LatestTelemetry, _app.Nvml.GetBar1TotalMb());
+        string text = HealthAuditService.FormatPlainTextReport(report, specs);
+        try
+        {
+            Clipboard.SetText(text);
+            ShowToast("Copied full System Health snapshot to clipboard.");
+        }
+        catch { ShowToast("Could not access clipboard.", isError: true); }
+    }
+
     private void BtnRevertAll_Click(object sender, RoutedEventArgs e)
     {
         var res = _app.HealthAudit.RevertAllToSnapshot();
@@ -4229,7 +4245,14 @@ public partial class MainWindow : Window
 
     private void RefreshHealthAudit()
     {
-        var report = _app.HealthAudit.RunAudit(_app.HardwareSpecs.GetSpecs(), _app.LatestTelemetry.PcieLink);
+        var specs = _app.HardwareSpecs.GetSpecs();
+        var report = _app.HealthAudit.RunAudit(
+            specs,
+            _app.LatestTelemetry.PcieLink,
+            _app.LatestTelemetry,
+            _app.Nvml.GetBar1TotalMb());
+        _lastHealthReport = report;
+
         TxtHealthScore.Text = $"{report.Score}";
         TxtHealthScore.Foreground = report.Score >= 85
             ? new SolidColorBrush(Color.FromRgb(52, 211, 153))
@@ -4237,12 +4260,89 @@ public partial class MainWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(245, 158, 11))
                 : new SolidColorBrush(Color.FromRgb(251, 113, 133));
 
-        TxtHealthSub.Text = report.Score >= 90
-            ? "Your Windows gaming setup looks great."
-            : "A few easy, reversible improvements are available below.";
+        int issueCount = report.Items.Count(i => i.Status != "optimal");
+        TxtHealthSub.Text = issueCount == 0
+            ? "All hardware, storage, stability & gaming checks look healthy."
+            : $"{issueCount} check{(issueCount == 1 ? "" : "s")} flagged below — hardware, storage & 14-day stability verified.";
         TxtSnapshotBadge.Text = report.HasSnapshot ? $"Backup saved {report.SnapshotDate}" : "Auto-backup enabled";
         BtnRevertAll.Visibility = report.HasSnapshot ? Visibility.Visible : Visibility.Collapsed;
         BtnRevertAll.IsEnabled = report.HasSnapshot;
+
+        // 4-Pillar Snapshot Bar (Hardware · Storage · Stability (14d) · Gaming OS)
+        HealthPillarsPanel.Children.Clear();
+        for (int idx = 0; idx < report.Pillars.Count; idx++)
+        {
+            var pillar = report.Pillars[idx];
+            Color dotColor = pillar.Status switch
+            {
+                "action" => Color.FromRgb(251, 113, 133),
+                "warn" => Color.FromRgb(245, 158, 11),
+                _ => Color.FromRgb(52, 211, 153),
+            };
+            Color borderColor = pillar.Status switch
+            {
+                "action" => Color.FromRgb(95, 31, 46),
+                "warn" => Color.FromRgb(90, 62, 18),
+                _ => Color.FromRgb(30, 41, 59),
+            };
+            Color bgColor = pillar.Status switch
+            {
+                "action" => Color.FromRgb(28, 15, 22),
+                "warn" => Color.FromRgb(27, 22, 14),
+                _ => Color.FromRgb(15, 22, 34),
+            };
+
+            var stack = new StackPanel();
+            var topRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
+            topRow.Children.Add(new System.Windows.Shapes.Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = new SolidColorBrush(dotColor),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+            });
+            topRow.Children.Add(new TextBlock
+            {
+                Text = pillar.Name,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+            });
+            stack.Children.Add(topRow);
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = pillar.Value,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = pillar.Status == "optimal"
+                    ? new SolidColorBrush(Color.FromRgb(248, 250, 252))
+                    : new SolidColorBrush(dotColor),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = pillar.Subtext,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
+                Margin = new Thickness(0, 2, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+
+            var pCard = new Border
+            {
+                Background = new SolidColorBrush(bgColor),
+                BorderBrush = new SolidColorBrush(borderColor),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(13, 11, 13, 11),
+                Margin = new Thickness(idx > 0 ? 10 : 0, 0, 0, 0),
+                ToolTip = $"{pillar.Name}: {pillar.Value} — {pillar.Subtext}",
+                Child = stack,
+            };
+            HealthPillarsPanel.Children.Add(pCard);
+        }
 
         HealthItemsPanel.Children.Clear();
         // Surface actionable issues at the top so problems are impossible to miss

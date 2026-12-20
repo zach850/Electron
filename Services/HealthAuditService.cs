@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using ElectronNative.Models;
 using Microsoft.Win32;
@@ -66,6 +68,43 @@ public sealed class HealthAuditService
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, int[] pvParam, uint fWinIni);
 
+    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr EvtQuery(IntPtr session, string path, string query, uint flags);
+
+    [DllImport("wevtapi.dll", SetLastError = true)]
+    private static extern bool EvtNext(IntPtr resultSet, int eventArraySize, IntPtr[] eventArray, uint timeout, uint flags, out int returned);
+
+    [DllImport("wevtapi.dll", SetLastError = true)]
+    private static extern bool EvtClose(IntPtr handle);
+
+    private sealed class CachedStabilitySnapshot
+    {
+        public DateTime ReadUtc { get; init; }
+        public bool QuerySucceeded { get; init; }
+        public int Bsods { get; init; }
+        public int UnexpectedPowerLoss { get; init; }
+        public int GpuTdrResets { get; init; }
+        public int WheaHardwareErrors { get; init; }
+    }
+
+    private sealed class CachedStorageSnapshot
+    {
+        public DateTime ReadUtc { get; init; }
+        public bool SmartAvailable { get; init; }
+        public int VolumeCount { get; init; }
+        public int DiskCount { get; init; }
+        public int UnhealthyDisks { get; init; }
+        public int MaxWearPct { get; init; } = -1;
+        public int MaxTempC { get; init; }
+        public int UncorrectedErrors { get; init; }
+        public string WorstDriveName { get; init; } = "";
+        public double LowestFreePct { get; init; } = 100;
+        public double LowestFreeGb { get; init; }
+    }
+
+    private CachedStabilitySnapshot? _stabilityCache;
+    private CachedStorageSnapshot? _storageCache;
+
     private sealed class HealthSnapshot
     {
         public string SavedAt { get; set; } = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
@@ -89,9 +128,186 @@ public sealed class HealthAuditService
         _snapshotPath = Path.Combine(dataDir, "health-snapshot.json");
     }
 
-    public HealthAuditReport RunAudit(SystemHardwareSpecs? hwSpecs = null, string? pcieLink = null)
+    public HealthAuditReport RunAudit(
+        SystemHardwareSpecs? hwSpecs = null,
+        string? pcieLink = null,
+        TelemetrySnapshot? liveTelemetry = null,
+        int bar1TotalMb = 0)
     {
         var items = new List<HealthCheckItem>();
+
+        // === PILLAR 1: 14-DAY OS & HARDWARE STABILITY (Native Win32 wevtapi.dll, <15 ms) ===
+        var stab = ReadStability14Days();
+        string stabStatus = !stab.QuerySucceeded
+            ? "optimal"
+            : ((stab.Bsods > 0 || stab.WheaHardwareErrors > 0 || stab.GpuTdrResets >= 3)
+                ? "action"
+                : ((stab.UnexpectedPowerLoss > 0 || stab.GpuTdrResets > 0) ? "warn" : "optimal"));
+        string stabCur = !stab.QuerySucceeded
+            ? "Unavailable (Windows System Event Log unreadable)"
+            : ((stab.Bsods + stab.UnexpectedPowerLoss + stab.GpuTdrResets + stab.WheaHardwareErrors) == 0
+                ? "0 BSODs · 0 GPU Resets · 0 WHEA Errors (14d)"
+                : $"{stab.Bsods} BSOD · {stab.GpuTdrResets} GPU Reset · {stab.WheaHardwareErrors} WHEA · {stab.UnexpectedPowerLoss} Power Loss (14d)");
+        string stabImpact = !stab.QuerySucceeded
+            ? "Could not query Windows System Event Log (wevtapi.dll) — verify Event Log service & permissions."
+            : (stab.WheaHardwareErrors > 0
+                ? "WHEA-Logger Event IDs 18–20 record CPU/RAM/PCIe machine-check hardware errors."
+                : (stab.GpuTdrResets > 0
+                    ? "Display Event ID 4101 records GPU driver Timeout Detection & Recovery (TDR) resets."
+                    : (stab.Bsods > 0 || stab.UnexpectedPowerLoss > 0
+                        ? "BugCheck 1001 or Kernel-Power 41 events recorded in Windows System Event Log over the past 14 days."
+                        : "Verified 14-day Windows System Event Log: 0 BugCheck 1001, 0 Display 4101 TDR, 0 WHEA 18–20, 0 Kernel-Power 41.")));
+        items.Add(new HealthCheckItem
+        {
+            Id = "stability-14d",
+            Title = "14-Day System & Hardware Stability",
+            Category = "Stability",
+            Status = stabStatus,
+            CurrentValue = stabCur,
+            RecommendedValue = "0 Crashes · 0 TDR Resets · 0 WHEA Errors",
+            Impact = stabImpact,
+            TransparencyNote = "Read-only wevtapi.dll XPath query on Windows System Event Log (BugCheck 1001, Display 4101, WHEA-Logger 18–20, Kernel-Power 41).",
+            CanAutoFix = false,
+            RequiresRestart = false,
+        });
+
+        // === PILLAR 2: SSD / NVMe SMART HEALTH, TEMP & FREE-SPACE HEADROOM ===
+        var stor = ReadStorageHealth();
+        int healthRemainingPct = (stor.SmartAvailable && stor.MaxWearPct >= 0) ? Math.Clamp(100 - stor.MaxWearPct, 0, 100) : -1;
+        string storStatus = (stor.UnhealthyDisks > 0 || stor.UncorrectedErrors > 0 || (healthRemainingPct >= 0 && healthRemainingPct <= 15) || stor.LowestFreePct < 8.0)
+            ? "action"
+            : ((healthRemainingPct >= 0 && healthRemainingPct <= 35) || stor.MaxTempC >= 65 || stor.LowestFreePct < 15.0 ? "warn" : "optimal");
+        var storParts = new List<string>();
+        if (stor.SmartAvailable)
+        {
+            if (healthRemainingPct >= 0) storParts.Add($"{healthRemainingPct}% SSD Life");
+            else storParts.Add(stor.UnhealthyDisks == 0 ? $"{stor.DiskCount} Disk(s) SMART OK" : $"{stor.UnhealthyDisks} Disk SMART Warning");
+            if (stor.MaxTempC > 0) storParts.Add($"{stor.MaxTempC}°C");
+            if (stor.UncorrectedErrors > 0) storParts.Add($"{stor.UncorrectedErrors} Media/IO Err");
+        }
+        if (!string.IsNullOrEmpty(stor.WorstDriveName))
+            storParts.Add($"{stor.WorstDriveName} {stor.LowestFreePct:F0}% Free ({stor.LowestFreeGb:F0} GB)");
+        if (!stor.SmartAvailable)
+            storParts.Add("SMART N/A");
+        items.Add(new HealthCheckItem
+        {
+            Id = "storage-smart",
+            Title = "SSD / NVMe Health & Free-Space Headroom",
+            Category = "Storage",
+            Status = storStatus,
+            CurrentValue = storParts.Count > 0 ? string.Join(" · ", storParts) : "No fixed drives detected",
+            RecommendedValue = "SMART Healthy · <65°C · ≥15% Free Space",
+            Impact = stor.UnhealthyDisks > 0 || stor.UncorrectedErrors > 0
+                ? $"Windows Storage WMI flagged {stor.UnhealthyDisks} unhealthy disk(s) and {stor.UncorrectedErrors} uncorrected I/O error(s) — back up data immediately."
+                : (stor.LowestFreePct < 15.0
+                    ? $"Drive {stor.WorstDriveName} is at {stor.LowestFreePct:F0}% free — below 15%, dynamic NVMe SLC write cache shrinks and NAND garbage-collection latency rises."
+                    : (stor.MaxTempC >= 65
+                        ? $"Drive reliability counter reports {stor.MaxTempC}°C (near typical 70°C NVMe thermal throttle threshold)."
+                        : (stor.SmartAvailable
+                            ? $"MSFT_PhysicalDisk reports {stor.DiskCount} healthy disk(s) with 0 uncorrected read/write errors and ≥15% free space."
+                            : "Volume free space is healthy (≥15%); WMI Storage SMART counters unavailable in current privilege context."))),
+            TransparencyNote = "Read-only query via Windows Storage WMI (MSFT_PhysicalDisk.HealthStatus, MSFT_StorageReliabilityCounter.Wear/Temperature/Read+WriteErrorsUncorrected) + DriveInfo.",
+            CanAutoFix = false,
+            RequiresRestart = false,
+        });
+
+        // === PILLAR 3: THERMAL PASTE & COOLING HEALTH (Load-Aware Hotspot ΔT = P × R_th) ===
+        if (liveTelemetry != null && liveTelemetry.TempC > 0)
+        {
+            double hsDelta = liveTelemetry.HotspotTempC > liveTelemetry.TempC ? Math.Round(liveTelemetry.HotspotTempC - liveTelemetry.TempC, 1) : 0;
+            bool underLoad = liveTelemetry.GpuLoadPercent >= 50 || liveTelemetry.PowerDrawW >= 80;
+            bool hotIdleGpu = !underLoad && liveTelemetry.GpuLoadPercent < 12 && liveTelemetry.TempC >= 62; // above standard 55-60°C VBIOS 0-RPM fan-stop threshold
+            bool hotIdleCpu = liveTelemetry.CpuTempAvailable && liveTelemetry.CpuLoadPercent < 15 && liveTelemetry.CpuTempC >= 68;
+            string thermStatus = (hsDelta >= 25.0 || hotIdleGpu || liveTelemetry.TempC >= 85)
+                ? "action"
+                : (((underLoad && hsDelta >= 18.0) || hotIdleCpu) ? "warn" : "optimal");
+            string loadTag = underLoad ? "Load" : "Idle";
+            string deltaStr = hsDelta > 0 ? $" · Hotspot Δ {hsDelta:F0}°C ({liveTelemetry.HotspotTempC:F0}°C, {loadTag})" : $" ({loadTag})";
+            string cpuIdleStr = liveTelemetry.CpuTempAvailable ? $" · CPU {liveTelemetry.CpuTempC:F0}°C" : "";
+            items.Add(new HealthCheckItem
+            {
+                Id = "thermal-health",
+                Title = "Thermal Paste & Cooling Health",
+                Category = "Hardware",
+                Status = thermStatus,
+                CurrentValue = $"GPU {liveTelemetry.TempC}°C{deltaStr}{cpuIdleStr}",
+                RecommendedValue = "Load Hotspot Δ ≤15°C · Idle GPU <62°C",
+                Impact = hsDelta >= 25.0
+                    ? $"Measured {hsDelta:F0}°C GPU core-to-hotspot delta — elevated thermal resistance typically caused by degraded paste or uneven cooler contact."
+                    : (hotIdleGpu || hotIdleCpu
+                        ? $"Measured {liveTelemetry.TempC}°C at {liveTelemetry.GpuLoadPercent}% load (above typical 55–60°C VBIOS fan-stop threshold) — check fan spin-up & dust filters."
+                        : (underLoad
+                            ? $"Measured under load ({liveTelemetry.GpuLoadPercent}% GPU, {liveTelemetry.PowerDrawW:F0}W) — core-to-hotspot Δ is within healthy thermal-interface range."
+                            : "Idle sensors are within normal VBIOS range — hotspot thermal-paste delta is most diagnostic under ≥50% GPU load.")),
+                TransparencyNote = "Uses live NVML/NVAPI GPU core + hotspot sensors and CPU package sensor (zero extra polling).",
+                CanAutoFix = false,
+                RequiresRestart = false,
+            });
+        }
+
+        // === PILLAR 4: RESIZABLE BAR (Hardware-Exact NVML BAR1 Window) ===
+        if (bar1TotalMb > 0 && liveTelemetry != null && liveTelemetry.VramTotalMb >= 4096)
+        {
+            bool rebarOn = bar1TotalMb >= (liveTelemetry.VramTotalMb / 2);
+            items.Add(new HealthCheckItem
+            {
+                Id = "rebar",
+                Title = "Resizable BAR (PCIe BAR1 Memory Window)",
+                Category = "Hardware",
+                Status = rebarOn ? "optimal" : "warn",
+                CurrentValue = rebarOn
+                    ? $"Enabled ({bar1TotalMb / 1024.0:F0} GB BAR1)"
+                    : $"Disabled ({bar1TotalMb} MB BAR1 Window)",
+                RecommendedValue = "Enabled in BIOS (Above 4G Decoding + ReBAR)",
+                Impact = rebarOn
+                    ? $"PCIe BAR1 aperture exposes {bar1TotalMb / 1024.0:F0} GB of GPU VRAM directly to the CPU."
+                    : $"PCIe BAR1 aperture is {bar1TotalMb} MB (legacy window) instead of full {liveTelemetry.VramTotalMb / 1024.0:F0} GB VRAM — enable Above 4G Decoding + Re-Size BAR in BIOS.",
+                TransparencyNote = "Hardware-exact nvmlDeviceGetBAR1MemoryInfo query. Requires Above 4G Decoding + Re-Size BAR Support in motherboard BIOS.",
+                CanAutoFix = false,
+                RequiresRestart = false,
+            });
+        }
+
+        // === PILLAR 5: RAM DIMM TOPOLOGY & LIVE MEMORY PRESSURE ===
+        bool hasDimms = hwSpecs?.Dimms != null && hwSpecs.Dimms.Count > 0;
+        bool hasLiveRam = liveTelemetry != null && liveTelemetry.RamTotalGb > 1;
+        if (hasDimms || hasLiveRam)
+        {
+            int stickCount = hasDimms ? hwSpecs!.Dimms.Count : 0;
+            bool singleChannel = hasDimms && stickCount == 1;
+            bool symmetricDimms = hasDimms && (stickCount == 2 || stickCount == 4) &&
+                                  hwSpecs!.Dimms.Select(d => d.SizeGb).Distinct().Count() == 1;
+            double ramUsedPct = hasLiveRam
+                ? (liveTelemetry!.RamUsedGb * 100.0 / liveTelemetry.RamTotalGb)
+                : 0;
+            bool highPressure = ramUsedPct >= 88.0;
+            string memStatus = singleChannel || highPressure ? "warn" : "optimal";
+            string chanLbl = hasDimms
+                ? (singleChannel
+                    ? "1 DIMM (Single-Channel)"
+                    : (symmetricDimms ? $"{stickCount} DIMMs (Symmetric)" : $"{stickCount} DIMMs (Mixed/Asymmetric)"))
+                : $"{liveTelemetry!.RamTotalGb:F0} GB System RAM";
+            string pressLbl = ramUsedPct > 0 ? $" · {liveTelemetry!.RamUsedGb:F1}/{liveTelemetry.RamTotalGb:F0} GB ({ramUsedPct:F0}%)" : "";
+            items.Add(new HealthCheckItem
+            {
+                Id = "ram-channel",
+                Title = "Memory Topology & Live RAM Pressure",
+                Category = "Hardware",
+                Status = memStatus,
+                CurrentValue = $"{chanLbl}{pressLbl}",
+                RecommendedValue = "2 or 4 Matched DIMMs · <85% Used",
+                Impact = singleChannel
+                    ? "1 populated DIMM operates in single-channel mode (half peak memory bus width vs dual-channel)."
+                    : (highPressure
+                        ? $"Physical RAM utilization is {ramUsedPct:F0}% — high commit pressure triggers Windows pagefile paging."
+                        : (hasDimms
+                            ? $"SMBIOS Type 17 reports {stickCount} populated DIMM(s); live physical RAM utilization is below 85%."
+                            : "Live physical RAM utilization is below 85% (SMBIOS DIMM table unavailable in current context).")),
+                TransparencyNote = "Native <1 ms SMBIOS Type 17 DIMM inventory + Win32 GlobalMemoryStatusEx physical memory counters.",
+                CanAutoFix = false,
+                RequiresRestart = false,
+            });
+        }
 
         // 1. Display Refresh Rate vs Max Supported Hz
         var (curHz, maxHz, width, height) = ReadDisplayRefreshRate();
@@ -301,10 +517,66 @@ public sealed class HealthAuditService
         foreach (var item in items)
         {
             if (item.Id is "shader-cache" or "hags" or "hvci") continue;
-            if (item.Status == "action") score -= 18;
-            else if (item.Status == "warn") score -= 10;
+            if (item.Status == "action") score -= 14;
+            else if (item.Status == "warn") score -= 7;
         }
         score = Math.Clamp(score, 0, 100);
+
+        // Build 4 glanceable top-level PC Health Pillars
+        static string RollupStatus(IEnumerable<HealthCheckItem> group)
+        {
+            var list = group.ToList();
+            if (list.Any(i => i.Status == "action")) return "action";
+            if (list.Any(i => i.Status == "warn")) return "warn";
+            return "optimal";
+        }
+
+        var hwItems = items.Where(i => i.Category is "Hardware" or "GPU").ToList();
+        var storItems = items.Where(i => i.Category == "Storage").ToList();
+        var stabItems = items.Where(i => i.Category == "Stability").ToList();
+        var osItems = items.Where(i => i.Category is "Display" or "Input" or "OS" or "Performance" or "Power").ToList();
+
+        string hwVal = liveTelemetry is { TempC: > 0 }
+            ? (liveTelemetry.HotspotTempC > liveTelemetry.TempC
+                ? $"{liveTelemetry.TempC}°C · Δ{liveTelemetry.HotspotTempC - liveTelemetry.TempC:F0}°C"
+                : $"{liveTelemetry.TempC}°C GPU")
+            : "Sensors N/A";
+        bool rebarWarn = hwItems.Any(i => i.Id == "rebar" && i.Status != "optimal");
+        int displayRamGb = hwSpecs is { TotalRamGb: > 0 }
+            ? hwSpecs.TotalRamGb
+            : (liveTelemetry is { RamTotalGb: > 1 } ? (int)Math.Round(liveTelemetry.RamTotalGb) : 0);
+        string hwSub = !string.IsNullOrWhiteSpace(pcieLink) ? pcieLink : (displayRamGb > 0 ? $"{displayRamGb} GB RAM" : "Sensors N/A");
+        if (rebarWarn)
+            hwSub = !string.IsNullOrWhiteSpace(pcieLink) ? $"ReBAR Off · {pcieLink}" : "ReBAR Off";
+        else if (displayRamGb > 0 && !string.IsNullOrWhiteSpace(pcieLink))
+            hwSub = $"{pcieLink} · {displayRamGb} GB";
+
+        string storVal = healthRemainingPct >= 0
+            ? $"{healthRemainingPct}% SSD Life"
+            : (stor.SmartAvailable
+                ? $"{stor.DiskCount} Disk(s) OK"
+                : (!string.IsNullOrEmpty(stor.WorstDriveName) ? $"{stor.LowestFreePct:F0}% Free" : "No Drives"));
+        string storSub = !string.IsNullOrEmpty(stor.WorstDriveName)
+            ? $"{stor.WorstDriveName} {stor.LowestFreePct:F0}% free{(stor.MaxTempC > 0 ? $" · {stor.MaxTempC}°C" : (stor.SmartAvailable ? "" : " · SMART N/A"))}"
+            : (stor.SmartAvailable ? $"{stor.DiskCount} Disk(s) SMART OK" : "SMART N/A");
+
+        int totalIssues14d = stab.Bsods + stab.WheaHardwareErrors + stab.GpuTdrResets + stab.UnexpectedPowerLoss;
+        string stabVal = !stab.QuerySucceeded ? "Log N/A" : (totalIssues14d == 0 ? "0 Crashes" : $"{totalIssues14d} Event(s)");
+        string stabSub = !stab.QuerySucceeded
+            ? "Event Log unreadable"
+            : (totalIssues14d == 0 ? "0 BSOD · 0 TDR · 0 WHEA" : $"{stab.Bsods} BSOD · {stab.GpuTdrResets} TDR · {stab.WheaHardwareErrors} WHEA");
+
+        int osFixCount = osItems.Count(i => i.Status is "action" or "warn");
+        string osVal = osFixCount == 0 ? "All Tuned" : $"{osFixCount} To Fix";
+        string osSub = curHz > 0 ? $"{curHz} Hz · {(winOptOn ? "Flip ON" : "Flip OFF")}" : "Win11 Gaming OS";
+
+        var pillars = new List<HealthPillarSummary>
+        {
+            new() { Name = "Hardware", Status = RollupStatus(hwItems), Value = hwVal, Subtext = hwSub },
+            new() { Name = "Storage", Status = RollupStatus(storItems), Value = storVal, Subtext = storSub },
+            new() { Name = "Stability (14d)", Status = RollupStatus(stabItems), Value = stabVal, Subtext = stabSub },
+            new() { Name = "Gaming OS", Status = RollupStatus(osItems), Value = osVal, Subtext = osSub },
+        };
 
         string? snapDate = null;
         if (File.Exists(_snapshotPath))
@@ -323,8 +595,27 @@ public sealed class HealthAuditService
             HasSnapshot = File.Exists(_snapshotPath),
             SnapshotDate = snapDate,
             ShaderCacheMb = cacheMb,
+            Pillars = pillars,
             Items = items,
         };
+    }
+
+    public static string FormatPlainTextReport(HealthAuditReport report, SystemHardwareSpecs? hw = null)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"=== Electron PC Health Snapshot ({DateTime.Now:yyyy-MM-dd HH:mm}) ===");
+        sb.AppendLine($"Overall Score: {report.Score}/100");
+        if (hw != null)
+        {
+            string ramPart = hw.TotalRamGb > 0 ? $" · {hw.TotalRamGb} GB {hw.RamType}-{hw.RamSpeedMts}" : "";
+            sb.AppendLine($"System: {hw.CpuName}{ramPart} · {hw.BoardManufacturer} {hw.BoardProduct}");
+        }
+        foreach (var p in report.Pillars)
+            sb.AppendLine($"  [{p.Status.ToUpperInvariant(),-7}] {p.Name,-15}: {p.Value} ({p.Subtext})");
+        sb.AppendLine();
+        foreach (var it in report.Items)
+            sb.AppendLine($"  [{it.Status.ToUpperInvariant(),-7}] {it.Title}: {it.CurrentValue}");
+        return sb.ToString().TrimEnd();
     }
 
     public (bool Ok, string Message) ApplyFix(string id)
@@ -656,6 +947,138 @@ public sealed class HealthAuditService
             return val != null ? Convert.ToInt32(val) : fallback;
         }
         catch { return fallback; }
+    }
+
+    private CachedStabilitySnapshot ReadStability14Days()
+    {
+        if (_stabilityCache != null && (DateTime.UtcNow - _stabilityCache.ReadUtc).TotalMinutes < 2.0)
+            return _stabilityCache;
+
+        // 14 days = 1,209,600,000 ms
+        int bsods = CountSystemEvents("*[System[(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] or Provider[@Name='BugCheck']) and EventID=1001 and TimeCreated[timediff(@SystemTime) <= 1209600000]]]");
+        int kp41 = CountSystemEvents("*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41 and TimeCreated[timediff(@SystemTime) <= 1209600000]]]");
+        int tdrs = CountSystemEvents("*[System[Provider[@Name='Display'] and EventID=4101 and TimeCreated[timediff(@SystemTime) <= 1209600000]]]");
+        int whea = CountSystemEvents("*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (EventID=18 or EventID=19 or EventID=20) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]");
+        bool ok = bsods >= 0 && kp41 >= 0 && tdrs >= 0 && whea >= 0;
+
+        _stabilityCache = new CachedStabilitySnapshot
+        {
+            ReadUtc = DateTime.UtcNow,
+            QuerySucceeded = ok,
+            Bsods = Math.Max(0, bsods),
+            UnexpectedPowerLoss = Math.Max(0, kp41),
+            GpuTdrResets = Math.Max(0, tdrs),
+            WheaHardwareErrors = Math.Max(0, whea),
+        };
+        return _stabilityCache;
+    }
+
+    private static int CountSystemEvents(string xpath)
+    {
+        IntPtr hQuery = IntPtr.Zero;
+        try
+        {
+            hQuery = EvtQuery(IntPtr.Zero, "System", xpath, 0x1 | 0x200);
+            if (hQuery == IntPtr.Zero) return -1;
+            int total = 0;
+            var batch = new IntPtr[32];
+            while (total < 200 && EvtNext(hQuery, batch.Length, batch, 500, 0, out int returned) && returned > 0)
+            {
+                total += returned;
+                for (int i = 0; i < returned; i++)
+                {
+                    if (batch[i] != IntPtr.Zero) EvtClose(batch[i]);
+                }
+            }
+            return total;
+        }
+        catch { return -1; }
+        finally
+        {
+            if (hQuery != IntPtr.Zero) EvtClose(hQuery);
+        }
+    }
+
+    private CachedStorageSnapshot ReadStorageHealth()
+    {
+        if (_storageCache != null && (DateTime.UtcNow - _storageCache.ReadUtc).TotalMinutes < 5.0)
+            return _storageCache;
+
+        double lowestFreePct = 100.0;
+        double lowestFreeGb = 0;
+        string worstDrive = "";
+        int volumes = 0;
+        try
+        {
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                if (d.DriveType != DriveType.Fixed || !d.IsReady || d.TotalSize <= 0) continue;
+                volumes++;
+                double pct = (d.AvailableFreeSpace * 100.0) / d.TotalSize;
+                if (pct < lowestFreePct)
+                {
+                    lowestFreePct = pct;
+                    lowestFreeGb = d.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0);
+                    worstDrive = d.Name.TrimEnd('\\');
+                }
+            }
+        }
+        catch { }
+
+        int disks = 0, unhealthy = 0, maxWear = -1, maxTemp = 0, uncorrected = 0;
+        bool smartOk = false;
+        try
+        {
+            var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
+            scope.Connect();
+            using (var s1 = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT HealthStatus FROM MSFT_PhysicalDisk")))
+            {
+                foreach (ManagementObject obj in s1.Get())
+                {
+                    disks++;
+                    int hs = obj["HealthStatus"] != null ? Convert.ToInt32(obj["HealthStatus"]) : 0;
+                    if (hs != 0) unhealthy++; // 0 = Healthy in MSFT_PhysicalDisk CIM schema
+                }
+            }
+            smartOk = disks > 0;
+            using (var s2 = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Wear, Temperature, ReadErrorsUncorrected, WriteErrorsUncorrected FROM MSFT_StorageReliabilityCounter")))
+            {
+                foreach (ManagementObject obj in s2.Get())
+                {
+                    if (obj["Wear"] != null)
+                    {
+                        int w = Convert.ToInt32(obj["Wear"]);
+                        if (w >= 0 && w <= 100 && w > maxWear) maxWear = w;
+                    }
+                    if (obj["Temperature"] != null)
+                    {
+                        int tc = Convert.ToInt32(obj["Temperature"]);
+                        if (tc > 0 && tc < 120 && tc > maxTemp) maxTemp = tc;
+                    }
+                    if (obj["ReadErrorsUncorrected"] != null)
+                        uncorrected += Math.Max(0, Convert.ToInt32(obj["ReadErrorsUncorrected"]));
+                    if (obj["WriteErrorsUncorrected"] != null)
+                        uncorrected += Math.Max(0, Convert.ToInt32(obj["WriteErrorsUncorrected"]));
+                }
+            }
+        }
+        catch { }
+
+        _storageCache = new CachedStorageSnapshot
+        {
+            ReadUtc = DateTime.UtcNow,
+            SmartAvailable = smartOk,
+            VolumeCount = volumes,
+            DiskCount = disks,
+            UnhealthyDisks = unhealthy,
+            MaxWearPct = maxWear,
+            MaxTempC = maxTemp,
+            UncorrectedErrors = uncorrected,
+            WorstDriveName = worstDrive,
+            LowestFreePct = Math.Round(lowestFreePct, 1),
+            LowestFreeGb = Math.Round(lowestFreeGb, 0),
+        };
+        return _storageCache;
     }
 
     private static int ReadHklmInt(string subKey, string valueName, int fallback)

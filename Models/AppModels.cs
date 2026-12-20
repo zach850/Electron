@@ -179,12 +179,21 @@ public sealed class HealthCheckItem
     public bool RequiresRestart { get; init; }
 }
 
+public sealed class HealthPillarSummary
+{
+    public string Name { get; init; } = "";
+    public string Status { get; init; } = "optimal"; // optimal | warn | action
+    public string Value { get; init; } = "";
+    public string Subtext { get; init; } = "";
+}
+
 public sealed class HealthAuditReport
 {
     public int Score { get; init; }
     public bool HasSnapshot { get; init; }
     public string? SnapshotDate { get; init; }
     public int ShaderCacheMb { get; init; }
+    public List<HealthPillarSummary> Pillars { get; init; } = new();
     public List<HealthCheckItem> Items { get; init; } = new();
 }
 

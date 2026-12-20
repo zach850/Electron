@@ -786,21 +786,26 @@
         <!-- ==================== TAB 5: SYSTEM HEALTH ==================== -->
         <ScrollViewer x:Name="TabHealth" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
           <Border Padding="24,20,24,110" VerticalAlignment="Top">
-            <StackPanel MaxWidth="920" Spacing="16">
-            <StackPanel>
-              <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-              <TextBlock Text="Proven Linux gaming checks backed by real kernel &amp; system state." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
-            </StackPanel>
+            <StackPanel MaxWidth="920" Spacing="14">
+            <DockPanel>
+              <Button x:Name="BtnCopyHealthReport" DockPanel.Dock="Right" Content="Copy Report" Classes="ghost" VerticalAlignment="Center" Margin="16,0,0,0" Click="BtnCopyHealthReport_Click"/>
+              <StackPanel>
+                <TextBlock Text="Linux System Health" FontSize="23" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Real hardware, NVMe storage, 14-day kernel stability &amp; Linux gaming health snapshot." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
+              </StackPanel>
+            </DockPanel>
 
             <Border Classes="card">
               <StackPanel Orientation="Horizontal" Spacing="18" VerticalAlignment="Center">
                 <TextBlock x:Name="TxtHealthScore" Text="--" FontSize="36" FontWeight="SemiBold" Foreground="#34D399"/>
                 <StackPanel VerticalAlignment="Center" Spacing="2">
-                  <TextBlock Text="Linux Gaming Readiness Score" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                  <TextBlock x:Name="TxtHealthSub" Text="Checking vm.max_map_count, CPU governor, GameMode &amp; MangoHud..." FontSize="12.5" Foreground="#94A3B8"/>
+                  <TextBlock Text="Linux Health Score" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <TextBlock x:Name="TxtHealthSub" Text="Checking 14-day kernel stability, NVMe storage, thermals &amp; gaming OS..." FontSize="12.5" Foreground="#94A3B8"/>
                 </StackPanel>
               </StackPanel>
             </Border>
+
+            <UniformGrid x:Name="HealthPillarsPanel" Columns="4"/>
 
             <StackPanel x:Name="HealthItemsPanel" Spacing="10"/>
           </StackPanel>

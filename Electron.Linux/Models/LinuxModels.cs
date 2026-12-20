@@ -190,9 +190,18 @@ public sealed class LinuxHealthItem
     public bool CanAutoFix { get; init; }
 }
 
+public sealed class LinuxHealthPillarSummary
+{
+    public string Name { get; init; } = "";
+    public string Status { get; init; } = "optimal"; // optimal | warn | action
+    public string Value { get; init; } = "";
+    public string Subtext { get; init; } = "";
+}
+
 public sealed class LinuxHealthReport
 {
     public int Score { get; init; } = 100;
+    public List<LinuxHealthPillarSummary> Pillars { get; init; } = new();
     public List<LinuxHealthItem> Items { get; init; } = new();
 }
 
