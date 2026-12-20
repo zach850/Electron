@@ -72,7 +72,8 @@ public partial class MainWindow : Window
     private int _chartTickCounter;
     private readonly List<TextBlock> _overviewFanValueBoxes = new();
     private readonly Dictionary<string, (TextBlock Primary, TextBlock Sub)> _optimizerTileRefs = new(StringComparer.OrdinalIgnoreCase);
-    private string _latestReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
+    private UpdateInfo? _latestUpdate;
+    private bool _isUpdating;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
 
     public MainWindow(App app)
@@ -143,7 +144,7 @@ public partial class MainWindow : Window
             var upd = await UpdateCheckService.CheckOnceAsync();
             if (upd.HasUpdate)
             {
-                _latestReleaseUrl = upd.Url;
+                _latestUpdate = upd;
                 _ = Dispatcher.BeginInvoke(() =>
                 {
                     BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
@@ -1310,13 +1311,9 @@ public partial class MainWindow : Window
 
     // ==================== WINDOW CONTROLS ====================
     private void BtnAdminElevate_Click(object sender, RoutedEventArgs e) => _app.RestartAsAdministrator();
-    private void BtnUpdateAvailable_Click(object sender, RoutedEventArgs e)
+    private async void BtnUpdateAvailable_Click(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = _latestReleaseUrl, UseShellExecute = true });
-        }
-        catch { }
+        await RunInAppUpdateAsync(_latestUpdate);
     }
 
     private void BtnTopHud_Click(object sender, RoutedEventArgs e) => _app.ToggleCornerHud();
@@ -1331,22 +1328,80 @@ public partial class MainWindow : Window
 
     private async void BtnCheckUpdatesNow_Click(object sender, RoutedEventArgs e)
     {
+        if (_isUpdating) return;
         BtnCheckUpdatesNow.IsEnabled = false;
         BtnCheckUpdatesNow.Content = "Checking...";
         var upd = await UpdateCheckService.CheckOnceAsync();
-        BtnCheckUpdatesNow.IsEnabled = true;
-        BtnCheckUpdatesNow.Content = "Check for Updates";
         if (upd.HasUpdate)
         {
-            _latestReleaseUrl = upd.Url;
+            _latestUpdate = upd;
             BtnUpdateAvailable.Content = $"Update {upd.LatestTag}";
             BtnUpdateAvailable.Visibility = Visibility.Visible;
-            ShowToast($"New release {upd.LatestTag} available! Opening GitHub Releases...");
-            try { Process.Start(new ProcessStartInfo { FileName = upd.Url, UseShellExecute = true }); } catch { }
+            await RunInAppUpdateAsync(upd);
         }
         else
         {
+            BtnCheckUpdatesNow.IsEnabled = true;
+            BtnCheckUpdatesNow.Content = "Check for Updates";
             ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
+        }
+    }
+
+    private async Task RunInAppUpdateAsync(UpdateInfo? prechecked)
+    {
+        if (_isUpdating) return;
+        _isUpdating = true;
+        BtnUpdateAvailable.IsEnabled = false;
+        BtnCheckUpdatesNow.IsEnabled = false;
+
+        try
+        {
+            var upd = prechecked;
+            if (upd == null || !upd.HasUpdate)
+            {
+                BtnUpdateAvailable.Content = "Checking...";
+                BtnCheckUpdatesNow.Content = "Checking...";
+                upd = await UpdateCheckService.CheckOnceAsync();
+            }
+
+            if (!upd.HasUpdate)
+            {
+                ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
+                return;
+            }
+
+            _latestUpdate = upd;
+            ShowToast($"Downloading Electron {upd.LatestTag}...");
+
+            var res = await UpdateCheckService.DownloadAndApplyUpdateAsync(upd, status =>
+            {
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    BtnUpdateAvailable.Content = status;
+                    BtnCheckUpdatesNow.Content = status;
+                });
+            });
+
+            if (res.Ok)
+            {
+                BtnUpdateAvailable.Content = "Restarting...";
+                BtnCheckUpdatesNow.Content = "Restarting...";
+                ShowToast(res.Message);
+                await Task.Delay(350);
+                _app.ExitApplication();
+                return;
+            }
+
+            ShowToast(res.Message, isError: true);
+        }
+        finally
+        {
+            _isUpdating = false;
+            BtnUpdateAvailable.IsEnabled = true;
+            BtnCheckUpdatesNow.IsEnabled = true;
+            BtnCheckUpdatesNow.Content = "Check for Updates";
+            if (_latestUpdate is { HasUpdate: true } latest)
+                BtnUpdateAvailable.Content = $"Update {latest.LatestTag}";
         }
     }
 
