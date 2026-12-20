@@ -1306,11 +1306,11 @@ public sealed class ProfileDiffService
         }
 
         int maxPushVf = learnedSafeMaxVfOffsetMhz > 0
-            ? Math.Clamp(Snap15(learnedSafeMaxVfOffsetMhz), balPreset.CoreVfOffsetMhz, 225)
+            ? Math.Clamp(Snap15(learnedSafeMaxVfOffsetMhz), 15, 225)
             : Math.Clamp(Snap15(balPreset.CoreVfOffsetMhz + 45), balPreset.CoreVfOffsetMhz + 15, 210);
 
         int sweetVf = learnedSafeMaxVfOffsetMhz > 0
-            ? Math.Clamp(Snap15(learnedSafeMaxVfOffsetMhz - 15), balPreset.CoreVfOffsetMhz, maxPushVf)
+            ? Math.Clamp(Snap15(Math.Min(learnedSafeMaxVfOffsetMhz - 15, maxPushVf)), 15, maxPushVf)
             : Math.Clamp(Snap15(balPreset.CoreVfOffsetMhz + 30), balPreset.CoreVfOffsetMhz + 15, maxPushVf);
 
         int sweetMem = learnedSafeMaxMemOffsetMhz > 0

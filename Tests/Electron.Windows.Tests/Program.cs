@@ -27,20 +27,47 @@ Directory.CreateDirectory(tmpRoot);
 
 try
 {
-    Console.WriteLine("=== Electron Windows Automated Test Suite ===");
+    Console.WriteLine("=== Electron Windows Automated Test Suite (Robustness & Edge Cases) ===");
 
-    // 1. Smart Profile Advisor: Goal Auto-Defaults (case-insensitive)
+    // =========================================================================
+    // 1. SMART PROFILE ADVISOR: GOAL DEFAULTS, MENU GATE & 2S SETTLE GUARD
+    // =========================================================================
     Assert(ProfileDiffService.RecommendDefaultGoal("Overwatch®") == "competitive", "Goal default: Overwatch -> competitive");
     Assert(ProfileDiffService.RecommendDefaultGoal("Battlefield™ 6") == "competitive", "Goal default: Battlefield 6 -> competitive");
     Assert(ProfileDiffService.RecommendDefaultGoal("counter-strike 2") == "competitive", "Goal default: lowercase CS2 -> competitive");
     Assert(ProfileDiffService.RecommendDefaultGoal("The Witcher 3: Wild Hunt") == "balanced", "Goal default: RPG -> balanced");
+    Assert(ProfileDiffService.RecommendDefaultGoal("") == "balanced", "Goal default: empty game -> balanced");
 
-    // 2. Smart Profile Advisor: Kneedle Pareto V/F Knee + Multi-Profile A/B + Welch's t-test + CMOS Physics + Goal Modes
+    string gateDir = Path.Combine(tmpRoot, "diff-gate");
+    Directory.CreateDirectory(gateDir);
+    var gateSvc = new ProfileDiffService(gateDir);
+    // Low-load menu samples (<35% GPU) & low FPS (<20) must be filtered out
+    for (int i = 0; i < 15; i++)
+    {
+        gateSvc.RecordSample("GateGame", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 60, GpuLoadPercent = 18, PowerDrawW = 45, TempC = 44, CoreClockMhz = 1200
+        }, bypassSettle: false);
+        gateSvc.RecordSample("GateGame", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 12, GpuLoadPercent = 90, PowerDrawW = 150, TempC = 60, CoreClockMhz = 1800
+        }, bypassSettle: false);
+    }
+    // Immediate profile-switch samples within 2s settle window must also be discarded
+    gateSvc.RecordSample("GateGame", "balanced-uv", "Balanced", new TelemetrySnapshot
+    {
+        FpsCurrent = 120, GpuLoadPercent = 95, PowerDrawW = 170, TempC = 60, CoreClockMhz = 1920
+    }, bypassSettle: false);
+    Assert(gateSvc.GetTrackedGameNames(minSecondsPerProfile: 1, minProfiles: 1).Count == 0,
+        "Menu load gate (<35% GPU), FPS floor (<20) & 2s settle guard discard transient samples");
+
+    // =========================================================================
+    // 2. SMART PROFILE ADVISOR: KNEEDLE KNEE, WELCH T-TEST, GOALS & CRASH GUARD CEILING
+    // =========================================================================
     string diffDir = Path.Combine(tmpRoot, "diff");
     Directory.CreateDirectory(diffDir);
     var diffSvc = new ProfileDiffService(diffDir);
 
-    // Feed a realistic RTX 3070 V/F curve across voltage bins (780mV..1075mV) with a sharp power wall above ~950mV
     var vfPoints = new (double Mv, int Clk, double Watts)[]
     {
         (790, 1680, 118), (825, 1740, 130), (860, 1800, 144),
@@ -53,76 +80,35 @@ try
         {
             diffSvc.RecordSample("Battlefield 6", "stock", "Stock", new TelemetrySnapshot
             {
-                FpsCurrent = 112 + (s % 3),
-                FpsOnePercentLow = 84,
-                FpsZeroPointOnePercentLow = 68,
-                GpuLoadPercent = 96,
-                TempC = 70,
-                HotspotTempC = 82,
-                PowerDrawW = pt.Watts,
-                PowerLimitW = 220,
-                CoreClockMhz = pt.Clk,
-                CoreVfOffsetMhz = 0,
-                VoltageMv = pt.Mv,
-                VramUsedMb = 6200,
-                VramTotalMb = 8192,
+                FpsCurrent = 112 + (s % 3), FpsOnePercentLow = 84, FpsZeroPointOnePercentLow = 68,
+                GpuLoadPercent = 96, TempC = 70, HotspotTempC = 82, PowerDrawW = pt.Watts, PowerLimitW = 220,
+                CoreClockMhz = pt.Clk, CoreVfOffsetMhz = 0, VoltageMv = pt.Mv, VramUsedMb = 6200, VramTotalMb = 8192,
                 ThrottleReason = pt.Watts >= 220 ? "Power Limit" : null,
             }, bypassSettle: true);
         }
     }
 
-    // Add Balanced UV (sweet spot), Quiet UV (whisper), and Max Power (competitive peak) samples
     for (int s = 0; s < 35; s++)
     {
         diffSvc.RecordSample("Battlefield 6", "balanced-uv", "Balanced", new TelemetrySnapshot
         {
-            FpsCurrent = 132 + (s % 3),
-            FpsOnePercentLow = 107,
-            FpsZeroPointOnePercentLow = 92,
-            GpuLoadPercent = 94,
-            TempC = 58,
-            HotspotTempC = 69,
-            PowerDrawW = 165,
-            PowerLimitW = 220,
-            CoreClockMhz = 1980,
-            CoreVfOffsetMhz = 120,
-            VoltageMv = 915,
-            VramUsedMb = 6200,
-            VramTotalMb = 8192,
+            FpsCurrent = 132 + (s % 3), FpsOnePercentLow = 107, FpsZeroPointOnePercentLow = 92,
+            GpuLoadPercent = 94, TempC = 58, HotspotTempC = 69, PowerDrawW = 165, PowerLimitW = 220,
+            CoreClockMhz = 1980, CoreVfOffsetMhz = 120, VoltageMv = 915, VramUsedMb = 6200, VramTotalMb = 8192,
         }, bypassSettle: true);
 
         diffSvc.RecordSample("Battlefield 6", "quiet-uv", "Quiet", new TelemetrySnapshot
         {
-            FpsCurrent = 127 + (s % 2),
-            FpsOnePercentLow = 105,
-            FpsZeroPointOnePercentLow = 91,
-            GpuLoadPercent = 92,
-            TempC = 52,
-            HotspotTempC = 62,
-            PowerDrawW = 142,
-            PowerLimitW = 220,
-            CoreClockMhz = 1875,
-            CoreVfOffsetMhz = 105,
-            VoltageMv = 850,
-            VramUsedMb = 6200,
-            VramTotalMb = 8192,
+            FpsCurrent = 127 + (s % 2), FpsOnePercentLow = 105, FpsZeroPointOnePercentLow = 91,
+            GpuLoadPercent = 92, TempC = 52, HotspotTempC = 62, PowerDrawW = 142, PowerLimitW = 220,
+            CoreClockMhz = 1875, CoreVfOffsetMhz = 105, VoltageMv = 850, VramUsedMb = 6200, VramTotalMb = 8192,
         }, bypassSettle: true);
 
         diffSvc.RecordSample("Battlefield 6", "max-power", "Max Power", new TelemetrySnapshot
         {
-            FpsCurrent = 138 + (s % 2),
-            FpsOnePercentLow = 115,
-            FpsZeroPointOnePercentLow = 103,
-            GpuLoadPercent = 98,
-            TempC = 69,
-            HotspotTempC = 80,
-            PowerDrawW = 235,
-            PowerLimitW = 264,
-            CoreClockMhz = 2055,
-            CoreVfOffsetMhz = 60,
-            VoltageMv = 1035,
-            VramUsedMb = 6200,
-            VramTotalMb = 8192,
+            FpsCurrent = 138 + (s % 2), FpsOnePercentLow = 115, FpsZeroPointOnePercentLow = 103,
+            GpuLoadPercent = 98, TempC = 69, HotspotTempC = 80, PowerDrawW = 235, PowerLimitW = 264,
+            CoreClockMhz = 2055, CoreVfOffsetMhz = 60, VoltageMv = 1035, VramUsedMb = 6200, VramTotalMb = 8192,
         }, bypassSettle: true);
     }
 
@@ -140,9 +126,9 @@ try
         StockMaxBoostMhz = 2010,
         Presets = new List<GpuProfilePreset>
         {
-            new() { Id = "uv-quiet", Name = "Quiet", CoreVfOffsetMhz = 105, MaxClockMhz = 1830, PowerLimitPct = 85, MemVfOffsetMhz = 0 },
-            new() { Id = "uv-sweet", Name = "Balanced", CoreVfOffsetMhz = 120, MaxClockMhz = 1920, PowerLimitPct = 100, MemVfOffsetMhz = 200 },
-            new() { Id = "uv-perf", Name = "Max Power", CoreVfOffsetMhz = 60, MaxClockMhz = 0, PowerLimitPct = 120, MemVfOffsetMhz = 400 },
+            new() { Id = "quiet-uv", Name = "Quiet", CoreVfOffsetMhz = 105, MaxClockMhz = 1830, PowerLimitPct = 85, MemVfOffsetMhz = 0 },
+            new() { Id = "balanced-uv", Name = "Balanced", CoreVfOffsetMhz = 120, MaxClockMhz = 1920, PowerLimitPct = 100, MemVfOffsetMhz = 200 },
+            new() { Id = "max-power", Name = "Max Power", CoreVfOffsetMhz = 60, MaxClockMhz = 0, PowerLimitPct = 120, MemVfOffsetMhz = 400 },
         }
     };
 
@@ -158,6 +144,15 @@ try
            recBalanced.CustomProposals.All(p => p.CoreVfOffsetMhz <= 135 && !string.IsNullOrWhiteSpace(p.PhysicsForecast)),
         $"Advisor generates Crash-Guard-bounded proposals with CMOS physics forecast ({recBalanced?.CustomProposals.Count} proposals)");
 
+    // Strict Crash Guard ceiling enforcement (+75 MHz learned max must clamp ALL custom proposals!)
+    var recCapped = diffSvc.EvaluateRecommendation(
+        gpuRec, powerMaxW: 264, learnedSafeMaxVfOffsetMhz: 75, learnedSafeMaxMemOffsetMhz: 200,
+        supportsVfOffset: true, existingCustomProfiles: Array.Empty<CustomGpuProfile>(),
+        gameName: "Battlefield 6", minSecondsPerProfile: 20, advisorGoal: "competitive");
+    Assert(recCapped != null && recCapped.CustomProposals.Count >= 1 &&
+           recCapped.CustomProposals.All(p => p.CoreVfOffsetMhz <= 75 && p.MemVfOffsetMhz <= 200),
+        "Advisor strictly clamps all custom proposals to Crash Guard learned V/F & VRAM ceilings (+75/+200)");
+
     var recWhisper = diffSvc.EvaluateRecommendation(
         gpuRec, powerMaxW: 264, learnedSafeMaxVfOffsetMhz: 135, learnedSafeMaxMemOffsetMhz: 500,
         supportsVfOffset: true, existingCustomProfiles: Array.Empty<CustomGpuProfile>(),
@@ -172,12 +167,90 @@ try
     Assert(recComp != null && recComp.ActiveGoal == "competitive" && recComp.WinnerProfileId == "max-power",
         $"Advisor (Competitive) picks highest-FPS Max Power profile (got {recComp?.WinnerProfileId})");
 
+    // Persistence reload + CSV export
     string csvPath = Path.Combine(tmpRoot, "bf6-diff.csv");
     diffSvc.ExportCsv(csvPath, "Battlefield 6");
     Assert(File.Exists(csvPath) && File.ReadAllText(csvPath).Contains("Balanced"),
         "ProfileDiffService CSV export writes valid comparison table");
+    var reloadedDiff = new ProfileDiffService(diffDir);
+    var (_, reloadedRows) = reloadedDiff.GetComparison(minSecondsPerProfile: 5, gameName: "Battlefield 6", minProfiles: 1);
+    Assert(reloadedRows.Count >= 3, $"ProfileDiffService reloads persisted disk telemetry ({reloadedRows.Count} profiles)");
 
-    // 3. System Health Audit: 4-pillar rollup, load-aware thermal physics, ReBAR, SMBIOS DIMMs, plain-text report
+    // =========================================================================
+    // 3. SINGLE-PROFILE ADVISOR + STUTTER ROOT-CAUSE + RENDER-QUEUE LATENCY GUARD
+    // =========================================================================
+    string singleDir = Path.Combine(tmpRoot, "diff-single");
+    Directory.CreateDirectory(singleDir);
+    var singleSvc = new ProfileDiffService(singleDir);
+    for (int s = 0; s < 30; s++)
+    {
+        bool isHitchTick = s % 3 == 0;
+        singleSvc.RecordSample("Overwatch", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 180,
+            FpsOnePercentLow = 125,
+            FpsZeroPointOnePercentLow = isHitchTick ? 22 : 110,
+            FrametimeMs = isHitchTick ? 45.0 : 5.5,
+            GpuBusyMs = isHitchTick ? 4.5 : 4.2,
+            GpuLoadPercent = isHitchTick ? 62 : 70, // CPU/shader hitch (GPU load < 78%, GpuBusy/Frametime < 0.60)
+            TempC = 58, HotspotTempC = 70, PowerDrawW = 155, PowerLimitW = 220,
+            CoreClockMhz = 1890, VoltageMv = 965, VramUsedMb = 4200, VramTotalMb = 8192,
+        }, bypassSettle: true);
+    }
+    var singleRec = singleSvc.EvaluateRecommendation(
+        gpuRec, powerMaxW: 264, learnedSafeMaxVfOffsetMhz: 135, learnedSafeMaxMemOffsetMhz: 500,
+        supportsVfOffset: true, existingCustomProfiles: Array.Empty<CustomGpuProfile>(),
+        gameName: "Overwatch", minSecondsPerProfile: 20);
+    Assert(singleRec != null && singleRec.IsReady && singleRec.CustomProposals.Count >= 1,
+        "Instant Single-Profile Advisor produces proposals with zero manual profile switching");
+    Assert(singleRec != null && !string.IsNullOrWhiteSpace(singleRec.StutterRootCause) &&
+           singleRec.StutterRootCause.Contains("CPU", StringComparison.OrdinalIgnoreCase),
+        $"Stutter Root-Cause Classifier identifies CPU/shader hitches ({singleRec?.StutterRootCause})");
+
+    // Render-Queue Latency Saturation + Clock-Drop Stutters (99% GPU load, uncapped, Low Latency OFF)
+    string queueDir = Path.Combine(tmpRoot, "diff-queue");
+    Directory.CreateDirectory(queueDir);
+    var queueSvc = new ProfileDiffService(queueDir);
+    for (int s = 0; s < 30; s++)
+    {
+        bool isThrottleHitch = s % 3 == 0;
+        queueSvc.RecordSample("Cyberpunk 2077", "stock", "Stock", new TelemetrySnapshot
+        {
+            FpsCurrent = 85,
+            FpsOnePercentLow = 58,
+            FpsZeroPointOnePercentLow = isThrottleHitch ? 20 : 52,
+            FrametimeMs = isThrottleHitch ? 42.0 : 11.7,
+            GpuBusyMs = isThrottleHitch ? 39.0 : 11.2,
+            GpuLoadPercent = 99,
+            TempC = 74, HotspotTempC = 86, PowerDrawW = 220, PowerLimitW = 220,
+            CoreClockMhz = isThrottleHitch ? 1680 : 1890, VoltageMv = 1020,
+            VramUsedMb = 6500, VramTotalMb = 8192,
+            ThrottleReason = "Power Limit",
+        }, bypassSettle: true);
+    }
+    var queueRec = queueSvc.EvaluateRecommendation(
+        gpuRec, powerMaxW: 264, learnedSafeMaxVfOffsetMhz: 135, learnedSafeMaxMemOffsetMhz: 500,
+        supportsVfOffset: true, existingCustomProfiles: Array.Empty<CustomGpuProfile>(),
+        gameName: "Cyberpunk 2077", minSecondsPerProfile: 20, lowLatencyEnabled: false, drsFrameLimitFps: 0, monitorMaxHz: 144);
+    Assert(queueRec != null && !string.IsNullOrWhiteSpace(queueRec.InputLatencyNote),
+        $"Render-Queue Latency Guard flags 99% uncapped GPU saturation ({queueRec?.InputLatencyNote})");
+    Assert(queueRec != null && !string.IsNullOrWhiteSpace(queueRec.StutterRootCause) &&
+           (queueRec.StutterRootCause.Contains("Power", StringComparison.OrdinalIgnoreCase) ||
+            queueRec.StutterRootCause.Contains("Clock", StringComparison.OrdinalIgnoreCase) ||
+            queueRec.StutterRootCause.Contains("Throttle", StringComparison.OrdinalIgnoreCase)),
+        $"Stutter Root-Cause Classifier identifies Power/Clock-drop hitches ({queueRec?.StutterRootCause})");
+
+    // Corrupted profile-diff.json recovery
+    string corruptDiffDir = Path.Combine(tmpRoot, "diff-corrupt");
+    Directory.CreateDirectory(corruptDiffDir);
+    File.WriteAllText(Path.Combine(corruptDiffDir, "profile-diff.json"), "{ corrupted_json: [1, 2, ");
+    var recoveredDiff = new ProfileDiffService(corruptDiffDir);
+    Assert(recoveredDiff.GetTrackedGameNames(1, 1).Count == 0,
+        "ProfileDiffService recovers cleanly from corrupted profile-diff.json");
+
+    // =========================================================================
+    // 4. SYSTEM HEALTH AUDIT: EXHAUSTIVE BOUNDARY & DATA-HONESTY MATRIX
+    // =========================================================================
     string healthDir = Path.Combine(tmpRoot, "health");
     Directory.CreateDirectory(healthDir);
     var healthSvc = new HealthAuditService(healthDir);
@@ -187,9 +260,7 @@ try
         CpuName = "Intel Core i9-10900K",
         BoardManufacturer = "ASUS",
         BoardProduct = "TUF GAMING B560M-PLUS WIFI",
-        TotalRamGb = 32,
-        RamType = "DDR4",
-        RamSpeedMts = 3200,
+        TotalRamGb = 32, RamType = "DDR4", RamSpeedMts = 3200,
         Dimms = new List<RamDimmSpec>
         {
             new() { Slot = "DIMM_A2", SizeGb = 16, SpeedMts = 3200, MemoryType = "DDR4" },
@@ -197,100 +268,130 @@ try
         }
     };
 
-    // 3a. Under Load: 28C hotspot delta -> action; 256MB BAR1 -> warn + Hardware pillar says ReBAR Off
-    var loadHotSnap = new TelemetrySnapshot
-    {
-        TempC = 68, HotspotTempC = 96, GpuLoadPercent = 96, PowerDrawW = 215,
-        VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32, PcieLink = "PCIe Gen 4 x16"
-    };
-    var hotReport = healthSvc.RunAudit(mockSpecsSymmetric, loadHotSnap.PcieLink, loadHotSnap, bar1TotalMb: 256);
-    Assert(hotReport.Pillars.Count == 4, "Health audit produces 4 pillars (Hardware, Storage, Stability, Gaming OS)");
-    Assert(hotReport.Items.First(i => i.Id == "thermal-health").Status == "action",
-        "Thermal check flags 28C hotspot delta under load as action");
-    var rebarWarnItem = hotReport.Items.First(i => i.Id == "rebar");
-    Assert(rebarWarnItem.Status == "warn" && rebarWarnItem.CurrentValue.Contains("Disabled"),
-        "ReBAR check flags 256 MB BAR1 on 8 GB VRAM as Disabled");
-    Assert(hotReport.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
-        "Hardware pillar surfaces 'ReBAR Off' when ReBAR is disabled");
+    // 4a. Thermal Load boundaries: 15C optimal, 18C warn, 25C action, 85C core action
+    var loadD15 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 64, HotspotTempC = 79, GpuLoadPercent = 95, PowerDrawW = 200, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 8192);
+    var loadD18 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 65, HotspotTempC = 83, GpuLoadPercent = 95, PowerDrawW = 200, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 8192);
+    var loadD25 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 66, HotspotTempC = 91, GpuLoadPercent = 95, PowerDrawW = 210, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 8192);
+    var load85C = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 85, HotspotTempC = 95, GpuLoadPercent = 98, PowerDrawW = 220, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 8192);
 
-    // 3b. Under Load healthy delta (12C) + ReBAR Enabled (8192 MB) + 2 Symmetric DIMMs
-    var loadHealthySnap = new TelemetrySnapshot
-    {
-        TempC = 64, HotspotTempC = 76, GpuLoadPercent = 95, PowerDrawW = 200,
-        VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32, PcieLink = "PCIe Gen 4 x16"
-    };
-    var okReport = healthSvc.RunAudit(mockSpecsSymmetric, loadHealthySnap.PcieLink, loadHealthySnap, bar1TotalMb: 8192);
-    Assert(okReport.Items.First(i => i.Id == "thermal-health").Status == "optimal" &&
-           okReport.Items.First(i => i.Id == "thermal-health").CurrentValue.Contains("Load"),
-        "Thermal check verifies healthy 12C load delta as optimal (Load)");
-    Assert(okReport.Items.First(i => i.Id == "rebar").Status == "optimal" &&
-           okReport.Items.First(i => i.Id == "rebar").CurrentValue.Contains("Enabled"),
-        "ReBAR check verifies 8192 MB BAR1 as Enabled");
-    Assert(okReport.Items.First(i => i.Id == "ram-channel").CurrentValue.Contains("Symmetric"),
-        "SMBIOS 2 matched DIMMs reported factually as Symmetric");
+    Assert(loadD15.Pillars.Count == 4 && loadD15.Score is >= 0 and <= 100, "Health audit produces 4 pillars & clamped score 0..100");
+    Assert(loadD15.Items.First(i => i.Id == "thermal-health").Status == "optimal" &&
+           loadD15.Items.First(i => i.Id == "thermal-health").CurrentValue.Contains("Load"),
+        "Thermal Load boundary: Δ15°C -> optimal (Load)");
+    Assert(loadD18.Items.First(i => i.Id == "thermal-health").Status == "warn",
+        "Thermal Load boundary: Δ18°C -> warn");
+    Assert(loadD25.Items.First(i => i.Id == "thermal-health").Status == "action",
+        "Thermal Load boundary: Δ25°C -> action");
+    Assert(load85C.Items.First(i => i.Id == "thermal-health").Status == "action",
+        "Thermal Load boundary: 85°C core -> action");
 
-    // 3c. Idle physics check: 54C @ 4% load -> optimal (Idle); 64C @ 4% load -> action (above VBIOS 0-RPM)
-    var idleOk = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
-        new TelemetrySnapshot { TempC = 54, HotspotTempC = 66, GpuLoadPercent = 4, PowerDrawW = 18, VramTotalMb = 8192, RamUsedGb = 12, RamTotalGb = 32 },
-        bar1TotalMb: 8192);
-    var idleHot = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
-        new TelemetrySnapshot { TempC = 64, HotspotTempC = 76, GpuLoadPercent = 4, PowerDrawW = 20, VramTotalMb = 8192, RamUsedGb = 30, RamTotalGb = 32 },
-        bar1TotalMb: 8192);
-    Assert(idleOk.Items.First(i => i.Id == "thermal-health").Status == "optimal" &&
-           idleOk.Items.First(i => i.Id == "thermal-health").CurrentValue.Contains("Idle"),
-        "Idle GPU 54C (within 0-RPM fan-stop band) marked optimal (Idle)");
-    Assert(idleHot.Items.First(i => i.Id == "thermal-health").Status == "action",
-        "Idle GPU 64C at 4% load flagged as action");
-    Assert(idleHot.Items.First(i => i.Id == "ram-channel").Status == "warn",
-        "94% live physical RAM utilization flagged as warn");
+    // 4b. Thermal Idle boundaries: 54C optimal, 59C w/ Δ20°C still optimal at idle (no false warn), 62C -> action
+    var idle54 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 54, HotspotTempC = 66, GpuLoadPercent = 4, PowerDrawW = 18, VramTotalMb = 8192, RamUsedGb = 12, RamTotalGb = 32 }, 8192);
+    var idle59 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 59, HotspotTempC = 79, GpuLoadPercent = 5, PowerDrawW = 20, VramTotalMb = 8192, RamUsedGb = 12, RamTotalGb = 32 }, 8192);
+    var idle62 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 4 x16",
+        new TelemetrySnapshot { TempC = 62, HotspotTempC = 74, GpuLoadPercent = 4, PowerDrawW = 20, VramTotalMb = 8192, RamUsedGb = 30, RamTotalGb = 32 }, 8192);
+    Assert(idle54.Items.First(i => i.Id == "thermal-health").Status == "optimal" &&
+           idle54.Items.First(i => i.Id == "thermal-health").CurrentValue.Contains("Idle"),
+        "Thermal Idle boundary: 54°C @ 4% load -> optimal (Idle)");
+    Assert(idle59.Items.First(i => i.Id == "thermal-health").Status == "optimal",
+        "Thermal Idle boundary: 59°C w/ Δ20°C at 5% idle does NOT false-warn as load paste issue");
+    Assert(idle62.Items.First(i => i.Id == "thermal-health").Status == "action",
+        "Thermal Idle boundary: 62°C @ 4% load (above 0-RPM fan-stop) -> action");
+    Assert(idle62.Items.First(i => i.Id == "ram-channel").Status == "warn",
+        "Live physical RAM pressure >=88% (94%) -> warn");
 
-    // 3d. Single-channel 1-DIMM trap & plain-text report integrity
-    var singleDimmSpecs = new SystemHardwareSpecs
-    {
-        CpuName = "Test CPU",
-        TotalRamGb = 16,
-        RamType = "DDR5",
-        RamSpeedMts = 5600,
-        Dimms = new List<RamDimmSpec> { new() { Slot = "DIMM_A2", SizeGb = 16, SpeedMts = 5600, MemoryType = "DDR5" } }
-    };
-    var singleDimmReport = healthSvc.RunAudit(singleDimmSpecs, "PCIe Gen 4 x16", loadHealthySnap, bar1TotalMb: 8192);
-    Assert(singleDimmReport.Items.First(i => i.Id == "ram-channel").Status == "warn" &&
-           singleDimmReport.Items.First(i => i.Id == "ram-channel").CurrentValue.Contains("Single-Channel"),
-        "1 populated DIMM flagged as Single-Channel warn");
+    // 4c. Missing GPU sensor honesty: TempC == 0 -> Hardware pillar says 'Sensors N/A', never 'Healthy'
+    var noSensorReport = healthSvc.RunAudit(mockSpecsSymmetric, "", new TelemetrySnapshot { TempC = 0 }, bar1TotalMb: 0);
+    Assert(noSensorReport.Pillars.First(p => p.Name == "Hardware").Value == "Sensors N/A" &&
+           !noSensorReport.Items.Any(i => i.Id == "rebar"),
+        "Zero GPU sensors honestly reports 'Sensors N/A' & omits ReBAR check when BAR1=0");
 
-    string txtReport = HealthAuditService.FormatPlainTextReport(okReport, new SystemHardwareSpecs { CpuName = "Test CPU", TotalRamGb = 0 });
+    // 4d. ReBAR boundaries: 256MB -> warn + 'ReBAR Off' pillar; 4096MB & 8192MB -> optimal
+    var rebar256 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 256);
+    var rebar4096 = healthSvc.RunAudit(mockSpecsSymmetric, "PCIe Gen 3 x16",
+        new TelemetrySnapshot { TempC = 52, HotspotTempC = 63, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 32 }, 4096);
+    Assert(rebar256.Items.First(i => i.Id == "rebar").Status == "warn" &&
+           rebar256.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
+        "ReBAR 256 MB on 8 GB VRAM -> warn + Hardware pillar surfaces 'ReBAR Off'");
+    Assert(rebar4096.Items.First(i => i.Id == "rebar").Status == "optimal" &&
+           !rebar4096.Pillars.First(p => p.Name == "Hardware").Subtext.Contains("ReBAR Off"),
+        "ReBAR >=50% VRAM (4096 MB) -> optimal (Enabled)");
+
+    // 4e. SMBIOS DIMM Topology & XMP/EXPO JEDEC detection + PCIe degraded link width
+    var oneDimm = new SystemHardwareSpecs { CpuName = "CPU", TotalRamGb = 16, RamType = "DDR5", RamSpeedMts = 4800,
+        Dimms = new() { new() { Slot = "A2", SizeGb = 16, SpeedMts = 4800, MemoryType = "DDR5" } } };
+    var threeDimms = new SystemHardwareSpecs { CpuName = "CPU", TotalRamGb = 48, RamType = "DDR4", RamSpeedMts = 2133,
+        Dimms = new() { new() { Slot = "A1", SizeGb = 16, SpeedMts = 2133, MemoryType = "DDR4" },
+                        new() { Slot = "A2", SizeGb = 16, SpeedMts = 2133, MemoryType = "DDR4" },
+                        new() { Slot = "B2", SizeGb = 16, SpeedMts = 2133, MemoryType = "DDR4" } } };
+    var noDimms = new SystemHardwareSpecs { CpuName = "CPU", TotalRamGb = 0 };
+
+    var r1Dimm = healthSvc.RunAudit(oneDimm, "PCIe Gen 4 x4", new TelemetrySnapshot { TempC = 50, VramTotalMb = 8192, RamUsedGb = 8, RamTotalGb = 16 }, 8192);
+    var r3Dimms = healthSvc.RunAudit(threeDimms, "PCIe Gen 4 x16", new TelemetrySnapshot { TempC = 50, VramTotalMb = 8192, RamUsedGb = 16, RamTotalGb = 48 }, 8192);
+    var rNoDimms = healthSvc.RunAudit(noDimms, "PCIe Gen 4 x16", new TelemetrySnapshot { TempC = 50, VramTotalMb = 8192, RamUsedGb = 14, RamTotalGb = 48 }, 8192);
+
+    Assert(r1Dimm.Items.First(i => i.Id == "ram-channel").Status == "warn" &&
+           r1Dimm.Items.First(i => i.Id == "ram-channel").CurrentValue.Contains("Single-Channel"),
+        "SMBIOS 1 DIMM -> Single-Channel warn");
+    Assert(r1Dimm.Items.First(i => i.Id == "ram-xmp").Status == "warn",
+        "SMBIOS DDR5 @ 4800 MT/s (Base JEDEC) -> ram-xmp warn");
+    Assert(r3Dimms.Items.First(i => i.Id == "ram-channel").CurrentValue.Contains("Mixed/Asymmetric"),
+        "SMBIOS 3 DIMMs -> reported factually as Mixed/Asymmetric");
+    Assert(r3Dimms.Items.First(i => i.Id == "ram-xmp").Status == "warn",
+        "SMBIOS DDR4 @ 2133 MT/s (Base JEDEC) -> ram-xmp warn");
+    Assert(rNoDimms.Items.Any(i => i.Id == "ram-channel") &&
+           rNoDimms.Items.First(i => i.Id == "ram-channel").CurrentValue.Contains("48 GB"),
+        "Missing SMBIOS DIMMs still reports live Win32 RAM pressure cleanly");
+    Assert(r1Dimm.Items.First(i => i.Id == "pcie-link").Status != "optimal",
+        "Degraded PCIe Gen 4 x4 link flagged non-optimal");
+
+    string txtReport = HealthAuditService.FormatPlainTextReport(rNoDimms, noDimms);
     Assert(txtReport.Contains("Overall Score:") && !txtReport.Contains("0 GB DDR"),
-        "FormatPlainTextReport outputs full snapshot without '0 GB DDR' placeholder");
+        "FormatPlainTextReport outputs complete snapshot without '0 GB DDR' placeholder");
 
-    // 4. Post-Match SessionLoggerService (24-bucket FPS sparkline + CSV export)
+    // =========================================================================
+    // 5. SESSION LOGGER: SHORT-LAUNCH FILTER, 24-BUCKET SPARKLINE & RELOAD
+    // =========================================================================
     string sessDir = Path.Combine(tmpRoot, "sessions");
     Directory.CreateDirectory(sessDir);
     var sessSvc = new SessionLoggerService(sessDir);
+
+    // Accidental 2-sample splash screen must be discarded
+    sessSvc.StartSession("SplashTest", "Stock");
+    sessSvc.RecordSample(new TelemetrySnapshot { FpsCurrent = 60, GpuLoadPercent = 50 });
+    sessSvc.RecordSample(new TelemetrySnapshot { FpsCurrent = 60, GpuLoadPercent = 50 });
+    Assert(sessSvc.StopSession() == null && sessSvc.History.Count == 0,
+        "SessionLoggerService discards short <3 sample accidental launches");
+
     sessSvc.StartSession("Overwatch", "Balanced");
     for (int i = 0; i < 24; i++)
     {
         sessSvc.RecordSample(new TelemetrySnapshot
         {
-            FpsCurrent = i == 10 ? 75 : 210,
-            FpsOnePercentLow = 148,
-            FpsZeroPointOnePercentLow = 112,
-            FrametimeMs = i == 10 ? 28.0 : 4.7,
-            TempC = 58,
-            HotspotTempC = 69,
-            PowerDrawW = 162,
-            VoltageMv = 915,
-            CoreClockMhz = 1920,
-            GpuLoadPercent = 88,
+            FpsCurrent = i == 10 ? 75 : 210, FpsOnePercentLow = 148, FpsZeroPointOnePercentLow = 112,
+            FrametimeMs = i == 10 ? 28.0 : 4.7, TempC = 58, HotspotTempC = 69, PowerDrawW = 162,
+            VoltageMv = 915, CoreClockMhz = 1920, GpuLoadPercent = 88,
         });
     }
     var finishedSess = sessSvc.StopSession();
-    Assert(finishedSess != null && finishedSess.AvgFps > 180 && finishedSess.FpsSparkline.Count > 0,
+    Assert(finishedSess != null && finishedSess.AvgFps > 180 && finishedSess.FpsSparkline.Count == 24,
         $"SessionLoggerService recorded match (Avg={finishedSess?.AvgFps:F1} FPS, Sparkline={finishedSess?.FpsSparkline.Count} buckets)");
+    var sessReload = new SessionLoggerService(sessDir);
+    Assert(sessReload.History.Count == 1 && sessReload.History[0].GameName == "Overwatch",
+        "SessionLoggerService reloads persisted match history from disk");
     string sessCsv = Path.Combine(tmpRoot, "sessions.csv");
-    var csvRes = sessSvc.ExportCsv(sessCsv);
-    Assert(csvRes.Ok && File.Exists(sessCsv), "SessionLoggerService CSV export succeeded");
+    Assert(sessSvc.ExportCsv(sessCsv).Ok && File.Exists(sessCsv), "SessionLoggerService CSV export succeeded");
 
-    // 5. Silicon Auto-Calibrator (empirical From Data calibration)
+    // =========================================================================
+    // 6. SILICON CALIBRATOR, ADAPTIVE CRASH GUARD & AUTO-A/B LIFECYCLE
+    // =========================================================================
     string cfgDir = Path.Combine(tmpRoot, "settings");
     var store = new SettingsStore(cfgDir);
     using var nvml = new NvmlService();
@@ -299,19 +400,35 @@ try
     Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz > 0 && calRes.KneeVoltageMv > 0,
         $"SiliconCalibratorService calibrated from empirical V/F knee ({calRes?.SiliconGrade}, +{calRes?.SafeMaxVfOffsetMhz} MHz, Knee={calRes?.KneeVoltageMv} mV)");
 
-    // 6. SettingsStore, Game-Scoped Custom Profiles, Per-Game Extras, Modular HUD & Fan Curve
+    // AdaptiveCrashGuardService lifecycle & ceiling reset
+    using (var guard = new AdaptiveCrashGuardService(store, nvml, () => "Battlefield 6", _ => { }))
+    {
+        store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz = 90;
+        guard.RecordExpectedTuning(135, 1950, 220, 400);
+        guard.ClearExpectedTuning();
+        guard.ResetLearnedCeiling();
+        Assert(store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz == 0,
+            "AdaptiveCrashGuardService ResetLearnedCeiling() cleanly clears learned ceiling");
+    }
+
+    var autoAb = new AutoAbTesterService(diffSvc, store, nvml, _ => (true, "ok"), (_, _, _) => { });
+    Assert(!autoAb.Start("").Ok && !autoAb.IsRunning, "AutoAbTesterService rejects empty game name cleanly");
+    autoAb.Cancel();
+    Assert(!autoAb.IsRunning, "AutoAbTesterService Cancel() leaves clean idle state");
+
+    // =========================================================================
+    // 7. SETTINGS STORE CORRUPTION RECOVERY, PROFILES, HUD & FAN CURVE
+    // =========================================================================
     var customProf = new CustomGpuProfile
     {
-        Id = "custom-bf6",
-        Name = "BF6 Sweet Spot",
-        CoreVfOffsetMhz = 120,
-        MaxClockMhz = 1950,
-        PowerLimitW = 220,
-        MemVfOffsetMhz = 300,
-        ScopedGame = "Battlefield™ 6",
+        Id = "custom-bf6", Name = "BF6 Sweet Spot", CoreVfOffsetMhz = 120,
+        MaxClockMhz = 1950, PowerLimitW = 220, MemVfOffsetMhz = 300, ScopedGame = "Battlefield™ 6",
     };
-    Assert(customProf.MatchesGame("Battlefield 6") && !customProf.MatchesGame("Overwatch"),
-        "Game-scoped CustomGpuProfile matches target game and excludes other games");
+    var globalProf = new CustomGpuProfile { Id = "custom-all", Name = "Global UV", ScopedGame = null };
+    Assert(customProf.MatchesGame("Battlefield 6") && customProf.MatchesGame("battlefield™ 6") && !customProf.MatchesGame("Overwatch"),
+        "Game-scoped CustomGpuProfile normalizes trademark symbols & excludes other games");
+    Assert(globalProf.MatchesGame("Overwatch") && globalProf.MatchesGame("Battlefield 6"),
+        "Global CustomGpuProfile (ScopedGame=null) matches all games");
 
     store.Settings.CustomProfiles.Add(customProf);
     store.Settings.PerGameProfiles["Battlefield 6"] = "custom-bf6";
@@ -330,33 +447,98 @@ try
     Assert(reloaded.Settings.Overlay.ResolvedLayout == "stack" && reloaded.Settings.Overlay.HudFontScale == "lg" && reloaded.Settings.Overlay.ShowProfile,
         "SettingsStore round-trips Modular Mini-HUD layout, font scale & metric toggles");
 
-    // Legacy OverlayConfig backwards-compatibility
+    // Corrupted JSON, null-fields JSON & legacy hotkey migration
+    string corruptCfgDir = Path.Combine(tmpRoot, "settings-corrupt");
+    Directory.CreateDirectory(corruptCfgDir);
+    File.WriteAllText(Path.Combine(corruptCfgDir, "settings.json"), "{ invalid json !!!");
+    var corruptStore = new SettingsStore(corruptCfgDir);
+    Assert(corruptStore.Settings.Overlay != null && corruptStore.Settings.CustomProfiles != null,
+        "SettingsStore recovers safely from corrupted settings.json");
+
+    string nullCfgDir = Path.Combine(tmpRoot, "settings-nulls");
+    Directory.CreateDirectory(nullCfgDir);
+    File.WriteAllText(Path.Combine(nullCfgDir, "settings.json"),
+        "{\"Overlay\":{\"HudHotkey\":\"Alt+Shift+O\",\"PanelHotkey\":\"Alt+Shift+G\"},\"CustomProfiles\":null,\"PerGameProfiles\":null,\"PerGameExtras\":null}");
+    var nullStore = new SettingsStore(nullCfgDir);
+    Assert(nullStore.Settings.Overlay.HudHotkey == "F9" && nullStore.Settings.Overlay.PanelHotkey == "Alt+E" &&
+           nullStore.Settings.CustomProfiles != null && nullStore.Settings.PerGameExtras != null,
+        "SettingsStore sanitizes null fields & auto-migrates legacy 3-key hotkeys -> F9 / Alt+E");
+
     var legacyCard = new OverlayConfig { DetailedLayout = true, HudLayout = "" };
     var legacyBar = new OverlayConfig { DetailedLayout = false, HudLayout = "" };
     Assert(legacyCard.ResolvedLayout == "card" && legacyBar.ResolvedLayout == "bar",
         "OverlayConfig preserves legacy DetailedLayout -> card/bar backwards compatibility");
 
-    // Fan curve monotonic interpolation via NvmlService
+    // Fan curve monotonic interpolation (including extreme temperatures -10C..120C)
     nvml.FanCurve.TempLowC = 45; nvml.FanCurve.FanLowPct = 35;
     nvml.FanCurve.TempMidC = 65; nvml.FanCurve.FanMidPct = 60;
     nvml.FanCurve.TempHighC = 78; nvml.FanCurve.FanHighPct = 85;
     bool monotonic = true;
     int prevFan = 0;
-    for (int t = 20; t <= 95; t++)
+    for (int t = -10; t <= 120; t++)
     {
         int p = nvml.EvaluateFanCurve(t);
         if (p < prevFan || p < 0 || p > 100) monotonic = false;
         prevFan = p;
     }
     Assert(monotonic && nvml.EvaluateFanCurve(45) == 35 && nvml.EvaluateFanCurve(65) == 60 && nvml.EvaluateFanCurve(78) == 85,
-        "NvmlService.EvaluateFanCurve monotonic interpolation verified across 20C..95C");
+        "NvmlService.EvaluateFanCurve monotonic & clamped 0..100% across -10C..120C");
 
-    // 7. AutoAbTesterService guard & lifecycle validation
-    var autoAb = new AutoAbTesterService(diffSvc, store, nvml, _ => (true, "ok"), (_, _, _) => { });
-    var emptyStart = autoAb.Start("");
-    Assert(!emptyStart.Ok && !autoAb.IsRunning, "AutoAbTesterService rejects empty game name cleanly");
-    autoAb.Cancel();
-    Assert(!autoAb.IsRunning, "AutoAbTesterService Cancel() leaves clean idle state");
+    // =========================================================================
+    // 8. 200-ITERATION RANDOMIZED CHAOTIC TELEMETRY FUZZ TEST
+    // =========================================================================
+    string fuzzDir = Path.Combine(tmpRoot, "diff-fuzz");
+    Directory.CreateDirectory(fuzzDir);
+    var fuzzDiff = new ProfileDiffService(fuzzDir);
+    var rng = new Random(1337);
+    bool fuzzClean = true;
+    for (int i = 0; i < 200; i++)
+    {
+        int tempC = rng.Next(-5, 115);
+        int hsC = rng.Next(-5, 130); // intentionally includes inverted hotspot < core
+        int ramTot = rng.Next(0, 129);
+        int ramUsed = rng.Next(0, Math.Max(1, ramTot + 10));
+        var chaoticSnap = new TelemetrySnapshot
+        {
+            TempC = tempC,
+            HotspotTempC = hsC,
+            GpuLoadPercent = rng.Next(0, 101),
+            PowerDrawW = rng.Next(0, 500),
+            PowerLimitW = rng.Next(0, 450),
+            CoreClockMhz = rng.Next(0, 3200),
+            VoltageMv = rng.Next(0, 1400),
+            FpsCurrent = rng.Next(0, 600),
+            FpsOnePercentLow = rng.Next(0, 500),
+            FpsZeroPointOnePercentLow = rng.Next(0, 400),
+            FrametimeMs = rng.NextDouble() * 100.0,
+            GpuBusyMs = rng.NextDouble() * 100.0,
+            VramUsedMb = rng.Next(0, 24576),
+            VramTotalMb = rng.Next(0, 24576),
+            RamUsedGb = ramUsed,
+            RamTotalGb = ramTot,
+            PcieLink = i % 5 == 0 ? "" : "PCIe Gen 4 x16",
+        };
+        try
+        {
+            fuzzDiff.RecordSample("FuzzGame", i % 2 == 0 ? "stock" : "balanced-uv", "Prof", chaoticSnap, bypassSettle: true);
+            int fan = nvml.EvaluateFanCurve(tempC);
+            if (fan < 0 || fan > 100) fuzzClean = false;
+            if (i % 10 == 0)
+            {
+                var rep = healthSvc.RunAudit(mockSpecsSymmetric, chaoticSnap.PcieLink, chaoticSnap, bar1TotalMb: rng.Next(0, 16384));
+                if (rep.Score < 0 || rep.Score > 100 || rep.Pillars.Count != 4) fuzzClean = false;
+            }
+        }
+        catch
+        {
+            fuzzClean = false;
+            break;
+        }
+    }
+    var fuzzRec = fuzzDiff.EvaluateRecommendation(
+        gpuRec, 264, 135, 500, true, Array.Empty<CustomGpuProfile>(), "FuzzGame", minSecondsPerProfile: 5);
+    Assert(fuzzClean && (fuzzRec == null || !double.IsNaN(fuzzRec.MeasuredKnee?.KneeWatts ?? 0)),
+        "200-iteration chaotic telemetry fuzz test passed with zero crashes, zero NaNs & valid bounds");
 
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;

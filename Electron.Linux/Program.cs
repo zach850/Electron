@@ -643,46 +643,49 @@ internal sealed class Program
             Assert(File.Exists(readyProbe), "Elevated window startup handshake wrote ready-file signal cleanly");
 
             // 12. Headless Background Tuning Daemon (Unix Domain Socket IPC + Security Whitelist + End-to-End Hardware Writes)
-            string testSock = Path.Combine(tmp, "electrond.sock");
-            string prevSock = LinuxDaemonClient.SocketPath;
-            using (var daemonCts = new CancellationTokenSource())
-            using (var daemon = new LinuxDaemonServer(testSock, socketGroup: null, sysRootOverride: fakeSys, drmRootOverride: drmRoot, hwmonRootOverride: hwRoot, configDirOverride: hhCfgDir))
+            if (OperatingSystem.IsLinux())
             {
-                var daemonTask = daemon.RunAsync(daemonCts.Token);
-                var waitEnd = DateTime.UtcNow.AddSeconds(3);
-                while (!File.Exists(testSock) && DateTime.UtcNow < waitEnd) Thread.Sleep(30);
+                string testSock = Path.Combine(tmp, "electrond.sock");
+                string prevSock = LinuxDaemonClient.SocketPath;
+                using (var daemonCts = new CancellationTokenSource())
+                using (var daemon = new LinuxDaemonServer(testSock, socketGroup: null, sysRootOverride: fakeSys, drmRootOverride: drmRoot, hwmonRootOverride: hwRoot, configDirOverride: hhCfgDir))
+                {
+                    var daemonTask = daemon.RunAsync(daemonCts.Token);
+                    var waitEnd = DateTime.UtcNow.AddSeconds(3);
+                    while (!File.Exists(testSock) && DateTime.UtcNow < waitEnd) Thread.Sleep(30);
 
-                LinuxDaemonClient.SocketPath = testSock;
+                    LinuxDaemonClient.SocketPath = testSock;
+                    LinuxDaemonClient.InvalidateCache();
+                    Assert(LinuxDaemonClient.IsAvailable(forceCheck: true), "electron-daemon Unix socket started and passed ping check");
+
+                    // Legitimate whitelisted handheld TDP & 8-pt EC fan curve over Unix socket
+                    var dTdp = LinuxDaemonClient.Call("hh_set_tdp", new { splW = 14, spptW = 19, fpptW = 24 });
+                    Assert(dTdp.Ok && File.ReadAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value")).Trim() == "14",
+                        $"Daemon IPC applied handheld TDP cleanly ({dTdp.Message})");
+
+                    var dFan = LinuxDaemonClient.Call("hh_set_fan_preset", new { preset = "whisper" });
+                    Assert(dFan.Ok && File.ReadAllText(Path.Combine(hhHw11, "pwm1_enable")).Trim() == "1",
+                        $"Daemon IPC applied 8-pt EC fan curve cleanly ({dFan.Message})");
+
+                    // Security whitelist enforcement: reject arbitrary / unknown commands & non-whitelisted health IDs
+                    var dReject1 = LinuxDaemonClient.Call("exec_shell", new { cmd = "id" });
+                    var dReject2 = LinuxDaemonClient.Call("health_apply_fix", new { id = "rm-rf" });
+                    Assert(!dReject1.Ok && !dReject2.Ok, "Daemon security whitelist rejected non-whitelisted commands cleanly");
+
+                    // Systemd unit & udev rules generation check
+                    string execStart = LinuxDaemonClient.BuildDaemonExecStart("/usr/local/bin/Electron", null, "/home/user", "user");
+                    string unitText = LinuxDaemonClient.BuildSystemdUnit(execStart, "/home/user");
+                    string udevText = LinuxDaemonClient.BuildUdevRules();
+                    Assert(unitText.Contains("--daemon") && unitText.Contains("DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-daemon") && udevText.Contains("asus-armoury"),
+                        "Generated electron-daemon.service systemd unit & 99-electron-tuning.rules verified");
+
+                    daemonCts.Cancel();
+                    daemonTask.GetAwaiter().GetResult();
+                }
+                LinuxDaemonClient.SocketPath = prevSock;
                 LinuxDaemonClient.InvalidateCache();
-                Assert(LinuxDaemonClient.IsAvailable(forceCheck: true), "electron-daemon Unix socket started and passed ping check");
-
-                // Legitimate whitelisted handheld TDP & 8-pt EC fan curve over Unix socket
-                var dTdp = LinuxDaemonClient.Call("hh_set_tdp", new { splW = 14, spptW = 19, fpptW = 24 });
-                Assert(dTdp.Ok && File.ReadAllText(Path.Combine(armouryDir, "ppt_pl1_spl", "current_value")).Trim() == "14",
-                    $"Daemon IPC applied handheld TDP cleanly ({dTdp.Message})");
-
-                var dFan = LinuxDaemonClient.Call("hh_set_fan_preset", new { preset = "whisper" });
-                Assert(dFan.Ok && File.ReadAllText(Path.Combine(hhHw11, "pwm1_enable")).Trim() == "1",
-                    $"Daemon IPC applied 8-pt EC fan curve cleanly ({dFan.Message})");
-
-                // Security whitelist enforcement: reject arbitrary / unknown commands & non-whitelisted health IDs
-                var dReject1 = LinuxDaemonClient.Call("exec_shell", new { cmd = "id" });
-                var dReject2 = LinuxDaemonClient.Call("health_apply_fix", new { id = "rm-rf" });
-                Assert(!dReject1.Ok && !dReject2.Ok, "Daemon security whitelist rejected non-whitelisted commands cleanly");
-
-                // Systemd unit & udev rules generation check
-                string execStart = LinuxDaemonClient.BuildDaemonExecStart("/usr/local/bin/Electron", null, "/home/user", "user");
-                string unitText = LinuxDaemonClient.BuildSystemdUnit(execStart, "/home/user");
-                string udevText = LinuxDaemonClient.BuildUdevRules();
-                Assert(unitText.Contains("--daemon") && unitText.Contains("DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-daemon") && udevText.Contains("asus-armoury"),
-                    "Generated electron-daemon.service systemd unit & 99-electron-tuning.rules verified");
-
-                daemonCts.Cancel();
-                daemonTask.GetAwaiter().GetResult();
+                Assert(!File.Exists(testSock), "electron-daemon cleaned up Unix socket cleanly on shutdown");
             }
-            LinuxDaemonClient.SocketPath = prevSock;
-            LinuxDaemonClient.InvalidateCache();
-            Assert(!File.Exists(testSock), "electron-daemon cleaned up Unix socket cleanly on shutdown");
 
             // 13. Linux SOTA Smart Profile Advisor (Menu Load Gate, Empirical Kneedle Knee, Welch's t-test, Multi-Tier Proposals & Pareto Convergence)
             string diffTmp = Path.Combine(tmp, "diff_sota");
@@ -714,13 +717,14 @@ internal sealed class Program
             Assert(bfComp is { IsReady: true, ActiveGoal: "competitive" } && bfComp.CustomProposals.FirstOrDefault()?.Tier == "Comp Push",
                 "Linux SOTA Advisor auto-defaults Battlefield 6 to Competitive goal with Comp Push proposal");
 
-            // 14. v1.6–v1.7.2 Linux Engines (Silicon Auto-Calibrator, Auto-A/B Guard, Per-Game Extras, Modular HUD & 4-Pillar Health)
+            // 14. v1.6–v1.7.2 Linux Engines (Silicon Auto-Calibrator, Auto-A/B Guard, Per-Game Extras, Modular HUD, Corruption Recovery & Fuzz)
             string v17CfgDir = Path.Combine(tmp, "v17_cfg");
             var v17Store = new LinuxSettingsStore(v17CfgDir);
             var calSvc = new LinuxSiliconCalibratorService(gpu, v17Store, diffSvc);
             var calRes = calSvc.TryCalibrateFromExistingTelemetry();
-            Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz > 0 && calRes.KneeVoltageMv > 0,
-                $"LinuxSiliconCalibratorService calibrated from empirical knee ({calRes?.SiliconGrade}, +{calRes?.SafeMaxVfOffsetMhz} MHz, {calRes?.KneeVoltageMv} mV)");
+            // Note: gpu in selftest is AMD (negative mV undervolt offset, -85..-15 mV)
+            Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz <= -15 && calRes.SafeMaxVfOffsetMhz >= -85 && calRes.KneeVoltageMv > 0,
+                $"LinuxSiliconCalibratorService calibrated AMD GPU from empirical knee ({calRes?.SiliconGrade}, {calRes?.SafeMaxVfOffsetMhz} mV, Knee={calRes?.KneeVoltageMv} mV)");
 
             var autoAb = new LinuxAutoAbTesterService(diffSvc, v17Store, gpu, _ => (true, "ok"), (_, _, _) => { });
             var badAb = autoAb.Start("");
@@ -741,6 +745,48 @@ internal sealed class Program
             var legacyBarHud = new MangoHudSettings { ExpandedCard = false, HudLayout = "" };
             Assert(legacyCardHud.ResolvedLayout == "card" && legacyBarHud.ResolvedLayout == "bar",
                 "MangoHudSettings preserves legacy ExpandedCard -> card/bar backwards compatibility");
+
+            // Corrupted settings.json & profile-diff.json recovery
+            string corruptLinuxCfgDir = Path.Combine(tmp, "corrupt_linux_cfg");
+            Directory.CreateDirectory(corruptLinuxCfgDir);
+            File.WriteAllText(Path.Combine(corruptLinuxCfgDir, "settings.json"), "{ corrupted_json: [");
+            var recoveredCfg = new LinuxSettingsStore(corruptLinuxCfgDir);
+            Assert(recoveredCfg.Settings.MangoHud != null && recoveredCfg.Settings.PerGameExtras != null,
+                "LinuxSettingsStore recovers cleanly from corrupted settings.json");
+            File.WriteAllText(Path.Combine(corruptLinuxCfgDir, "profile-diff.json"), "NOT_JSON");
+            var recoveredLinuxDiff = new LinuxProfileDiffService(corruptLinuxCfgDir);
+            Assert(recoveredLinuxDiff.GetTrackedGameNames(1, 1).Count == 0,
+                "LinuxProfileDiffService recovers cleanly from corrupted profile-diff.json");
+
+            // 200-iteration chaotic telemetry fuzz test (Linux Advisor + Health Audit + Fan Curve)
+            var fuzzRng = new Random(2026);
+            bool linuxFuzzOk = true;
+            var healthAuditSvc = new LinuxHealthAuditService(gpu);
+            for (int f = 0; f < 200; f++)
+            {
+                int tc = fuzzRng.Next(-5, 115);
+                var snapFuzz = new LinuxTelemetrySnapshot
+                {
+                    GpuVendor = "AMD", GpuLoadPercent = fuzzRng.Next(0, 101), TempC = tc,
+                    HotspotTempC = fuzzRng.Next(-5, 130), PowerDrawW = fuzzRng.Next(0, 450),
+                    CoreClockMhz = fuzzRng.Next(0, 3100), VoltageMv = fuzzRng.Next(0, 1400),
+                    VramUsedMb = fuzzRng.Next(0, 24576), VramTotalMb = fuzzRng.Next(0, 24576),
+                    SupportsVfOffset = true,
+                };
+                try
+                {
+                    recoveredLinuxDiff.RecordSample("FuzzLinux", f % 2 == 0 ? "stock" : "balanced-uv", "Prof", snapFuzz, liveFps: fuzzRng.Next(0, 500), bypassSettle: true);
+                    int fan = gpu.EvaluateFanCurve(tc);
+                    if (fan < 0 || fan > 100) linuxFuzzOk = false;
+                    if (f % 20 == 0)
+                    {
+                        var hr = healthAuditSvc.RunAudit();
+                        if (hr.Score < 0 || hr.Score > 100 || hr.Pillars.Count != 4) linuxFuzzOk = false;
+                    }
+                }
+                catch { linuxFuzzOk = false; break; }
+            }
+            Assert(linuxFuzzOk, "200-iteration Linux chaotic telemetry fuzz test passed cleanly");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
