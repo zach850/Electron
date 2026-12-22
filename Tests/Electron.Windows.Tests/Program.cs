@@ -727,15 +727,17 @@ try
     cg2Store.Settings.CustomProfiles.Add(bfCustom);
     cg2Store.Save();
     using var cg2 = new AdaptiveCrashGuardService(cg2Store, nvml, () => "Battlefield 6", _ => { });
+    int expectedStep = nvml.IsNvidia ? 15 : 10;
+    int expectedVf = 120 - expectedStep;
     cg2.RecordCompletedGameSession("bf6", bfCustom.Id, bfCustom.Name, durationSeconds: 420, abnormalExit: false, activeCoreVfOverride: 120, activeMemOffsetOverride: 300);
     cg2.NotifyGameLaunched("Battlefield 6");
-    Assert(cg2.PendingSilentCrashPrompt != null && cg2.PendingSilentCrashPrompt.SuggestedCoreVf == 105 && cg2.PendingSilentCrashPrompt.SuggestedMemOffset == 200,
-        "Crash Guard v2 detects quick relaunch after short unproven exit and proposes -15 MHz / -100 VRAM step-back");
+    Assert(cg2.PendingSilentCrashPrompt != null && cg2.PendingSilentCrashPrompt.SuggestedCoreVf == expectedVf && cg2.PendingSilentCrashPrompt.SuggestedMemOffset == 200,
+        $"Crash Guard v2 detects quick relaunch after short unproven exit and proposes -{expectedStep} / -100 VRAM step-back");
     var stepRes = cg2.ApplyManualGameStepBack();
-    Assert(stepRes.Ok && bfCustom.CoreVfOffsetMhz == 105 && bfCustom.MemVfOffsetMhz == 200 &&
-           cg2.GetEffectiveSafeVfCeiling("Battlefield 6") == 105 && cg2.GetEffectiveSafeVfCeiling("Overwatch") == 135,
-        "Crash Guard v2 manual step-back updates custom profile & per-game ceiling (BF6=105, Overwatch=135)");
-    cg2.RecordCompletedGameSession("Battlefield 6", bfCustom.Id, bfCustom.Name, durationSeconds: 1860, abnormalExit: false, activeCoreVfOverride: 105, activeMemOffsetOverride: 200);
+    Assert(stepRes.Ok && bfCustom.CoreVfOffsetMhz == expectedVf && bfCustom.MemVfOffsetMhz == 200 &&
+           cg2.GetEffectiveSafeVfCeiling("Battlefield 6") == expectedVf && cg2.GetEffectiveSafeVfCeiling("Overwatch") == 135,
+        $"Crash Guard v2 manual step-back updates custom profile & per-game ceiling (BF6={expectedVf}, Overwatch=135)");
+    cg2.RecordCompletedGameSession("Battlefield 6", bfCustom.Id, bfCustom.Name, durationSeconds: 1860, abnormalExit: false, activeCoreVfOverride: expectedVf, activeMemOffsetOverride: 200);
     Assert(cg2.IsProfileProven("bf6", bfCustom.Id) && cg2.GetProvenMinutes("Battlefield 6", bfCustom.Id) >= 30,
         $"Crash Guard v2 awards Proven badge after >=30m crash-free gameplay ({cg2.GetProvenMinutes("bf6", bfCustom.Id)}m)");
 
