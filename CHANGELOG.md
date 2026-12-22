@@ -2,6 +2,20 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.8.0] — 2026-12-21
+### Added (Windows & Linux Parity)
+- **Crash Guard v2 — Non-TDR Silent Crash Detection, Per-Game V/F Ceilings & `✓ PROVEN` Badges:**
+  - Detects non-zero crash exits and quick crash-relaunches (<3 min after short exits on unproven undervolts) that happen before a Windows TDR triggers, surfacing a non-intrusive 1-click **`Step Back (-15 MHz / +10 mV)`** banner in **Games & Profiles** (never auto-penalizes intentional Alt+F4).
+  - Learns independent **per-game safe V/F ceilings** (e.g., tighter ceiling for sensitive DX12 Frostbite titles without lowering Overwatch/DX11 ceilings), automatically enforced by Smart Profile Advisor & Auto-A/B.
+  - Credits crash-free match minutes and awards green **`✓ PROVEN`** pills once a profile survives ≥30 minutes cleanly in a game.
+  - Clarifies deferred mid-game VRAM offsets (`VRAM +X MHz applies on next launch`) when switching custom profiles in-game.
+- **Fan Control Pro — Hysteresis (`0–6°C`) & Ramp-Up Delay (`0–8s`):** Shared `FanSmoothingState` for both GPU and PC/Case fan curves stops fan rev-hunting during brief CPU/GPU temperature spikes while bypassing ramp delay immediately at ≥82°C for hardware safety.
+- **Profile & Settings Backup / Restore (GPU-Model Safe):** 1-click **`Export Backup`** / **`Import Backup`** (`.json`) in Settings (Windows) and Custom Undervolt (Linux) with an automatic GPU-model mismatch guard that safely preserves fan curves, overlay settings & preset assignments while skipping raw hardware V/F offsets if restored on a different GPU.
+- **`Re-run A/B` UI Button:** Force a fresh interleaved 2×30s A/B test directly from the Profile Diff header while playing.
+
+### Verification
+- Expanded automated test coverage to **84 Windows assertions** (`Tests/Electron.Windows.Tests`) and **73 Linux assertions** (`--selftest`).
+
 ## [v1.7.5] — 2026-12-20
 ### Improved (Windows & Linux Parity)
 - **Plain-English Smart Profile Advisor Labels:** Replaced technical `PARETO` / `PARETO OPTIMAL` / `V/F Knee` badges and proposal wording with clear **`EFFICIENT`**, **`OPTIMAL`**, **`Optimal Tune`**, and **`Sweet Spot`** labels with hover tooltips explaining the exact speed-per-watt meaning.

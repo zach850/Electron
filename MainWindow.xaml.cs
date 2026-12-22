@@ -132,7 +132,14 @@ public partial class MainWindow : Window
             PopulateSmartUndervoltCards();
             RefreshWatchdogStatusLabel();
             RefreshCalibratorUi();
+            RenderProfileDiffCard(force: true);
             ShowToast(msg, isError: false);
+        });
+        _app.CrashGuard.SilentCrashPromptChanged += prompt => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshSilentCrashBanner();
+            if (prompt != null)
+                ShowToast($"⚠ {prompt.GameName} exited on {prompt.ProfileLabel} (+{prompt.OldCoreVf} MHz) — open Games tab to step back -15 MHz.", isError: true);
         });
         _app.Calibrator.StateChanged += () => Dispatcher.BeginInvoke(RefreshCalibratorUi);
         _app.Calibrator.CalibrationCompleted += res => Dispatcher.BeginInvoke(() =>
@@ -278,7 +285,14 @@ public partial class MainWindow : Window
         SliderFanLow.Value = fc.FanLowPct;
         SliderFanMid.Value = fc.FanMidPct;
         SliderFanHigh.Value = fc.FanHighPct;
+        if (SliderGpuHyst != null) SliderGpuHyst.Value = Math.Clamp(fc.HysteresisC, 0, 6);
+        if (SliderGpuRamp != null) SliderGpuRamp.Value = Math.Clamp(fc.RampDelaySeconds, 0, 8);
         UpdateFanLabels();
+        var pcCfg = _app.PcFans.Config;
+        if (SliderPcHyst != null) SliderPcHyst.Value = Math.Clamp(pcCfg.HysteresisC, 0, 6);
+        if (SliderPcRamp != null) SliderPcRamp.Value = Math.Clamp(pcCfg.RampDelaySeconds, 0, 8);
+        UpdatePcFanLabels();
+        RefreshSilentCrashBanner();
         HighlightGpuFanPreset();
 
         var pc = _app.PcFans.Config;
@@ -520,7 +534,7 @@ public partial class MainWindow : Window
         var rec = _app.ProfileDiff.EvaluateRecommendation(
             gpuRec,
             _app.Nvml.PowerMaxW,
-            _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz,
+            _app.CrashGuard.GetEffectiveSafeVfCeiling(game),
             _app.Store.Settings.AdaptiveGuard.LearnedSafeMaxMemOffsetMhz,
             _app.LatestTelemetry.SupportsVfOffset || _app.Nvml.IsNvidia,
             _app.Store.Settings.CustomProfiles,
@@ -529,6 +543,11 @@ public partial class MainWindow : Window
             drsFrameLimitFps: drsStatus.FrameRateLimitFps,
             monitorMaxHz: drsStatus.MonitorMaxHz,
             advisorGoal: _selectedAdvisorGoal);
+
+        if (BtnRerunAb != null)
+            BtnRerunAb.Visibility = !string.IsNullOrWhiteSpace(liveGame) && !_app.AutoAb.IsRunning
+                ? Visibility.Visible
+                : Visibility.Collapsed;
 
         ProfileDiffCard.Visibility = Visibility.Visible;
         TxtProfileDiffTitle.Text = rows.Count >= 2
@@ -596,6 +615,13 @@ public partial class MainWindow : Window
                 var pill = MakePill("EFFICIENT", Color.FromRgb(56, 189, 248), Color.FromRgb(14, 38, 56));
                 pill.ToolTip = "Best speed-per-watt trade-off — no other tested profile beat it on both clocks and power.";
                 titleLine.Children.Add(pill);
+            }
+            int provenMins = _app.CrashGuard.GetProvenMinutes(game, r.ProfileId);
+            if (provenMins >= AdaptiveCrashGuardService.ProvenThresholdMinutes)
+            {
+                var pPill = MakePill($"✓ PROVEN {provenMins}m", Color.FromRgb(52, 211, 153), Color.FromRgb(11, 38, 32));
+                pPill.ToolTip = $"Survived {provenMins} minutes of crash-free active gameplay in {game}.";
+                titleLine.Children.Add(pPill);
             }
             if (r.ThermalThrottlePct >= 10)
                 titleLine.Children.Add(MakePill($"THERMAL {r.ThermalThrottlePct}%", Color.FromRgb(251, 113, 133), Color.FromRgb(54, 15, 25)));
@@ -2358,6 +2384,45 @@ public partial class MainWindow : Window
         try { Process.Start("explorer.exe", _app.Store.DataDirectory); } catch { }
     }
 
+    private void BtnExportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export Electron Backup",
+            Filter = "Electron Backup (*.json)|*.json",
+            FileName = $"electron-backup-{DateTime.Now:yyyy-MM-dd}.json",
+        };
+        if (dlg.ShowDialog() != true) return;
+        var res = _app.Store.ExportBackup(dlg.FileName, _app.LatestTelemetry.GpuName);
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void BtnImportBackup_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Import Electron Backup",
+            Filter = "Electron Backup (*.json)|*.json|All Files (*.*)|*.*",
+        };
+        if (dlg.ShowDialog() != true) return;
+        var res = _app.Store.ImportBackup(dlg.FileName, _app.LatestTelemetry.GpuName);
+        if (res.Ok)
+        {
+            _initializing = true;
+            _app.Nvml.FanCurve.HysteresisC = _app.Store.Settings.FanCurve.HysteresisC;
+            _app.Nvml.FanCurve.RampDelaySeconds = _app.Store.Settings.FanCurve.RampDelaySeconds;
+            _app.PcFans.Config.HysteresisC = _app.Store.Settings.PcFans.HysteresisC;
+            _app.PcFans.Config.RampDelaySeconds = _app.Store.Settings.PcFans.RampDelaySeconds;
+            LoadSettingsIntoUi();
+            _initializing = false;
+            _app.ApplyOverlayConfig();
+            PopulateSmartUndervoltCards();
+            RenderGamesList();
+            RefreshWatchdogStatusLabel();
+        }
+        ShowToast(res.Message, !res.Ok);
+    }
+
     private void BtnOpenGithub_Click(object sender, RoutedEventArgs e)
     {
         try { Process.Start(new ProcessStartInfo { FileName = "https://github.com/zach850/Electron", UseShellExecute = true }); } catch { }
@@ -2783,10 +2848,46 @@ public partial class MainWindow : Window
     {
         var sp = _app.Store.Settings.StartupProfile;
         var g = _app.Store.Settings.AdaptiveGuard;
-        string learned = g.LearnedSafeMaxVfOffsetMhz > 0 ? $" • Learned Safe Max: +{g.LearnedSafeMaxVfOffsetMhz} MHz" : "";
+        string learned = g.LearnedSafeMaxVfOffsetMhz > 0 ? $" • Global Safe Max: +{g.LearnedSafeMaxVfOffsetMhz} MHz" : "";
+        string perGame = g.PerGameSafeMaxVfOffsetMhz.Count > 0
+            ? " • Per-Game Ceilings: " + string.Join(", ", g.PerGameSafeMaxVfOffsetMhz.Select(kv => $"{kv.Key} +{kv.Value} MHz"))
+            : "";
         TxtWatchdogStatus.Text = !string.IsNullOrEmpty(g.LastAdjustmentNote)
-            ? g.LastAdjustmentNote
-            : $"Startup profile: {sp.SavedLabel}{learned}";
+            ? $"{g.LastAdjustmentNote}{perGame}"
+            : $"Startup profile: {sp.SavedLabel}{learned}{perGame}";
+    }
+
+    private void RefreshSilentCrashBanner()
+    {
+        if (SilentCrashBanner == null) return;
+        var p = _app.CrashGuard.PendingSilentCrashPrompt;
+        if (p == null)
+        {
+            SilentCrashBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        SilentCrashBanner.Visibility = Visibility.Visible;
+        TxtSilentCrashTitle.Text = $"{p.GameName} closed unexpectedly on {p.ProfileLabel}";
+        string memPart = p.OldMemOffset > p.SuggestedMemOffset ? $" & VRAM +{p.OldMemOffset}→+{p.SuggestedMemOffset} MHz" : "";
+        TxtSilentCrashDetail.Text = $"{p.Reason}. Step back Core V/F +{p.OldCoreVf}→+{p.SuggestedCoreVf} MHz{memPart} for {p.GameName}?";
+        BtnSilentCrashStepBack.Content = $"Step Back (+{p.SuggestedCoreVf} MHz)";
+    }
+
+    private void BtnSilentCrashStepBack_Click(object sender, RoutedEventArgs e)
+    {
+        var res = _app.CrashGuard.ApplyManualGameStepBack();
+        RefreshSilentCrashBanner();
+        PopulateSmartUndervoltCards();
+        RenderGamesList();
+        RenderProfileDiffCard(force: true);
+        RefreshWatchdogStatusLabel();
+        ShowToast(res.Message, !res.Ok);
+    }
+
+    private void BtnSilentCrashDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _app.CrashGuard.DismissSilentCrashPrompt();
+        RefreshSilentCrashBanner();
     }
 
     private void ChkAdaptiveGuard_Changed(object sender, RoutedEventArgs e)
@@ -3137,12 +3238,38 @@ public partial class MainWindow : Window
         }
     }
 
+    private void GpuFanSmoothing_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (SliderGpuHyst == null || SliderGpuRamp == null) return;
+        if (LblGpuHyst != null) LblGpuHyst.Text = $"Hysteresis: {(int)SliderGpuHyst.Value}°C";
+        if (LblGpuRamp != null) LblGpuRamp.Text = $"Ramp Delay: {(int)SliderGpuRamp.Value}s";
+        if (_initializing) return;
+        _app.Nvml.FanCurve.HysteresisC = (int)SliderGpuHyst.Value;
+        _app.Nvml.FanCurve.RampDelaySeconds = (int)SliderGpuRamp.Value;
+        _app.Store.Settings.FanCurve.HysteresisC = _app.Nvml.FanCurve.HysteresisC;
+        _app.Store.Settings.FanCurve.RampDelaySeconds = _app.Nvml.FanCurve.RampDelaySeconds;
+        _app.Store.Save();
+    }
+
+    private void PcFanSmoothing_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (SliderPcHyst == null || SliderPcRamp == null) return;
+        if (LblPcHyst != null) LblPcHyst.Text = $"Hysteresis: {(int)SliderPcHyst.Value}°C";
+        if (LblPcRamp != null) LblPcRamp.Text = $"Ramp Delay: {(int)SliderPcRamp.Value}s";
+        if (_initializing) return;
+        _app.PcFans.Config.HysteresisC = (int)SliderPcHyst.Value;
+        _app.PcFans.Config.RampDelaySeconds = (int)SliderPcRamp.Value;
+        SyncPcFanConfigToStore();
+    }
+
     private void UpdateFanLabels()
     {
         var fc = _app.Nvml.FanCurve;
         if (LblFanLow != null) LblFanLow.Text = $"Low ({fc.TempLowC}°C → {fc.FanLowPct}%)";
         if (LblFanMid != null) LblFanMid.Text = $"Gaming ({fc.TempMidC}°C → {fc.FanMidPct}%)";
         if (LblFanHigh != null) LblFanHigh.Text = $"Heavy ({fc.TempHighC}°C → {fc.FanHighPct}%)";
+        if (LblGpuHyst != null) LblGpuHyst.Text = $"Hysteresis: {fc.HysteresisC}°C";
+        if (LblGpuRamp != null) LblGpuRamp.Text = $"Ramp Delay: {fc.RampDelaySeconds}s";
     }
 
     // ==================== PC & CASE FANS (MOTHERBOARD SUPER I/O) ====================
@@ -3366,6 +3493,8 @@ public partial class MainWindow : Window
         if (LblPcFanLow != null) LblPcFanLow.Text = $"Low ({pc.TempLowC}°C → {lo}%)";
         if (LblPcFanMid != null) LblPcFanMid.Text = $"Gaming ({pc.TempMidC}°C → {md}%)";
         if (LblPcFanHigh != null) LblPcFanHigh.Text = $"Heavy ({pc.TempHighC}°C → {hi}%)";
+        if (LblPcHyst != null) LblPcHyst.Text = $"Hysteresis: {pc.HysteresisC}°C";
+        if (LblPcRamp != null) LblPcRamp.Text = $"Ramp Delay: {pc.RampDelaySeconds}s";
     }
 
     private void SyncPcFanConfigToStore()
@@ -3380,6 +3509,8 @@ public partial class MainWindow : Window
         dst.FanMidPct = src.FanMidPct;
         dst.TempHighC = src.TempHighC;
         dst.FanHighPct = src.FanHighPct;
+        dst.HysteresisC = src.HysteresisC;
+        dst.RampDelaySeconds = src.RampDelaySeconds;
         dst.EnabledChannels = new List<string>(src.EnabledChannels);
         dst.ChannelOverrides = new Dictionary<string, PcFanChannelOverride>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in src.ChannelOverrides)
@@ -3731,6 +3862,23 @@ public partial class MainWindow : Window
         StylePill(BtnMetricCpu, ov.ShowCpu, green);
         StylePill(BtnMetricVram, ov.ShowVram, green);
         StylePill(BtnMetricProfile, ov.ShowProfile, green);
+    }
+
+    private void BtnRerunAb_Click(object sender, RoutedEventArgs e)
+    {
+        if (_app.AutoAb.IsRunning)
+        {
+            _app.AutoAb.Cancel();
+            ShowToast("Auto-A/B test cancelled.");
+            RefreshFocusLiveStatus();
+            return;
+        }
+        string? liveGame = !string.IsNullOrWhiteSpace(_app.ActiveGame?.Name)
+            ? _app.ActiveGame!.Name
+            : _app.FocusMode.ActiveGameName;
+        var res = _app.AutoAb.Start(liveGame ?? "", _selectedAdvisorGoal, forceRetest: true);
+        ShowToast(res.Message, !res.Ok);
+        RefreshFocusLiveStatus();
     }
 
     private void BtnAutoAb_Click(object sender, RoutedEventArgs e)

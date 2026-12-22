@@ -29,10 +29,12 @@ public sealed class PcFanService : IDisposable
         public int LastPct;
         public int LastWrittenPct = -1;
         public bool WasSoftwareControlled;
+        public FanSmoothingState Smoother = new();
     }
 
     private readonly object _lock = new();
     private readonly CpuSensorService _cpuSensors;
+    private readonly FanSmoothingState _sharedSmoother = new();
     private Computer? _computer;
     private readonly List<IHardware> _hardwareNodes = new();
     private readonly List<ChannelBinding> _channels = new();
@@ -465,7 +467,11 @@ public sealed class PcFanService : IDisposable
             }
 
             int cpuInt = cpuTempValid ? (int)Math.Round(cpuTempC) : gpuTempC;
-            int sharedEffTemp = ResolveTemp(Config.TempSource, gpuTempC, cpuInt);
+            int rawSharedTemp = ResolveTemp(Config.TempSource, gpuTempC, cpuInt);
+            if (forceApply) _sharedSmoother.Reset();
+            int sharedEffTemp = forceApply
+                ? rawSharedTemp
+                : _sharedSmoother.ResolveEffectiveTemp(rawSharedTemp, Config.HysteresisC, Config.RampDelaySeconds);
             LastEffectiveTempC = sharedEffTemp;
             int sharedTargetPct = EvaluateCurve(sharedEffTemp);
             LastTargetPct = sharedTargetPct;
@@ -487,7 +493,11 @@ public sealed class PcFanService : IDisposable
                         }
                         else if (ov.Mode == "custom-curve")
                         {
-                            int chTemp = ResolveTemp(ov.TempSource, gpuTempC, cpuInt);
+                            int rawChTemp = ResolveTemp(ov.TempSource, gpuTempC, cpuInt);
+                            if (forceApply) c.Smoother.Reset();
+                            int chTemp = forceApply
+                                ? rawChTemp
+                                : c.Smoother.ResolveEffectiveTemp(rawChTemp, Config.HysteresisC, Config.RampDelaySeconds);
                             targetPct = EvaluateCurvePoints(chTemp, ov.FanLowPct, ov.FanMidPct, ov.FanHighPct);
                         }
                     }

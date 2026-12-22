@@ -13,6 +13,18 @@ namespace ElectronLinux.Services;
 /// </summary>
 public sealed class LinuxPerGameProfileService
 {
+    public const int ProvenThresholdMinutes = 30;
+
+    public sealed class LinuxSilentCrashPrompt
+    {
+        public string GameName { get; init; } = "";
+        public string ProfileId { get; init; } = "";
+        public string ProfileLabel { get; init; } = "";
+        public int OldCoreVf { get; init; }
+        public int SuggestedCoreVf { get; init; }
+        public string Reason { get; init; } = "";
+    }
+
     private readonly LinuxGpuService _gpu;
     private readonly LinuxSettingsStore _store;
     private readonly Action<string>? _onProfileApplied;
@@ -24,6 +36,7 @@ public sealed class LinuxPerGameProfileService
     private string _preGameProfileId = "stock";
     private bool _appliedFanPreset;
     private FanCurveConfig? _savedFanCurve;
+    private (string Game, string ProfileId, string ProfileLabel, int CoreVf, DateTime ExitedAtUtc)? _recentUnprovenExit;
 
     // Lightweight Post-Match Telemetry Card accumulator (zero extra timers!)
     private DateTime _sessionStartedAt;
@@ -32,9 +45,11 @@ public sealed class LinuxPerGameProfileService
     public bool IsSessionActive => !string.IsNullOrEmpty(_activeGameKey);
     public string? ActiveGameName => _activeGameName;
     public string? ActiveProfileId => _activeProfileId;
+    public LinuxSilentCrashPrompt? PendingSilentCrashPrompt { get; private set; }
 
     public event Action<string>? ProfileAutoApplied;
     public event Action? SessionsChanged;
+    public event Action<LinuxSilentCrashPrompt?>? SilentCrashPromptChanged;
 
     public LinuxPerGameProfileService(LinuxGpuService gpu, LinuxSettingsStore store, Action<string>? onProfileApplied = null)
     {
@@ -188,11 +203,16 @@ public sealed class LinuxPerGameProfileService
                 _activeProfileId = targetProf;
                 _sessionStartedAt = DateTime.Now;
                 _sessionSamples.Clear();
+                CheckQuickRelaunchSilentCrash(matched.Name);
             }
         }
         else if (IsSessionActive)
         {
+            int endedDurSec = Math.Max(1, (int)(DateTime.Now - _sessionStartedAt).TotalSeconds);
+            string endedName = _activeGameName ?? "";
+            string endedProf = _activeProfileId ?? "stock";
             SaveCompletedSession();
+            RecordSessionStability(endedName, endedProf, endedDurSec);
             // Game exited -> cleanly revert to pre-game profile & fan curve
             ApplyProfileById(_preGameProfileId);
             if (_appliedFanPreset && _savedFanCurve != null && LinuxEnvironment.IsRoot())
@@ -209,6 +229,132 @@ public sealed class LinuxPerGameProfileService
             _activeGameName = null;
             _activeProfileId = null;
         }
+    }
+
+    public static string ProvenKey(string gameName, string profileId) =>
+        $"{LinuxProfileDiffService.CanonicalizeGameName(gameName)}|{profileId.Trim().ToLowerInvariant()}";
+
+    public int GetProvenMinutes(string? gameName, string? profileId)
+    {
+        if (string.IsNullOrWhiteSpace(gameName) || string.IsNullOrWhiteSpace(profileId)) return 0;
+        return _store.Settings.AdaptiveGuard.PerGameProvenMinutes.TryGetValue(ProvenKey(gameName, profileId), out int m) ? m : 0;
+    }
+
+    public bool IsProfileProven(string? gameName, string? profileId) =>
+        GetProvenMinutes(gameName, profileId) >= ProvenThresholdMinutes;
+
+    public int GetEffectiveSafeVfCeiling(string? gameName = null)
+    {
+        var guard = _store.Settings.AdaptiveGuard;
+        int globalCap = guard.LearnedSafeMaxVfOffsetMhz;
+        int gameCap = 0;
+        if (!string.IsNullOrWhiteSpace(gameName))
+        {
+            string canon = LinuxProfileDiffService.CanonicalizeGameName(gameName);
+            if (!string.IsNullOrWhiteSpace(canon))
+                guard.PerGameSafeMaxVfOffsetMhz.TryGetValue(canon, out gameCap);
+        }
+        if (globalCap != 0 && gameCap != 0)
+            return Math.Abs(gameCap) < Math.Abs(globalCap) ? gameCap : globalCap;
+        return gameCap != 0 ? gameCap : globalCap;
+    }
+
+    private void CheckQuickRelaunchSilentCrash(string gameName)
+    {
+        if (!_store.Settings.AdaptiveGuard.Enabled || _recentUnprovenExit == null) return;
+        string canon = LinuxProfileDiffService.CanonicalizeGameName(gameName);
+        var prev = _recentUnprovenExit.Value;
+        if (prev.Game.Equals(canon, StringComparison.OrdinalIgnoreCase) &&
+            (DateTime.UtcNow - prev.ExitedAtUtc).TotalSeconds <= 180)
+        {
+            _recentUnprovenExit = null;
+            bool isAmd = _gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+            int suggested = isAmd ? Math.Min(0, prev.CoreVf + 10) : Math.Max(0, prev.CoreVf - 15);
+            PendingSilentCrashPrompt = new LinuxSilentCrashPrompt
+            {
+                GameName = canon,
+                ProfileId = prev.ProfileId,
+                ProfileLabel = prev.ProfileLabel,
+                OldCoreVf = prev.CoreVf,
+                SuggestedCoreVf = suggested,
+                Reason = "Quick relaunch after short match on unproven undervolt",
+            };
+            SilentCrashPromptChanged?.Invoke(PendingSilentCrashPrompt);
+        }
+    }
+
+    public void RecordSessionStability(string gameName, string profileId, int durationSeconds, bool abnormalExit = false)
+    {
+        string canon = LinuxProfileDiffService.CanonicalizeGameName(gameName);
+        if (string.IsNullOrWhiteSpace(canon)) return;
+        int mins = durationSeconds / 60;
+        if (!abnormalExit && mins >= 5)
+        {
+            string key = ProvenKey(canon, profileId);
+            var map = _store.Settings.AdaptiveGuard.PerGameProvenMinutes;
+            map[key] = (map.TryGetValue(key, out int prev) ? prev : 0) + mins;
+            _store.Save();
+        }
+
+        if (!_store.Settings.AdaptiveGuard.Enabled) return;
+        var custom = _store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(profileId, StringComparison.OrdinalIgnoreCase));
+        int coreVf = custom?.CoreVfOffsetMhz ?? 0;
+        if (coreVf == 0) return;
+
+        string label = custom?.Name ?? profileId;
+        if (abnormalExit && durationSeconds >= 20)
+        {
+            bool isAmd = _gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+            PendingSilentCrashPrompt = new LinuxSilentCrashPrompt
+            {
+                GameName = canon,
+                ProfileId = profileId,
+                ProfileLabel = label,
+                OldCoreVf = coreVf,
+                SuggestedCoreVf = isAmd ? Math.Min(0, coreVf + 10) : Math.Max(0, coreVf - 15),
+                Reason = "Game exited unexpectedly while running unproven undervolt",
+            };
+            SilentCrashPromptChanged?.Invoke(PendingSilentCrashPrompt);
+        }
+        else if (!abnormalExit && durationSeconds is >= 60 and <= 1200 && !IsProfileProven(canon, profileId))
+        {
+            _recentUnprovenExit = (canon, profileId, label, coreVf, DateTime.UtcNow);
+        }
+    }
+
+    public void DismissSilentCrashPrompt()
+    {
+        PendingSilentCrashPrompt = null;
+        SilentCrashPromptChanged?.Invoke(null);
+    }
+
+    public (bool Ok, string Message) ApplyManualGameStepBack(LinuxSilentCrashPrompt? prompt = null)
+    {
+        var p = prompt ?? PendingSilentCrashPrompt;
+        if (p == null) return (false, "No pending crash prompt.");
+
+        string canon = LinuxProfileDiffService.CanonicalizeGameName(p.GameName);
+        var guard = _store.Settings.AdaptiveGuard;
+        if (!string.IsNullOrWhiteSpace(canon))
+            guard.PerGameSafeMaxVfOffsetMhz[canon] = p.SuggestedCoreVf;
+
+        var custom = _store.Settings.CustomProfiles.FirstOrDefault(c => c.Id.Equals(p.ProfileId, StringComparison.OrdinalIgnoreCase));
+        if (custom != null) custom.CoreVfOffsetMhz = p.SuggestedCoreVf;
+
+        guard.TotalAutoAdjustments++;
+        bool isAmd = _gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+        string unit = isAmd ? "mV" : "MHz";
+        string note = $"Stepped back {canon} ({p.ProfileLabel}): {p.OldCoreVf:+#;-#;0}→{p.SuggestedCoreVf:+#;-#;0} {unit}.";
+        guard.LastAdjustmentNote = $"{DateTime.Now:MMM d, h:mm tt} — {note}";
+        _store.Save();
+
+        if (!string.IsNullOrWhiteSpace(_activeGameName) &&
+            LinuxProfileDiffService.CanonicalizeGameName(_activeGameName).Equals(canon, StringComparison.OrdinalIgnoreCase))
+            ApplyProfileById(p.ProfileId);
+
+        PendingSilentCrashPrompt = null;
+        SilentCrashPromptChanged?.Invoke(null);
+        return (true, note);
     }
 
     private void SaveCompletedSession()

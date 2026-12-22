@@ -248,6 +248,7 @@ public sealed class NvmlService : IDisposable
     private ulong _prevUser;
     private bool _hasCpuSample;
     private int _lastAppliedFanPct = -1;
+    private readonly FanSmoothingState _fanSmoother = new();
     private int _currentCoreVfMhz;
     private int _currentMemVfMhz;
     private int _currentClockCapMhz;
@@ -559,7 +560,8 @@ public sealed class NvmlService : IDisposable
                 var fpsFallback = fpsMonitor?.GetLatest(preferredExe, r.GpuLoadPercent) ?? default;
                 if (FanCurve.Enabled && _fallbackBackend.SupportsFanCurve && r.TempC > 0)
                 {
-                    int targetFan = EvaluateFanCurve(r.TempC);
+                    int effTemp = _fanSmoother.ResolveEffectiveTemp(r.TempC, FanCurve.HysteresisC, FanCurve.RampDelaySeconds);
+                    int targetFan = EvaluateFanCurve(effTemp);
                     if (Math.Abs(targetFan - _lastAppliedFanPct) >= 2 && _fallbackBackend.SetFanPercent(targetFan))
                         _lastAppliedFanPct = targetFan;
                 }
@@ -689,10 +691,11 @@ public sealed class NvmlService : IDisposable
         int coreVfOff = _cachedCoreVfOff;
         int memVfOff = _cachedMemVfOff;
 
-        // Apply active custom fan curve smoothly when enabled
+        // Apply active custom fan curve smoothly (with hysteresis & ramp delay) when enabled
         if (FanCurve.Enabled)
         {
-            int targetFan = EvaluateFanCurve((int)temp);
+            int effTemp = _fanSmoother.ResolveEffectiveTemp((int)temp, FanCurve.HysteresisC, FanCurve.RampDelaySeconds);
+            int targetFan = EvaluateFanCurve(effTemp);
             if (Math.Abs(targetFan - _lastAppliedFanPct) >= 2)
             {
                 if (SetFanSpeedInternal(targetFan))

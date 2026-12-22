@@ -92,6 +92,7 @@ public sealed class LinuxGpuService : IDisposable
 
     public FanCurveConfig FanCurve { get; } = new();
     private int _lastAppliedFanPct = -1;
+    private readonly FanSmoothingState _fanSmoother = new();
     private int _activeVfOffsetMhz;
     private int _activeMemOffsetMhz;
     private int _activeClockCapMhz;
@@ -630,7 +631,8 @@ public sealed class LinuxGpuService : IDisposable
     private void TickGpuFanCurve(int tempC)
     {
         if (!FanCurve.Enabled || !LinuxEnvironment.IsRoot() || tempC <= 0) return;
-        int target = Math.Clamp(EvaluateFanCurve(tempC), 25, 100);
+        int effTemp = _fanSmoother.ResolveEffectiveTemp(tempC, FanCurve.HysteresisC, FanCurve.RampDelaySeconds);
+        int target = Math.Clamp(EvaluateFanCurve(effTemp), 25, 100);
         if (_lastAppliedFanPct >= 0 && Math.Abs(target - _lastAppliedFanPct) < 2) return;
         _lastAppliedFanPct = target;
 

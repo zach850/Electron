@@ -162,6 +162,8 @@ public sealed class AutoAbTesterService
             return null;
 
         int guardVf = _store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz;
+        if (_store.Settings.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz.TryGetValue(canonicalGame, out int perGameVf) && perGameVf > 0)
+            guardVf = guardVf > 0 ? Math.Min(guardVf, perGameVf) : perGameVf;
         int safeCeiling = guardVf > 0 ? Math.Min(cal.SafeMaxVfOffsetMhz, guardVf) : cal.SafeMaxVfOffsetMhz;
         int targetVf = (int)(Math.Round(Math.Clamp(safeCeiling - 15, 30, 210) / 15.0) * 15);
 
@@ -274,10 +276,13 @@ public sealed class AutoAbTesterService
         _running = false;
         var gpuRec = _nvml.GetSmartUndervoltRecommendation();
         var (lowLatency, frameLimit, monitorHz) = _getLatencyContext?.Invoke() ?? (false, 0u, 0);
+        int effectiveVfCap = _store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz;
+        if (_store.Settings.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz.TryGetValue(_targetGame, out int gameCap) && gameCap > 0)
+            effectiveVfCap = effectiveVfCap > 0 ? Math.Min(effectiveVfCap, gameCap) : gameCap;
         var rec = _profileDiff.EvaluateRecommendation(
             gpuRec,
             _nvml.PowerMaxW,
-            _store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz,
+            effectiveVfCap,
             _store.Settings.AdaptiveGuard.LearnedSafeMaxMemOffsetMhz,
             _nvml.IsNvidia,
             _store.Settings.CustomProfiles,

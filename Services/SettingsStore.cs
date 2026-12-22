@@ -24,6 +24,15 @@ public sealed class PersistedSettings
     public SiliconCalibrationResult SiliconCalibration { get; set; } = new();
 }
 
+public sealed class SettingsBackupEnvelope
+{
+    public int FormatVersion { get; set; } = 1;
+    public string Platform { get; set; } = "windows";
+    public string SourceGpuName { get; set; } = "";
+    public DateTime ExportedAtUtc { get; set; } = DateTime.UtcNow;
+    public PersistedSettings Settings { get; set; } = new();
+}
+
 public sealed class SettingsStore
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
@@ -73,6 +82,16 @@ public sealed class SettingsStore
                         : new Dictionary<string, PcFanChannelOverride>(StringComparer.OrdinalIgnoreCase);
                     parsed.StartupProfile ??= new StartupProfileConfig();
                     parsed.AdaptiveGuard ??= new AdaptiveGuardConfig();
+                    parsed.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz = parsed.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz != null
+                        ? new Dictionary<string, int>(parsed.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    parsed.AdaptiveGuard.PerGameProvenMinutes = parsed.AdaptiveGuard.PerGameProvenMinutes != null
+                        ? new Dictionary<string, int>(parsed.AdaptiveGuard.PerGameProvenMinutes, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    parsed.FanCurve.HysteresisC = Math.Clamp(parsed.FanCurve.HysteresisC, 0, 6);
+                    parsed.FanCurve.RampDelaySeconds = Math.Clamp(parsed.FanCurve.RampDelaySeconds, 0, 8);
+                    parsed.PcFans.HysteresisC = Math.Clamp(parsed.PcFans.HysteresisC, 0, 6);
+                    parsed.PcFans.RampDelaySeconds = Math.Clamp(parsed.PcFans.RampDelaySeconds, 0, 8);
                     parsed.CustomProfiles ??= new List<CustomGpuProfile>();
                     parsed.PerGameProfiles = parsed.PerGameProfiles != null
                         ? new Dictionary<string, string>(parsed.PerGameProfiles, StringComparer.OrdinalIgnoreCase)
@@ -98,5 +117,117 @@ public sealed class SettingsStore
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
         }
         catch { }
+    }
+
+    public (bool Ok, string Message) ExportBackup(string filePath, string gpuName)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+                return (false, "Invalid export path.");
+            var env = new SettingsBackupEnvelope
+            {
+                FormatVersion = 1,
+                Platform = "windows",
+                SourceGpuName = (gpuName ?? "").Trim(),
+                ExportedAtUtc = DateTime.UtcNow,
+                Settings = Settings,
+            };
+            File.WriteAllText(filePath, JsonSerializer.Serialize(env, JsonOpts));
+            return (true, $"Backup exported ({Settings.CustomProfiles.Count} custom profile(s), {Settings.PerGameProfiles.Count} game assignment(s)).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Export failed: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, bool GpuMismatch, string Message) ImportBackup(string filePath, string currentGpuName)
+    {
+        try
+        {
+            if (!File.Exists(filePath))
+                return (false, false, "Backup file not found.");
+            string json = File.ReadAllText(filePath);
+            var env = JsonSerializer.Deserialize<SettingsBackupEnvelope>(json);
+            PersistedSettings? incoming = env?.Settings;
+            string sourceGpu = env?.SourceGpuName ?? "";
+
+            // Also accept raw settings.json files seamlessly
+            if (incoming == null || (env?.FormatVersion == 0 && !json.Contains("\"Settings\"", StringComparison.OrdinalIgnoreCase)))
+                incoming = JsonSerializer.Deserialize<PersistedSettings>(json);
+            if (incoming == null)
+                return (false, false, "Backup file is empty or unreadable.");
+
+            bool gpuMismatch = !string.IsNullOrWhiteSpace(sourceGpu) &&
+                               !string.IsNullOrWhiteSpace(currentGpuName) &&
+                               !currentGpuName.Contains("Detecting", StringComparison.OrdinalIgnoreCase) &&
+                               !sourceGpu.Equals(currentGpuName.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            // Always import GPU-safe preferences: Overlay, Focus, Fan Curves (with hysteresis), Per-Game Extras
+            if (incoming.Overlay != null) Settings.Overlay = incoming.Overlay;
+            if (incoming.Focus != null) Settings.Focus = incoming.Focus;
+            if (incoming.FanCurve != null)
+            {
+                incoming.FanCurve.HysteresisC = Math.Clamp(incoming.FanCurve.HysteresisC, 0, 6);
+                incoming.FanCurve.RampDelaySeconds = Math.Clamp(incoming.FanCurve.RampDelaySeconds, 0, 8);
+                Settings.FanCurve = incoming.FanCurve;
+            }
+            if (incoming.PcFans != null)
+            {
+                incoming.PcFans.HysteresisC = Math.Clamp(incoming.PcFans.HysteresisC, 0, 6);
+                incoming.PcFans.RampDelaySeconds = Math.Clamp(incoming.PcFans.RampDelaySeconds, 0, 8);
+                Settings.PcFans = incoming.PcFans;
+            }
+            if (incoming.PerGameExtras != null)
+                Settings.PerGameExtras = new Dictionary<string, PerGameExtraSettings>(incoming.PerGameExtras, StringComparer.OrdinalIgnoreCase);
+
+            int importedCustoms = 0;
+            int importedGames = 0;
+            if (gpuMismatch)
+            {
+                // Safety guard: never copy raw V/F mV/MHz offsets from a different GPU model!
+                if (incoming.PerGameProfiles != null)
+                {
+                    Settings.PerGameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var kv in incoming.PerGameProfiles)
+                    {
+                        if (!kv.Value.StartsWith("custom-", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Settings.PerGameProfiles[kv.Key] = kv.Value;
+                            importedGames++;
+                        }
+                    }
+                }
+                Save();
+                return (true, true, $"Imported safe settings & {importedGames} preset game assignments (skipped hardware V/F offsets because backup GPU '{sourceGpu}' differs from '{currentGpuName}').");
+            }
+
+            if (incoming.CustomProfiles != null)
+            {
+                Settings.CustomProfiles = incoming.CustomProfiles;
+                importedCustoms = incoming.CustomProfiles.Count;
+            }
+            if (incoming.PerGameProfiles != null)
+            {
+                Settings.PerGameProfiles = new Dictionary<string, string>(incoming.PerGameProfiles, StringComparer.OrdinalIgnoreCase);
+                importedGames = Settings.PerGameProfiles.Count;
+            }
+            if (incoming.AdaptiveGuard != null)
+            {
+                incoming.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                incoming.AdaptiveGuard.PerGameProvenMinutes ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                Settings.AdaptiveGuard = incoming.AdaptiveGuard;
+            }
+            if (incoming.SiliconCalibration != null)
+                Settings.SiliconCalibration = incoming.SiliconCalibration;
+
+            Save();
+            return (true, false, $"Restored backup ({importedCustoms} custom profile(s), {importedGames} game assignment(s), fan curves & overlay).");
+        }
+        catch (Exception ex)
+        {
+            return (false, false, $"Import failed: {ex.Message}");
+        }
     }
 }

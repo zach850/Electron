@@ -27,6 +27,10 @@ public sealed class FocusModeService : IDisposable
     private FocusModeConfig _config;
     private string? _activeGameName;
     private string? _activeExeName;
+    private string _activeProfileId = "stock";
+    private string _activeProfileLabel = "Stock";
+    private DateTime _sessionStartedUtc = DateTime.MinValue;
+    private Process? _watchedProcess;
     private string? _savedPowerPlanGuid;
     private bool _appliedGpuProfile;
     private bool _appliedFanPreset;
@@ -37,6 +41,8 @@ public sealed class FocusModeService : IDisposable
     private readonly List<string> _lastActions = new();
 
     public event Action? StateChanged;
+    public event Action<string>? GameSessionStarted;
+    public event Action<string, string, string, int, bool>? GameSessionEnded;
 
     public bool IsSessionActive => !string.IsNullOrEmpty(_activeExeName);
     public string? ActiveGameName => _activeGameName;
@@ -125,7 +131,6 @@ public sealed class FocusModeService : IDisposable
         if (matched != null && !IsSessionActive)
         {
             EngageSession(matched);
-            matched.Dispose();
         }
         else if (matched == null && IsSessionActive)
         {
@@ -139,8 +144,13 @@ public sealed class FocusModeService : IDisposable
 
     private void EngageSession(Process proc)
     {
+        _watchedProcess?.Dispose();
+        _watchedProcess = proc;
+        _sessionStartedUtc = DateTime.UtcNow;
         _activeExeName = proc.ProcessName + ".exe";
         _activeGameName = proc.ProcessName;
+        _activeProfileId = "stock";
+        _activeProfileLabel = "Stock";
         _lastActions.Clear();
 
         if (_config.AutoSwitchPowerPlan)
@@ -187,6 +197,8 @@ public sealed class FocusModeService : IDisposable
                 if (cRes.Ok)
                 {
                     _appliedGpuProfile = true;
+                    _activeProfileId = custom.Id;
+                    _activeProfileLabel = custom.Name;
                     profLabel = custom.Name;
                     _lastActions.Add($"GPU Profile → {custom.Name}");
                     _onProfileApplied?.Invoke(custom.Id);
@@ -199,7 +211,9 @@ public sealed class FocusModeService : IDisposable
                 if (res.Ok)
                 {
                     _appliedGpuProfile = true;
-                    profLabel = NvmlService.GetProfileDisplayName(norm);
+                    _activeProfileId = norm;
+                    _activeProfileLabel = NvmlService.GetProfileDisplayName(norm);
+                    profLabel = _activeProfileLabel;
                     _lastActions.Add($"GPU Profile → {profLabel}");
                     _onProfileApplied?.Invoke(norm);
                 }
@@ -249,16 +263,43 @@ public sealed class FocusModeService : IDisposable
         }
 
         _sessionLogger.StartSession(_activeGameName ?? "Game", profLabel);
+        GameSessionStarted?.Invoke(_activeGameName ?? "");
 
         StateChanged?.Invoke();
     }
 
     private void RevertSession()
     {
+        string endedGame = _activeGameName ?? "";
+        string endedProfileId = _activeProfileId;
+        string endedProfileLabel = _activeProfileLabel;
+        int durSec = _sessionStartedUtc > DateTime.MinValue
+            ? Math.Max(1, (int)(DateTime.UtcNow - _sessionStartedUtc).TotalSeconds)
+            : 0;
+        bool abnormalExit = false;
+        if (_watchedProcess != null)
+        {
+            try
+            {
+                if (_watchedProcess.HasExited)
+                {
+                    int code = _watchedProcess.ExitCode;
+                    // Common Windows crash / access-violation / DXGI abort exit codes (non-zero & not normal close)
+                    abnormalExit = code != 0 && code != 1;
+                }
+            }
+            catch { }
+            try { _watchedProcess.Dispose(); } catch { }
+            _watchedProcess = null;
+        }
+
         _sessionLogger.StopSession();
         _activeExeName = null;
         _activeGameName = null;
         _lastActions.Clear();
+
+        if (!string.IsNullOrWhiteSpace(endedGame) && durSec > 0)
+            GameSessionEnded?.Invoke(endedGame, endedProfileId, endedProfileLabel, durSec, abnormalExit);
 
         if (!string.IsNullOrEmpty(_savedPowerPlanGuid))
         {

@@ -234,6 +234,9 @@ public partial class App : System.Windows.Application
             NvidiaDrs);
         // Start watching built-in games (bf6, Discovery-d, custom EXEs) immediately before disk scan completes!
         FocusMode.UpdateConfig(Store.Settings.Focus, DiscoveredGames);
+        FocusMode.GameSessionStarted += game => CrashGuard.NotifyGameLaunched(game);
+        FocusMode.GameSessionEnded += (game, profId, profLabel, durSec, abnormal) =>
+            CrashGuard.RecordCompletedGameSession(game, profId, profLabel, durSec, abnormal);
 
         CornerHud = new NativeCornerHud();
         FullOverlay = new InGameOverlayWindow(this);
@@ -304,6 +307,8 @@ public partial class App : System.Windows.Application
         dst.FanMidPct = src.FanMidPct;
         dst.TempHighC = src.TempHighC;
         dst.FanHighPct = src.FanHighPct;
+        dst.HysteresisC = Math.Clamp(src.HysteresisC, 0, 6);
+        dst.RampDelaySeconds = Math.Clamp(src.RampDelaySeconds, 0, 8);
     }
 
     private static void CopyPcFanConfig(PcFanConfig src, PcFanConfig dst)
@@ -316,6 +321,8 @@ public partial class App : System.Windows.Application
         dst.FanMidPct = src.FanMidPct;
         dst.TempHighC = src.TempHighC;
         dst.FanHighPct = src.FanHighPct;
+        dst.HysteresisC = Math.Clamp(src.HysteresisC, 0, 6);
+        dst.RampDelaySeconds = Math.Clamp(src.RampDelaySeconds, 0, 8);
         dst.EnabledChannels = new List<string>(src.EnabledChannels);
         dst.ChannelOverrides = new Dictionary<string, PcFanChannelOverride>(StringComparer.OrdinalIgnoreCase);
         foreach (var kv in src.ChannelOverrides)
@@ -444,7 +451,10 @@ public partial class App : System.Windows.Application
             {
                 OptimizationGoal = custom.Id;
                 ProfileChanged?.Invoke(custom.Id);
-                return (true, $"{custom.Name} Active → {cRes.Message.Replace("Applied → ", "")}");
+                string vramNote = ActiveGame != null && custom.MemVfOffsetMhz > 0
+                    ? $" (VRAM +{custom.MemVfOffsetMhz} MHz applies on next launch)"
+                    : "";
+                return (true, $"{custom.Name} Active → {cRes.Message.Replace("Applied → ", "")}{vramNote}");
             }
             return cRes;
         }

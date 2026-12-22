@@ -98,6 +98,66 @@ public sealed class FanCurveConfig
     public int FanMidPct { get; set; } = 60;
     public int TempHighC { get; set; } = 78;
     public int FanHighPct { get; set; } = 85;
+    public int HysteresisC { get; set; } = 2;
+    public int RampDelaySeconds { get; set; } = 2;
+}
+
+public sealed class FanSmoothingState
+{
+    private const int EmergencyBypassTempC = 82;
+    private int _latchedTempC = int.MinValue;
+    private DateTime _rampPendingSinceUtc = DateTime.MinValue;
+
+    public void Reset()
+    {
+        _latchedTempC = int.MinValue;
+        _rampPendingSinceUtc = DateTime.MinValue;
+    }
+
+    public int ResolveEffectiveTemp(int rawTempC, int hysteresisC, int rampDelaySeconds, DateTime? nowUtc = null)
+    {
+        int hyst = Math.Clamp(hysteresisC, 0, 6);
+        int delaySec = Math.Clamp(rampDelaySeconds, 0, 8);
+        DateTime now = nowUtc ?? DateTime.UtcNow;
+
+        if (_latchedTempC == int.MinValue || rawTempC >= EmergencyBypassTempC)
+        {
+            _latchedTempC = rawTempC;
+            _rampPendingSinceUtc = DateTime.MinValue;
+            return rawTempC;
+        }
+
+        if (rawTempC > _latchedTempC)
+        {
+            if (delaySec <= 0)
+            {
+                _latchedTempC = rawTempC;
+                _rampPendingSinceUtc = DateTime.MinValue;
+            }
+            else
+            {
+                if (_rampPendingSinceUtc == DateTime.MinValue)
+                    _rampPendingSinceUtc = now;
+                if ((now - _rampPendingSinceUtc).TotalSeconds >= delaySec)
+                {
+                    _latchedTempC = rawTempC;
+                    _rampPendingSinceUtc = DateTime.MinValue;
+                }
+            }
+        }
+        else if (rawTempC < _latchedTempC)
+        {
+            _rampPendingSinceUtc = DateTime.MinValue;
+            if ((_latchedTempC - rawTempC) >= hyst)
+                _latchedTempC = rawTempC;
+        }
+        else
+        {
+            _rampPendingSinceUtc = DateTime.MinValue;
+        }
+
+        return _latchedTempC;
+    }
 }
 
 public sealed class PcFanChannelOverride
@@ -121,6 +181,8 @@ public sealed class PcFanConfig
     public int FanMidPct { get; set; } = 60;
     public int TempHighC { get; set; } = 80;
     public int FanHighPct { get; set; } = 90;
+    public int HysteresisC { get; set; } = 2;
+    public int RampDelaySeconds { get; set; } = 3;
     public List<string> EnabledChannels { get; set; } = new();
     public Dictionary<string, PcFanChannelOverride> ChannelOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -259,6 +321,16 @@ public sealed class LinuxGameSessionRecord
     public List<int> HitchBuckets { get; init; } = new();
 }
 
+public sealed class LinuxAdaptiveGuardConfig
+{
+    public bool Enabled { get; set; } = true;
+    public int LearnedSafeMaxVfOffsetMhz { get; set; }
+    public Dictionary<string, int> PerGameSafeMaxVfOffsetMhz { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> PerGameProvenMinutes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public int TotalAutoAdjustments { get; set; }
+    public string? LastAdjustmentNote { get; set; }
+}
+
 public sealed class LinuxAppSettings
 {
     public string ActiveProfileId { get; set; } = "stock";
@@ -266,6 +338,7 @@ public sealed class LinuxAppSettings
     public Dictionary<string, string> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, LinuxPerGameExtraSettings> PerGameExtras { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public LinuxSiliconCalibrationResult SiliconCalibration { get; set; } = new();
+    public LinuxAdaptiveGuardConfig AdaptiveGuard { get; set; } = new();
     public List<LinuxGameSessionRecord> RecentSessions { get; set; } = new();
     public FanCurveConfig GpuFanCurve { get; set; } = new();
     public PcFanConfig PcFans { get; set; } = new();

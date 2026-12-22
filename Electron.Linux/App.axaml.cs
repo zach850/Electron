@@ -71,12 +71,16 @@ public partial class App : Application
         Gpu.FanCurve.FanLowPct = savedGpuFan.FanLowPct;
         Gpu.FanCurve.FanMidPct = savedGpuFan.FanMidPct;
         Gpu.FanCurve.FanHighPct = savedGpuFan.FanHighPct;
+        Gpu.FanCurve.HysteresisC = savedGpuFan.HysteresisC;
+        Gpu.FanCurve.RampDelaySeconds = savedGpuFan.RampDelaySeconds;
 
         var savedPc = Store.Settings.PcFans;
         PcFans.Config.TempSource = savedPc.TempSource;
         PcFans.Config.FanLowPct = savedPc.FanLowPct;
         PcFans.Config.FanMidPct = savedPc.FanMidPct;
         PcFans.Config.FanHighPct = savedPc.FanHighPct;
+        PcFans.Config.HysteresisC = savedPc.HysteresisC;
+        PcFans.Config.RampDelaySeconds = savedPc.RampDelaySeconds;
         PcFans.Config.EnabledChannels.Clear();
         PcFans.Config.EnabledChannels.AddRange(savedPc.EnabledChannels);
         foreach (var kv in savedPc.ChannelOverrides)

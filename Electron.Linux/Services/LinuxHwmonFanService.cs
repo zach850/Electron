@@ -27,6 +27,7 @@ public sealed class LinuxHwmonFanService : IDisposable
         public int LastWrittenPct { get; set; } = -1;
         public bool WasEverWritten { get; set; }
         public string OriginalEnableValue { get; set; } = "2";
+        public FanSmoothingState Smoother { get; } = new();
     }
 
     private static readonly HashSet<string> ExcludedGpuDrivers = new(StringComparer.OrdinalIgnoreCase)
@@ -36,6 +37,7 @@ public sealed class LinuxHwmonFanService : IDisposable
 
     private readonly List<HwmonChannel> _channels = new();
     private readonly object _lock = new();
+    private readonly FanSmoothingState _sharedSmoother = new();
     private string? _identifyingId;
 
     public PcFanConfig Config { get; } = new();
@@ -259,7 +261,11 @@ public sealed class LinuxHwmonFanService : IDisposable
     {
         if (!Config.Enabled || (!_bypassRootCheck && !LinuxEnvironment.IsRoot())) return;
         int cpuInt = cpuAvailable ? (int)Math.Round(cpuTempC) : gpuTempC;
-        int sharedTemp = SelectTemp(Config.TempSource, gpuTempC, cpuInt);
+        int rawShared = SelectTemp(Config.TempSource, gpuTempC, cpuInt);
+        if (forceApply) _sharedSmoother.Reset();
+        int sharedTemp = forceApply
+            ? rawShared
+            : _sharedSmoother.ResolveEffectiveTemp(rawShared, Config.HysteresisC, Config.RampDelaySeconds);
         int sharedPct = EvalCurve(sharedTemp, Config.TempLowC, Config.FanLowPct, Config.TempMidC, Config.FanMidPct, Config.TempHighC, Config.FanHighPct);
         LastEffectiveTempC = sharedTemp;
         LastTargetPct = sharedPct;
@@ -280,7 +286,11 @@ public sealed class LinuxHwmonFanService : IDisposable
                         targetPct = ov.FixedPct;
                     else if (ov.Mode == "custom-curve")
                     {
-                        int t = SelectTemp(ov.TempSource, gpuTempC, cpuInt);
+                        int rawT = SelectTemp(ov.TempSource, gpuTempC, cpuInt);
+                        if (forceApply) ch.Smoother.Reset();
+                        int t = forceApply
+                            ? rawT
+                            : ch.Smoother.ResolveEffectiveTemp(rawT, Config.HysteresisC, Config.RampDelaySeconds);
                         targetPct = EvalCurve(t, Config.TempLowC, ov.FanLowPct, Config.TempMidC, ov.FanMidPct, Config.TempHighC, ov.FanHighPct);
                     }
                 }

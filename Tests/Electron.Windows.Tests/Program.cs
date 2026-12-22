@@ -703,6 +703,63 @@ try
            blockRec.StatisticalNote.Contains("10s-block", StringComparison.OrdinalIgnoreCase),
         $"10s-block Welch's t-test used for autocorrelation-safe verdict ({blockRec?.StatisticalNote})");
 
+    // =========================================================================
+    // 9. v1.8.0: FAN HYSTERESIS/RAMP, CRASH GUARD V2 & BACKUP PORTABILITY
+    // =========================================================================
+    var smoother = new FanSmoothingState();
+    var t0 = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+    Assert(smoother.ResolveEffectiveTemp(60, hysteresisC: 3, rampDelaySeconds: 3, t0) == 60,
+        "FanSmoothingState latches initial temp immediately");
+    Assert(smoother.ResolveEffectiveTemp(66, hysteresisC: 3, rampDelaySeconds: 3, t0.AddSeconds(1)) == 60 &&
+           smoother.ResolveEffectiveTemp(66, hysteresisC: 3, rampDelaySeconds: 3, t0.AddSeconds(4)) == 66,
+        "FanSmoothingState holds brief spikes during ramp delay and ramps once sustained");
+    Assert(smoother.ResolveEffectiveTemp(64, hysteresisC: 3, rampDelaySeconds: 3, t0.AddSeconds(5)) == 66 &&
+           smoother.ResolveEffectiveTemp(63, hysteresisC: 3, rampDelaySeconds: 3, t0.AddSeconds(6)) == 63,
+        "FanSmoothingState enforces 3°C step-down hysteresis deadband");
+    Assert(smoother.ResolveEffectiveTemp(83, hysteresisC: 3, rampDelaySeconds: 5, t0.AddSeconds(7)) == 83,
+        "FanSmoothingState bypasses ramp delay immediately at >=82°C emergency temp");
+
+    string cg2Dir = Path.Combine(tmpRoot, "cg2");
+    Directory.CreateDirectory(cg2Dir);
+    var cg2Store = new SettingsStore(cg2Dir);
+    cg2Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz = 135;
+    var bfCustom = new CustomGpuProfile { Id = "custom-bf6test", Name = "BF6 Sweet Spot", CoreVfOffsetMhz = 120, MaxClockMhz = 1935, PowerLimitW = 264, MemVfOffsetMhz = 300, ScopedGame = "Battlefield 6" };
+    cg2Store.Settings.CustomProfiles.Add(bfCustom);
+    cg2Store.Save();
+    using var cg2 = new AdaptiveCrashGuardService(cg2Store, nvml, () => "Battlefield 6", _ => { });
+    cg2.RecordCompletedGameSession("bf6", bfCustom.Id, bfCustom.Name, durationSeconds: 420, abnormalExit: false, activeCoreVfOverride: 120, activeMemOffsetOverride: 300);
+    cg2.NotifyGameLaunched("Battlefield 6");
+    Assert(cg2.PendingSilentCrashPrompt != null && cg2.PendingSilentCrashPrompt.SuggestedCoreVf == 105 && cg2.PendingSilentCrashPrompt.SuggestedMemOffset == 200,
+        "Crash Guard v2 detects quick relaunch after short unproven exit and proposes -15 MHz / -100 VRAM step-back");
+    var stepRes = cg2.ApplyManualGameStepBack();
+    Assert(stepRes.Ok && bfCustom.CoreVfOffsetMhz == 105 && bfCustom.MemVfOffsetMhz == 200 &&
+           cg2.GetEffectiveSafeVfCeiling("Battlefield 6") == 105 && cg2.GetEffectiveSafeVfCeiling("Overwatch") == 135,
+        "Crash Guard v2 manual step-back updates custom profile & per-game ceiling (BF6=105, Overwatch=135)");
+    cg2.RecordCompletedGameSession("Battlefield 6", bfCustom.Id, bfCustom.Name, durationSeconds: 1860, abnormalExit: false, activeCoreVfOverride: 105, activeMemOffsetOverride: 200);
+    Assert(cg2.IsProfileProven("bf6", bfCustom.Id) && cg2.GetProvenMinutes("Battlefield 6", bfCustom.Id) >= 30,
+        $"Crash Guard v2 awards Proven badge after >=30m crash-free gameplay ({cg2.GetProvenMinutes("bf6", bfCustom.Id)}m)");
+
+    string backupFile = Path.Combine(tmpRoot, "electron-backup.json");
+    cg2Store.Settings.FanCurve.HysteresisC = 4;
+    cg2Store.Settings.FanCurve.RampDelaySeconds = 5;
+    cg2Store.Settings.PerGameProfiles["bf6.exe"] = bfCustom.Id;
+    cg2Store.Settings.PerGameProfiles["Overwatch.exe"] = "quiet-uv";
+    var expRes = cg2Store.ExportBackup(backupFile, "NVIDIA GeForce RTX 3070");
+    Assert(expRes.Ok && File.Exists(backupFile), "SettingsStore exports versioned backup cleanly");
+
+    var sameGpuStore = new SettingsStore(Path.Combine(tmpRoot, "imp-same"));
+    var impSame = sameGpuStore.ImportBackup(backupFile, "NVIDIA GeForce RTX 3070");
+    Assert(impSame.Ok && !impSame.GpuMismatch && sameGpuStore.Settings.CustomProfiles.Count == 1 &&
+           sameGpuStore.Settings.FanCurve.HysteresisC == 4 && sameGpuStore.Settings.FanCurve.RampDelaySeconds == 5,
+        "SettingsStore same-GPU import restores custom profiles, hysteresis & ramp delay");
+
+    var diffGpuStore = new SettingsStore(Path.Combine(tmpRoot, "imp-diff"));
+    var impDiff = diffGpuStore.ImportBackup(backupFile, "NVIDIA GeForce RTX 4080");
+    Assert(impDiff.Ok && impDiff.GpuMismatch && diffGpuStore.Settings.CustomProfiles.Count == 0 &&
+           diffGpuStore.Settings.PerGameProfiles.TryGetValue("Overwatch.exe", out var owP) && owP == "quiet-uv" &&
+           !diffGpuStore.Settings.PerGameProfiles.ContainsKey("bf6.exe"),
+        "SettingsStore GPU-mismatch safety guard skips raw V/F offsets while preserving safe presets & fan curves");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

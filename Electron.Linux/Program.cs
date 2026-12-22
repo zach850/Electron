@@ -746,6 +746,43 @@ internal sealed class Program
             Assert(linuxGateDiff.GetTrackedGameNames(1, 1).Count == 0,
                 "LinuxProfileDiffService rejects 261 MHz desktop-idle clocks cleanly");
 
+            // v1.8.0 Linux parity tests: FanSmoothingState, Crash Guard v2 & Backup Portability
+            var linuxSmooth = new FanSmoothingState();
+            var lt0 = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+            Assert(linuxSmooth.ResolveEffectiveTemp(58, 3, 3, lt0) == 58 &&
+                   linuxSmooth.ResolveEffectiveTemp(65, 3, 3, lt0.AddSeconds(1)) == 58 &&
+                   linuxSmooth.ResolveEffectiveTemp(65, 3, 3, lt0.AddSeconds(4)) == 65 &&
+                   linuxSmooth.ResolveEffectiveTemp(63, 3, 3, lt0.AddSeconds(5)) == 65 &&
+                   linuxSmooth.ResolveEffectiveTemp(62, 3, 3, lt0.AddSeconds(6)) == 62 &&
+                   linuxSmooth.ResolveEffectiveTemp(84, 3, 5, lt0.AddSeconds(7)) == 84,
+                "Linux FanSmoothingState enforces ramp delay, 3°C hysteresis & >=82°C emergency bypass");
+
+            var pg2 = new LinuxPerGameProfileService(gpu, v17Store);
+            var lxCust = new CustomGpuProfile { Id = "custom-lxbf6", Name = "BF6 UV", CoreVfOffsetMhz = -50, ScopedGame = "Battlefield 6" };
+            v17Store.Settings.CustomProfiles.Add(lxCust);
+            pg2.RecordSessionStability("bf6", lxCust.Id, durationSeconds: 300, abnormalExit: true);
+            Assert(pg2.PendingSilentCrashPrompt != null && pg2.PendingSilentCrashPrompt.SuggestedCoreVf == -40,
+                "Linux Crash Guard v2 prompts AMD +10 mV step-back on abnormal exit");
+            var lxStep = pg2.ApplyManualGameStepBack();
+            Assert(lxStep.Ok && lxCust.CoreVfOffsetMhz == -40 && pg2.GetEffectiveSafeVfCeiling("Battlefield 6") == -40,
+                "Linux Crash Guard v2 updates custom profile & per-game ceiling cleanly");
+            pg2.RecordSessionStability("Battlefield 6", lxCust.Id, durationSeconds: 1860, abnormalExit: false);
+            Assert(pg2.IsProfileProven("bf6", lxCust.Id),
+                "Linux Crash Guard v2 awards Proven badge after >=30m crash-free gameplay");
+
+            string lxBackup = Path.Combine(tmp, "linux-backup.json");
+            v17Store.Settings.GpuFanCurve.HysteresisC = 4;
+            v17Store.Settings.GpuFanCurve.RampDelaySeconds = 5;
+            v17Store.Settings.PerGameProfiles["steam:bf6"] = lxCust.Id;
+            v17Store.Settings.PerGameProfiles["steam:ow"] = "quiet-uv";
+            var lxExp = v17Store.ExportBackup(lxBackup, "AMD Radeon RX 7900 XT");
+            var lxImpDiff = new LinuxSettingsStore(Path.Combine(tmp, "lx_imp_diff")).ImportBackup(lxBackup, "NVIDIA GeForce RTX 4080");
+            var lxImpSameStore = new LinuxSettingsStore(Path.Combine(tmp, "lx_imp_same"));
+            var lxImpSame = lxImpSameStore.ImportBackup(lxBackup, "AMD Radeon RX 7900 XT");
+            Assert(lxExp.Ok && lxImpDiff.Ok && lxImpDiff.GpuMismatch && lxImpSame.Ok && !lxImpSame.GpuMismatch &&
+                   lxImpSameStore.Settings.GpuFanCurve.HysteresisC == 4 && lxImpSameStore.Settings.CustomProfiles.Count >= 1,
+                "LinuxSettingsStore backup export/import & GPU-mismatch safety guard verified");
+
             v17Store.Settings.PerGameExtras["steam:bf6"] = new LinuxPerGameExtraSettings { FanPreset = "balanced", FpsCap = 144 };
             v17Store.Settings.MangoHud.HudLayout = "stack";
             v17Store.Settings.MangoHud.HudFontScale = "lg";

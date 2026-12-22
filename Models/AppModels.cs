@@ -98,6 +98,74 @@ public sealed class FanCurveConfig
     public int FanMidPct { get; set; } = 60;
     public int TempHighC { get; set; } = 78;
     public int FanHighPct { get; set; } = 85;
+    /// <summary>Deadband (°C) temp must drop before stepping fan down (0..6°C) — eliminates rev-hunting.</summary>
+    public int HysteresisC { get; set; } = 2;
+    /// <summary>Seconds a temp spike must persist before ramping fan up (0..8s; bypassed at >=82°C emergency).</summary>
+    public int RampDelaySeconds { get; set; } = 2;
+}
+
+/// <summary>
+/// O(1) Fan Curve Hysteresis &amp; Ramp-Up Delay smoother shared by GPU and PC Case fan loops.
+/// - Emergency bypass: temps >= 82°C always ramp immediately for hardware thermal safety.
+/// - Step-down hysteresis: temp must fall at least HysteresisC below last latched temp before slowing down.
+/// - Step-up ramp delay: temp rise must persist for RampDelaySeconds before ramping up.
+/// </summary>
+public sealed class FanSmoothingState
+{
+    private const int EmergencyBypassTempC = 82;
+    private int _latchedTempC = int.MinValue;
+    private DateTime _rampPendingSinceUtc = DateTime.MinValue;
+
+    public void Reset()
+    {
+        _latchedTempC = int.MinValue;
+        _rampPendingSinceUtc = DateTime.MinValue;
+    }
+
+    public int ResolveEffectiveTemp(int rawTempC, int hysteresisC, int rampDelaySeconds, DateTime? nowUtc = null)
+    {
+        int hyst = Math.Clamp(hysteresisC, 0, 6);
+        int delaySec = Math.Clamp(rampDelaySeconds, 0, 8);
+        DateTime now = nowUtc ?? DateTime.UtcNow;
+
+        if (_latchedTempC == int.MinValue || rawTempC >= EmergencyBypassTempC)
+        {
+            _latchedTempC = rawTempC;
+            _rampPendingSinceUtc = DateTime.MinValue;
+            return rawTempC;
+        }
+
+        if (rawTempC > _latchedTempC)
+        {
+            if (delaySec <= 0)
+            {
+                _latchedTempC = rawTempC;
+                _rampPendingSinceUtc = DateTime.MinValue;
+            }
+            else
+            {
+                if (_rampPendingSinceUtc == DateTime.MinValue)
+                    _rampPendingSinceUtc = now;
+                if ((now - _rampPendingSinceUtc).TotalSeconds >= delaySec)
+                {
+                    _latchedTempC = rawTempC;
+                    _rampPendingSinceUtc = DateTime.MinValue;
+                }
+            }
+        }
+        else if (rawTempC < _latchedTempC)
+        {
+            _rampPendingSinceUtc = DateTime.MinValue;
+            if ((_latchedTempC - rawTempC) >= hyst)
+                _latchedTempC = rawTempC;
+        }
+        else
+        {
+            _rampPendingSinceUtc = DateTime.MinValue;
+        }
+
+        return _latchedTempC;
+    }
 }
 
 public sealed class PcFanChannelOverride
@@ -121,6 +189,10 @@ public sealed class PcFanConfig
     public int FanMidPct { get; set; } = 60;
     public int TempHighC { get; set; } = 80;
     public int FanHighPct { get; set; } = 90;
+    /// <summary>Deadband (°C) temp must drop before stepping case fans down (0..6°C).</summary>
+    public int HysteresisC { get; set; } = 2;
+    /// <summary>Seconds a temp spike must persist before ramping case fans up (0..8s; bypassed >=82°C).</summary>
+    public int RampDelaySeconds { get; set; } = 3;
     /// <summary>Sensor identifiers explicitly enabled for custom control (unchecked channels stay on BIOS Auto).</summary>
     public List<string> EnabledChannels { get; set; } = new();
     /// <summary>Optional per-fan overrides (custom name, independent curve, or fixed % for AIO pumps).</summary>
@@ -250,6 +322,10 @@ public sealed class AdaptiveGuardConfig
     /// <summary>0 = no learned cap yet; >0 = learned rock-solid max Core V/F offset for this GPU silicon.</summary>
     public int LearnedSafeMaxVfOffsetMhz { get; set; }
     public int LearnedSafeMaxMemOffsetMhz { get; set; } = 1000;
+    /// <summary>Per-game learned safe Core V/F ceilings (canonical game name -> MHz) for sensitive DX12 engines.</summary>
+    public Dictionary<string, int> PerGameSafeMaxVfOffsetMhz { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Cumulative crash-free active minutes per "Game|ProfileId" (>=30m unlocks Proven badge).</summary>
+    public Dictionary<string, int> PerGameProvenMinutes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int TotalAutoAdjustments { get; set; }
     public string? LastAdjustmentNote { get; set; }
 }
