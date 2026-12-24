@@ -2,6 +2,21 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.8.1] — 2026-12-23
+### Added & Overhauled (Handheld & Decky Loader)
+- **Zero-Bleed 4-Tab Decky Loader QAM UI (`Electron.Decky`):** Replaced overflowing multi-column `<ButtonItem>` grids with inline-guarded `<DialogButton>` tiles inside `minmax(0, 1fr)` grids, a pinned 4-KPI telemetry header (`APU | SYS | TEMP | FAN` + charging/bypass/runtime badge + active scope pill), and 4 controller-first tabs (**Power · Tune · Lab · Gear**).
+- **SMT Toggle, CPU Max Clock Cap, CPU Governor & GPU Range Mode (`Electron.Decky` + `Electron.Linux`):** Toggle SMT (`/sys/devices/system/cpu/smt/control`), cap CPU max boost frequency (`scaling_max_freq`) to preserve shared APU TDP headroom for the iGPU, switch CPU scaling governors, and pick `Auto | Fixed | Range` GPU clocks with live VRAM readout.
+- **Suspend / Resume Re-Apply Guard:** Hooks both `SteamClient.System.RegisterForOnResumeFromSuspend` and a backend sleep/wake clock-jump detector to automatically restore TDP, 8-point EC fan curves, clocks, charge limit & RGB after wake.
+- **Live 8-Point EC Fan Curve SVG Visualizer & Per-Game AutoTDP:** Inline SVG fan curve with a live pulsing temperature dot in QAM, per-game AutoTDP targets (`30–120 FPS` pills) with `Copy BAT ↔ AC` and Saved Game Profiles management.
+- **Telemetry-Reactive Joystick Ring RGB (Opt-In `System` Default):** Native 4-zone packed 24-bit `/sys/class/leds/ally:rgb:joystick_rings` support (`System | Off | Static | Thermal | Profile | Battery` + brightness + sleep animation), leaving RGB untouched unless explicitly selected.
+- **4-Level Battery Care (`60% | 80% | 90% | 100%`) & MangoHud `Off | Mini | Card | Full` Pills.**
+
+### Fixed
+- Fixed repeated yellow `External TDP Overwrite` warnings on ASUS Ally X caused by normal `±1W` EC/Armoury firmware rounding (`±2W` tolerance + 180ms `platform_profile` settle + silent background TDP Guard + session-persistent Dismiss).
+- Eliminated Steam notification toast spam on normal setting changes (silent inline HUD confirmation; error-only rate-limited toasts + strict no-op guards on all toggles/sliders).
+- Fixed AutoTDP ramping up wattage during idle/Steam UI frames (`gpu_busy < 25%`) or when already well above target FPS, and ensured manual presets/TDP edits automatically disable AutoTDP.
+- Expanded automated tests to **10 Python Decky suites** (including 600-op concurrent chaos fuzzing) + **79 Linux C# `--selftest` checks**.
+
 ## [v1.8.0] — 2026-12-21
 ### Added (Windows & Linux Parity)
 - **Crash Guard v2 — Non-TDR Silent Crash Detection, Per-Game V/F Ceilings & `✓ PROVEN` Badges:**
