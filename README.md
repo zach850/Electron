@@ -59,6 +59,11 @@ Installs to `%LocalAppData%\Electron`, adds a Start Menu shortcut, and updates i
   ```
   <sub>Re-run to update, pass <code>--check</code> / <code>--uninstall</code>, or click <strong>Update vX.Y.Z</strong> inside Electron for 1-click in-app updates with confirmation.</sub>
 
+### Handhelds — SteamOS / Bazzite (Decky Loader)
+1. Download **`Electron-Decky-Plugin.zip`** from the **[Latest Release](https://github.com/zach850/Electron/releases/latest)**.
+2. In Gaming Mode, open **Decky Loader → Settings → Developer → Install Plugin from ZIP** and select the downloaded file.
+3. **Updating:** Open **Electron QAM → Gear → Check Update → Install vX.Y.Z** for 1-click in-QAM self-updates (auto-restarts Decky cleanly with rollback protection).
+
 ---
 
 ## Benchmarks
@@ -92,7 +97,7 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 
 - **Crash-Safe Undervolting, Interactive V/F Curve & Crash Guard v2:** 1-click **Stock · Quiet · Balanced · Max Power**, **Interactive V/F Curve Editor** (drag directly on the curve with live operating point), Global or **Game-Only Custom Profiles**, and **GPU-Model-Safe Backup/Restore** for NVIDIA (`NVML`/`NVAPI`), AMD (`ADL2`/`drm`), and Intel — protected by stepped transitions, **30s Boot Watchdog**, and **Self-Healing Crash Guard v2** (TDR + non-TDR silent crash step-back, per-game safe V/F ceilings & **`✓ PROVEN`** stability badges).
 - **GPU & Case Fan Curves (with Hysteresis & Ramp Delay):** Side-by-side visual curve editors with `Auto · Silent · Balanced · Cool` pills, configurable **Hysteresis (`0–6°C`)** & **Ramp-Up Delay (`0–8s`, ≥82°C safety bypass)** to eliminate rev-hunting, per-header rename/override (`PUMP?` protection), 4-second **Identify** spin-up, and automatic BIOS restore on exit.
-- **Handheld Gaming & Decky Loader (`Electron.Linux` + `Electron.Decky`):** Native ROG Ally / Ally X / Steam Deck / Legion Go APU engine (`asus-armoury` SPL/SPPT/FPPT TDP, 0%-CPU 8-point EC dual fan curves, **AutoTDP** target-FPS governor via Gamescope `stats.pipe`, real **`FPS / Watt`** A/B diff, per-game AC vs. Battery profiles, and **TDP Guard** against `powerstation` / `hhd`).
+- **Handheld Gaming & Decky Loader (`Electron.Linux` + `Electron.Decky`):** Native ROG Ally / Ally X / Steam Deck / Legion Go APU engine (`asus-armoury` SPL/SPPT/FPPT TDP, 0%-CPU 8-point EC dual fan curves, **AutoTDP** target-FPS governor via Gamescope `stats.pipe`, per-game AC vs. Battery profiles, **TDP Guard** against `powerstation`/`hhd`), plus a zero-bleed 3-tab Decky QAM with **1-Tap Lossless Scaling (`lsfg-vk` v1/v2)** for Steam & Non-Steam games, **1-Tap In-Game FPS Overlay (`Off | FPS | Bar | Full`)**, **Pause Games**, **Screen-Off Download Mode**, **Wi-Fi Power-Save**, **Storage Cleaner**, **Audio/BT & Flatpak Updater**, and **1-Click In-QAM Self-Updater**.
 - **Modular In-House Overlays (0–100% Opacity):** Zero-injection Windows Kernel ETW + Win32 Hardware-MPO **Modular Mini-HUD** (`F9` — **`0–100%` background opacity** from transparent floating text with adaptive shadow up to pure Hardware MPO, **`Bar · Stack · Card`**, **`S · M · L`** scale, and individual metric toggles `FPS · 1%/0.1% · Graph · GPU · Power · CPU · VRAM · Profile`) & Full Panel (`Alt+E`), plus Linux **Modular Floating Desktop Mini-HUD** and native **MangoHud** preset manager.
 - **Unified Games Tab & Measured Profile Comparison:** Auto-detects Steam, Epic, Xbox, Riot & Heroic titles (all default to **Stock**, active game pinned to top with `● PLAYING`), auto-switches **GPU profile + Fan Preset + Driver FPS Cap** on launch/exit, logs **Post-Match Telemetry Cards** with **24-bucket FPS sparklines**, amber hitch markers & `vs last` deltas, and shows a clean measured **Profile Comparison** card whenever 2+ profiles are recorded in the active game (real FPS, 1%/0.1% lows, watts, temps, clocks, voltage, `✓ PROVEN` pills & CSV export — zero speculative guesses) — plus **NVIDIA Driver Engine** (`DLSS 4 Preset K · Auto VRR Cap · Low Latency Mode`) and GPU-vendor-aware Authenticode-verified Upscaler Vault.
 - **System Health & Hardware Inspector:** Data-backed 4-pillar PC health snapshot (**Hardware · Storage · Stability (14d) · Gaming OS**) with 1-click **Copy Report** — queries real 14-day crash/TDR/WHEA logs (`wevtapi.dll` / `journalctl -k`), SSD/NVMe SMART wear, temp & `<15%` SLC free-space cliff (`MSFT_StorageReliabilityCounter` / `nvme` hwmon), load-aware GPU `Hotspot − Core Δ` thermal-interface health, hardware-exact NVML `BAR1` Resizable BAR detection, SMBIOS DIMM topology & live RAM pressure, plus Win11 Flip Model, Display Hz, PCIe `x16`, Linux `vm.max_map_count` & CPU governor with 1-click reversible fixes (`Revert All`) and `<1 ms` Hardware Inspector (**Copy Specs**).
@@ -130,7 +135,7 @@ dotnet build Electron.Windows.csproj -c Release
 git clone https://github.com/zach850/Electron.git
 cd Electron
 dotnet publish Electron.Linux/Electron.Linux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/linux
-./dist/linux/Electron --selftest   # 73 automated hardware, handheld, advisor, fan & guard checks
+./dist/linux/Electron --selftest   # 70 automated hardware, handheld, profile, fan & guard checks
 ./dist/linux/Electron
 ```
 </details>
