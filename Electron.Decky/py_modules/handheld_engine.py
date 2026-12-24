@@ -238,6 +238,7 @@ class HandheldEngine:
             chown_fn=self._chown_to_user,
             proc_root=proc_root,
             lsfg_conf_override=lsfg_conf_override,
+            sys_root=sys_root,
         )
         self._daemon_socket = (
             daemon_socket_override
@@ -777,11 +778,19 @@ class HandheldEngine:
             else bool(rgb_cfg.get("sleepAnimation", False))
         )
 
+        bl_supported, screen_off = self.tools.get_screen_off()
+        upd_info = self.tools.get_cached_update()
+
         return {
             "isHandheld": self.is_handheld,
             "deviceName": self.device_name or "Linux Handheld",
             "backend": self.backend,
             "daemonConnected": self._is_daemon_available(),
+            "pluginVersion": upd_info.get("currentVersion", "0.0.0"),
+            "updateAvailable": bool(upd_info.get("hasUpdate", False)),
+            "latestVersion": upd_info.get("latestVersion", ""),
+            "supportsScreenOff": bl_supported,
+            "screenOff": screen_off,
             "supportsTdp": self.supports_tdp,
             "splW": spl,
             "spptW": sppt,

@@ -18,7 +18,10 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import tomllib
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
@@ -82,16 +85,27 @@ class HandheldTools:
         chown_fn: Optional[Callable[[Path], None]] = None,
         proc_root: str = "/proc",
         lsfg_conf_override: Optional[str] = None,
+        sys_root: str = "/sys",
+        plugin_dir_override: Optional[str] = None,
     ) -> None:
         self.user_home = user_home
         self._chown = chown_fn or (lambda _p: None)
         self.proc_root = Path(proc_root)
+        self.sys_root = Path(sys_root)
+        self.plugin_dir = (
+            Path(plugin_dir_override)
+            if plugin_dir_override
+            else Path(__file__).resolve().parent.parent
+        )
         self.lsfg_conf = (
             Path(lsfg_conf_override)
             if lsfg_conf_override
             else (self.user_home / ".config" / "lsfg-vk" / "conf.toml")
         )
         self._paused_by_app: Dict[str, List[int]] = {}
+        self._saved_brightness: Optional[int] = None
+        self._screen_off: bool = False
+        self._cached_update: Optional[Dict[str, Any]] = None
 
     def _user_uid_gid(self) -> Tuple[int, int]:
         try:
@@ -100,27 +114,42 @@ class HandheldTools:
         except OSError:
             return (os.getuid(), os.getgid())
 
+    def _clean_env(self, for_user: bool = True) -> Dict[str, str]:
+        # Strip Decky PyInstaller's LD_LIBRARY_PATH / LD_PRELOAD so system binaries (flatpak/wpctl/bluetoothctl)
+        # never load mismatched bundled libssl/libcurl/libglib libraries!
+        env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH")}
+        env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+        if for_user:
+            uid, _ = self._user_uid_gid()
+            env["HOME"] = str(self.user_home)
+            runtime_dir = f"/run/user/{uid}"
+            if os.path.isdir(runtime_dir):
+                env["XDG_RUNTIME_DIR"] = runtime_dir
+                env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+        return env
+
     def _run_as_user(self, cmd: List[str], timeout: float = 8.0) -> subprocess.CompletedProcess:
         uid, gid = self._user_uid_gid()
-        env = dict(os.environ)
-        env["HOME"] = str(self.user_home)
-        runtime_dir = f"/run/user/{uid}"
-        if os.path.isdir(runtime_dir):
-            env["XDG_RUNTIME_DIR"] = runtime_dir
-            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+        env = self._clean_env(for_user=True)
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0 and uid != 0
+        kwargs: Dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "timeout": timeout,
+            "env": env,
+        }
+        if is_root:
+            kwargs["user"] = uid
+            kwargs["group"] = gid
+        return subprocess.run(cmd, **kwargs)
 
-        def drop_privs() -> None:
-            if hasattr(os, "geteuid") and os.geteuid() == 0 and uid != 0:
-                os.setgid(gid)
-                os.setuid(uid)
-
+    def _run_as_root(self, cmd: List[str], timeout: float = 15.0) -> subprocess.CompletedProcess:
         return subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=env,
-            preexec_fn=drop_privs if (hasattr(os, "geteuid") and os.geteuid() == 0 and uid != 0) else None,
+            env=self._clean_env(for_user=False),
         )
 
     # ==================== 1. PAUSE GAMES (SIGSTOP / SIGCONT) ====================
@@ -199,10 +228,64 @@ class HandheldTools:
         for aid in list(self._paused_by_app.keys()):
             self.toggle_pause_game(aid, pause=False)
 
-    # ==================== 2. LOSSLESS SCALING (LSFG-VK V2) ====================
+    # ==================== 2. LOSSLESS SCALING (LSFG-VK V1 & V2 AUTO-DETECT) ====================
+
+    def _find_lsfg_lib(self) -> Optional[Path]:
+        cands = [
+            self.user_home / ".local" / "lib" / "liblsfg-vk.so",
+            Path("/usr/lib64/liblsfg-vk.so"),
+            Path("/usr/lib/liblsfg-vk.so"),
+        ]
+        for p in cands:
+            if p.exists():
+                return p
+        return None
+
+    def _detect_lsfg_version(self) -> int:
+        # 1. Check installed runtime binary first (ground truth!)
+        if (self.user_home / ".local" / "bin" / "lsfg-vk-cli").exists() or shutil.which("lsfg-vk-cli"):
+            return 2
+        lib = self._find_lsfg_lib()
+        if lib is not None:
+            try:
+                blob = lib.read_bytes()
+                if b"expected 1" in blob:
+                    return 1
+                if b"expected 2" in blob or b"[[profile]]" in blob:
+                    return 2
+            except OSError:
+                pass
+        # 2. Fallback to existing conf.toml version
+        if self.lsfg_conf.exists():
+            try:
+                v = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8")).get("version")
+                if v in (1, 2):
+                    return int(v)
+            except Exception:
+                pass
+        return 2
+
+    def _read_lsfg_process_name(self) -> str:
+        wrapper = self.user_home / "lsfg"
+        if wrapper.exists():
+            try:
+                txt = wrapper.read_text(encoding="utf-8", errors="ignore")
+                m = re.search(r"LSFG_PROCESS=([^\s\"']+)", txt)
+                if m:
+                    return m.group(1).strip()
+            except OSError:
+                pass
+        return "decky-lsfg-vk"
+
+    def _find_lossless_dll(self) -> str:
+        for sa in self._discover_steamapps_dirs():
+            cand = sa / "common" / "Lossless Scaling" / "Lossless.dll"
+            if cand.exists():
+                return str(cand)
+        return ""
 
     def is_lsfg_installed(self) -> bool:
-        if self.lsfg_conf.exists() or (self.user_home / "lsfg").exists():
+        if self.lsfg_conf.exists() or (self.user_home / "lsfg").exists() or self._find_lsfg_lib() is not None:
             return True
         layer_paths = [
             Path("/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
@@ -211,64 +294,83 @@ class HandheldTools:
         return any(p.exists() for p in layer_paths)
 
     def _read_lsfg_data(self) -> Dict[str, Any]:
+        ver = self._detect_lsfg_version()
+        target_name = self._read_lsfg_process_name()
+        default_entry = {
+            "active_in": [],
+            "pacing_mode": "vsync",
+            "multiplier": 2,
+            "flow_scale": 0.8,
+            "performance_mode": False,
+            "hdr_mode": False,
+            "experimental_present_mode": "",
+            "override_present_mode": True,
+            "preserve_swapchain_image_count": False,
+        }
         default_data: Dict[str, Any] = {
-            "global": {"dll": "", "allow_fp16": True},
-            "profiles": {
-                "decky-lsfg-vk": {
-                    "active_in": [],
-                    "pacing_mode": "vsync",
-                    "multiplier": 2,
-                    "flow_scale": 0.8,
-                    "performance_mode": False,
-                    "override_present_mode": True,
-                    "preserve_swapchain_image_count": False,
-                }
-            },
+            "version": ver,
+            "global": {"dll": self._find_lossless_dll(), "allow_fp16": True},
+            "profiles": {target_name: dict(default_entry)},
         }
         if not self.lsfg_conf.exists():
             return default_data
         try:
             raw = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8"))
-            if raw.get("version") != 2:
+            file_ver = raw.get("version")
+            if file_ver not in (1, 2):
                 return default_data
             g = raw.get("global", {})
+            dll = str(g.get("dll", "") or "") or self._find_lossless_dll()
+            allow_fp16 = (not bool(g.get("no_fp16", False))) if file_ver == 1 else bool(g.get("allow_fp16", True))
+
             profiles: Dict[str, Dict[str, Any]] = {}
-            for p in raw.get("profile", []):
+            entries = raw.get("game", []) if file_ver == 1 else raw.get("profile", [])
+            key_field = "exe" if file_ver == 1 else "name"
+            for p in entries:
                 if not isinstance(p, dict):
                     continue
-                name = str(p.get("name", ""))
+                name = str(p.get(key_field, ""))
+                if not name:
+                    continue
                 profiles[name] = {
                     "active_in": list(p.get("active_in", [])) if isinstance(p.get("active_in"), list) else ([str(p["active_in"])] if p.get("active_in") else []),
                     "pacing_mode": str(p.get("pacing_mode", "vsync")),
                     "multiplier": max(1, min(4, int(p.get("multiplier", 2)))),
                     "flow_scale": max(0.25, min(1.0, float(p.get("flow_scale", 0.8)))),
                     "performance_mode": bool(p.get("performance_mode", False)),
+                    "hdr_mode": bool(p.get("hdr_mode", False)),
+                    "experimental_present_mode": str(p.get("experimental_present_mode", "") or ""),
                     "override_present_mode": bool(p.get("override_present_mode", True)),
                     "preserve_swapchain_image_count": bool(p.get("preserve_swapchain_image_count", False)),
                 }
-            if not profiles:
-                profiles = default_data["profiles"]
+            if target_name not in profiles:
+                profiles[target_name] = dict(default_entry)
             return {
-                "global": {"dll": str(g.get("dll", "") or ""), "allow_fp16": bool(g.get("allow_fp16", True))},
+                "version": ver,
+                "global": {"dll": dll, "allow_fp16": allow_fp16},
                 "profiles": profiles,
             }
         except Exception:
             return default_data
 
     def _active_lsfg_profile_name(self, profiles: Dict[str, Dict[str, Any]]) -> str:
-        if "decky-lsfg-vk" in profiles:
-            return "decky-lsfg-vk"
-        return next(iter(profiles.keys()), "decky-lsfg-vk")
+        target = self._read_lsfg_process_name()
+        if target in profiles:
+            return target
+        return next(iter(profiles.keys()), target)
 
     def get_lsfg_state(self) -> Dict[str, Any]:
         installed = self.is_lsfg_installed()
         if not installed:
-            return {"installed": False, "multiplier": 1, "flowScalePct": 80, "performanceMode": False, "profileName": ""}
+            return {"installed": False, "version": 0, "dllFound": False, "multiplier": 1, "flowScalePct": 80, "performanceMode": False, "profileName": ""}
         data = self._read_lsfg_data()
         pname = self._active_lsfg_profile_name(data["profiles"])
         prof = data["profiles"][pname]
+        dll_path = str(data["global"].get("dll", "") or "")
         return {
             "installed": True,
+            "version": int(data["version"]),
+            "dllFound": bool(dll_path and Path(dll_path).exists()),
             "profileName": pname,
             "multiplier": int(prof["multiplier"]),
             "flowScalePct": int(round(float(prof["flow_scale"]) * 100)),
@@ -285,6 +387,7 @@ class HandheldTools:
             return {"ok": False, "message": "lsfg-vk not installed."}
         try:
             data = self._read_lsfg_data()
+            ver = int(data["version"])
             pname = self._active_lsfg_profile_name(data["profiles"])
             prof = data["profiles"][pname]
             if multiplier is not None:
@@ -294,22 +397,41 @@ class HandheldTools:
             if performance_mode is not None:
                 prof["performance_mode"] = bool(performance_mode)
 
-            lines = ["version = 2", "", "[global]"]
-            if data["global"]["dll"]:
-                lines.append(f"dll = {_toml_val(data['global']['dll'])}")
-            lines.append(f"allow_fp16 = {_toml_val(bool(data['global']['allow_fp16']))}")
-            for name, cfg in sorted(data["profiles"].items()):
-                lines.extend(["", "[[profile]]", f"name = {_toml_val(name)}"])
-                if cfg.get("active_in"):
-                    lines.append(f"active_in = {_toml_val(cfg['active_in'])}")
-                lines.extend([
-                    f"pacing_mode = {_toml_val(cfg.get('pacing_mode', 'vsync'))}",
-                    f"multiplier = {int(cfg['multiplier'])}",
-                    f"flow_scale = {float(cfg['flow_scale'])}",
-                    f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
-                    f"override_present_mode = {_toml_val(bool(cfg.get('override_present_mode', True)))}",
-                    f"preserve_swapchain_image_count = {_toml_val(bool(cfg.get('preserve_swapchain_image_count', False)))}",
-                ])
+            if ver == 1:
+                lines = ["version = 1", "", "[global]"]
+                if data["global"]["dll"]:
+                    lines.append(f"dll = {_toml_val(data['global']['dll'])}")
+                if not data["global"]["allow_fp16"]:
+                    lines.append("no_fp16 = true")
+                for exe_name, cfg in sorted(data["profiles"].items()):
+                    lines.extend([
+                        "",
+                        "[[game]]",
+                        f"exe = {_toml_val(exe_name)}",
+                        f"multiplier = {int(cfg['multiplier'])}",
+                        f"flow_scale = {float(cfg['flow_scale'])}",
+                        f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
+                        f"hdr_mode = {_toml_val(bool(cfg.get('hdr_mode', False)))}",
+                    ])
+                    if cfg.get("experimental_present_mode"):
+                        lines.append(f"experimental_present_mode = {_toml_val(cfg['experimental_present_mode'])}")
+            else:
+                lines = ["version = 2", "", "[global]"]
+                if data["global"]["dll"]:
+                    lines.append(f"dll = {_toml_val(data['global']['dll'])}")
+                lines.append(f"allow_fp16 = {_toml_val(bool(data['global']['allow_fp16']))}")
+                for name, cfg in sorted(data["profiles"].items()):
+                    lines.extend(["", "[[profile]]", f"name = {_toml_val(name)}"])
+                    if cfg.get("active_in"):
+                        lines.append(f"active_in = {_toml_val(cfg['active_in'])}")
+                    lines.extend([
+                        f"pacing_mode = {_toml_val(cfg.get('pacing_mode', 'vsync'))}",
+                        f"multiplier = {int(cfg['multiplier'])}",
+                        f"flow_scale = {float(cfg['flow_scale'])}",
+                        f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
+                        f"override_present_mode = {_toml_val(bool(cfg.get('override_present_mode', True)))}",
+                        f"preserve_swapchain_image_count = {_toml_val(bool(cfg.get('preserve_swapchain_image_count', False)))}",
+                    ])
 
             self.lsfg_conf.parent.mkdir(parents=True, exist_ok=True)
             self._chown(self.lsfg_conf.parent)
@@ -319,7 +441,7 @@ class HandheldTools:
             os.replace(tmp, self.lsfg_conf)
             self._chown(self.lsfg_conf)
             m = prof["multiplier"]
-            return {"ok": True, "message": f"LSFG {'OFF (1×)' if m <= 1 else f'{m}×'} • Flow {int(round(prof['flow_scale'] * 100))}%"}
+            return {"ok": True, "message": f"LSFG v{ver} {'OFF (1×)' if m <= 1 else f'{m}×'} • Flow {int(round(prof['flow_scale'] * 100))}%"}
         except Exception as exc:
             return {"ok": False, "message": f"lsfg-vk update failed: {exc}"}
 
@@ -556,18 +678,297 @@ class HandheldTools:
     def check_flatpak_updates(self) -> Dict[str, Any]:
         if not shutil.which("flatpak"):
             return {"ok": False, "supported": False, "count": 0, "apps": [], "message": "Flatpak not installed."}
+        seen: Set[str] = set()
+        apps: List[str] = []
+        errors: List[str] = []
         try:
-            r = self._run_as_user(["flatpak", "remote-ls", "--updates", "--columns=name"], timeout=15.0)
-            apps = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
-            return {"ok": True, "supported": True, "count": len(apps), "apps": apps[:8], "message": f"{len(apps)} Flatpak updates" if apps else "All Flatpaks up to date"}
+            # Check both --system (as root) and --user (as real user)
+            r_sys = self._run_as_root(["flatpak", "remote-ls", "--system", "--updates", "--columns=application,name"], timeout=20.0)
+            if r_sys.returncode == 0:
+                for ln in r_sys.stdout.splitlines():
+                    parts = [p.strip() for p in ln.split("\t") if p.strip()]
+                    if parts and parts[0] not in seen:
+                        seen.add(parts[0])
+                        apps.append(parts[1] if len(parts) > 1 else parts[0])
+            elif r_sys.stderr.strip():
+                errors.append(r_sys.stderr.strip().splitlines()[-1])
+
+            r_usr = self._run_as_user(["flatpak", "remote-ls", "--user", "--updates", "--columns=application,name"], timeout=20.0)
+            if r_usr.returncode == 0:
+                for ln in r_usr.stdout.splitlines():
+                    parts = [p.strip() for p in ln.split("\t") if p.strip()]
+                    if parts and parts[0] not in seen:
+                        seen.add(parts[0])
+                        apps.append(parts[1] if len(parts) > 1 else parts[0])
+            elif r_usr.stderr.strip() and "No remote" not in r_usr.stderr:
+                errors.append(r_usr.stderr.strip().splitlines()[-1])
+
+            if not apps and errors and r_sys.returncode != 0 and r_usr.returncode != 0:
+                return {"ok": False, "supported": True, "count": 0, "apps": [], "message": errors[0][:80]}
+            return {
+                "ok": True,
+                "supported": True,
+                "count": len(apps),
+                "apps": apps[:8],
+                "message": f"{len(apps)} Flatpak updates ready" if apps else "All Flatpaks up to date",
+            }
         except Exception as exc:
-            return {"ok": False, "supported": True, "count": 0, "apps": [], "message": str(exc)}
+            return {"ok": False, "supported": True, "count": 0, "apps": [], "message": str(exc)[:80]}
 
     def run_flatpak_updates(self) -> Dict[str, Any]:
         if not shutil.which("flatpak"):
             return {"ok": False, "message": "Flatpak not installed."}
         try:
-            r = self._run_as_user(["flatpak", "update", "-y", "--noninteractive"], timeout=180.0)
-            return {"ok": r.returncode == 0, "message": "Flatpaks updated" if r.returncode == 0 else "Flatpak update failed"}
+            errs: List[str] = []
+            ok_any = False
+
+            # Run --system update directly as root (avoids headless polkit denial on Bazzite/SteamOS!)
+            r_sys = self._run_as_root(["flatpak", "update", "--system", "-y", "--noninteractive"], timeout=240.0)
+            if r_sys.returncode == 0:
+                ok_any = True
+            elif r_sys.stderr.strip():
+                errs.append(r_sys.stderr.strip().splitlines()[-1])
+
+            # Run --user update as the real desktop/Steam user
+            r_usr = self._run_as_user(["flatpak", "update", "--user", "-y", "--noninteractive"], timeout=240.0)
+            if r_usr.returncode == 0:
+                ok_any = True
+            elif r_usr.stderr.strip() and "No remote" not in r_usr.stderr:
+                errs.append(r_usr.stderr.strip().splitlines()[-1])
+
+            if ok_any and not errs:
+                return {"ok": True, "message": "Flatpaks updated"}
+            if ok_any and errs:
+                return {"ok": True, "message": f"Updated (note: {errs[0][:60]})"}
+            return {"ok": False, "message": f"Update failed: {errs[0][:70]}" if errs else "Flatpak update failed"}
         except Exception as exc:
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": str(exc)[:80]}
+
+    # ==================== 6. SCREEN-OFF DOWNLOAD MODE (MAGICBLACK) ====================
+
+    def _find_backlight_dir(self) -> Optional[Path]:
+        bl_root = self.sys_root / "class" / "backlight"
+        if not bl_root.is_dir():
+            return None
+        dirs = sorted(bl_root.iterdir())
+        for d in dirs:
+            if (d / "brightness").exists():
+                return d
+        return None
+
+    def get_screen_off(self) -> Tuple[bool, bool]:
+        bl = self._find_backlight_dir()
+        if bl is None:
+            return (False, False)
+        try:
+            cur = int((bl / "brightness").read_text(encoding="utf-8").strip())
+            if cur > 0:
+                self._screen_off = False
+            return (True, cur == 0 and self._screen_off)
+        except Exception:
+            return (True, self._screen_off)
+
+    def set_screen_off(self, off: bool) -> Dict[str, Any]:
+        bl = self._find_backlight_dir()
+        if bl is None:
+            return {"ok": False, "message": "Backlight control unavailable."}
+        bf = bl / "brightness"
+        mf = bl / "max_brightness"
+        try:
+            cur = int(bf.read_text(encoding="utf-8").strip())
+            max_b = int(mf.read_text(encoding="utf-8").strip()) if mf.exists() else 65535
+            if off:
+                if cur > 0:
+                    self._saved_brightness = cur
+                bf.write_text("0", encoding="utf-8")
+                self._screen_off = True
+                return {"ok": True, "screenOff": True, "message": "Screen off (tap to wake)"}
+            else:
+                restore = self._saved_brightness if (self._saved_brightness and self._saved_brightness > 0) else max(1, max_b // 2)
+                restore = max(1, min(max_b, restore))
+                bf.write_text(str(restore), encoding="utf-8")
+                self._screen_off = False
+                return {"ok": True, "screenOff": False, "message": "Screen restored"}
+        except Exception as exc:
+            return {"ok": False, "message": f"Backlight failed: {exc}"}
+
+    def restore_screen_if_off(self) -> None:
+        if self._screen_off:
+            self.set_screen_off(False)
+
+    # ==================== 7. WI-FI POWER SAVE TOGGLE ====================
+
+    def _find_wifi_iface(self) -> Optional[str]:
+        net_root = self.sys_root / "class" / "net"
+        if not net_root.is_dir():
+            return None
+        for d in sorted(net_root.iterdir()):
+            if (d / "wireless").is_dir():
+                return d.name
+        return None
+
+    def get_wifi_powersave(self) -> Dict[str, Any]:
+        iface = self._find_wifi_iface()
+        if not iface or not shutil.which("iw"):
+            return {"supported": False, "iface": "", "enabled": True}
+        try:
+            r = self._run_as_root(["iw", "dev", iface, "get", "power_save"], timeout=2.0)
+            low = r.stdout.lower()
+            enabled = "off" not in low
+            return {"supported": True, "iface": iface, "enabled": enabled}
+        except Exception:
+            return {"supported": False, "iface": iface, "enabled": True}
+
+    def set_wifi_powersave(self, enabled: bool) -> Dict[str, Any]:
+        iface = self._find_wifi_iface()
+        if not iface or not shutil.which("iw"):
+            return {"ok": False, "message": "Wi-Fi power save control unavailable."}
+        mode = "on" if enabled else "off"
+        try:
+            r = self._run_as_root(["iw", "dev", iface, "set", "power_save", mode], timeout=3.0)
+            if r.returncode != 0:
+                return {"ok": False, "message": r.stderr.strip()[:70] or "iw failed"}
+            return {"ok": True, "message": f"Wi-Fi Power Save {'ON (battery)' if enabled else 'OFF (low ping)'}"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)[:70]}
+
+    # ==================== 8. 1-CLICK GITHUB SELF-UPDATER ====================
+
+    def get_current_version(self) -> str:
+        pkg = self.plugin_dir / "package.json"
+        try:
+            if pkg.exists():
+                return str(json.loads(pkg.read_text(encoding="utf-8")).get("version", "0.0.0")).lstrip("v")
+        except Exception:
+            pass
+        return "0.0.0"
+
+    @staticmethod
+    def parse_semver(ver: str) -> Tuple[int, int, int]:
+        m = re.match(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", ver or "")
+        if not m:
+            return (0, 0, 0)
+        return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
+
+    def _http_get_bytes(self, url: str, timeout: float = 20.0) -> bytes:
+        # Prefer system curl with clean env so PyInstaller OpenSSL CA paths never fail on Bazzite/SteamOS
+        if shutil.which("curl"):
+            r = subprocess.run(
+                ["curl", "-fsSL", "--max-time", str(int(timeout)), "-H", "User-Agent: Electron-Decky", url],
+                capture_output=True,
+                timeout=timeout + 3.0,
+                env=self._clean_env(for_user=False),
+            )
+            if r.returncode == 0 and r.stdout:
+                return r.stdout
+            err = r.stderr.decode("utf-8", errors="ignore").strip()
+            raise RuntimeError(err.splitlines()[-1] if err else f"curl exit {r.returncode}")
+        req = urllib.request.Request(url, headers={"User-Agent": "Electron-Decky"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def check_plugin_update(self, repo: str = "zach850/Electron") -> Dict[str, Any]:
+        cur = self.get_current_version()
+        try:
+            raw = self._http_get_bytes(f"https://api.github.com/repos/{repo}/releases/latest", timeout=10.0)
+            rel = json.loads(raw.decode("utf-8"))
+            tag = str(rel.get("tag_name", "")).strip()
+            latest = tag.lstrip("v")
+            asset_url = ""
+            for a in rel.get("assets", []):
+                if str(a.get("name", "")) == "Electron-Decky-Plugin.zip":
+                    asset_url = str(a.get("browser_download_url", ""))
+                    break
+            has_update = self.parse_semver(latest) > self.parse_semver(cur) and bool(asset_url)
+            res = {
+                "ok": True,
+                "currentVersion": cur,
+                "latestVersion": latest or cur,
+                "hasUpdate": has_update,
+                "downloadUrl": asset_url,
+                "message": f"Update v{latest} available!" if has_update else f"Up to date (v{cur})",
+            }
+            self._cached_update = res
+            return res
+        except Exception as exc:
+            return {
+                "ok": False,
+                "currentVersion": cur,
+                "latestVersion": cur,
+                "hasUpdate": False,
+                "downloadUrl": "",
+                "message": f"Update check failed: {str(exc)[:60]}",
+            }
+
+    def get_cached_update(self) -> Dict[str, Any]:
+        if self._cached_update is not None:
+            return self._cached_update
+        cur = self.get_current_version()
+        return {"ok": True, "currentVersion": cur, "latestVersion": cur, "hasUpdate": False, "downloadUrl": ""}
+
+    def install_plugin_update(self, download_url: Optional[str] = None, restart_decky: bool = True) -> Dict[str, Any]:
+        url = (download_url or "").strip()
+        if not url:
+            chk = self.check_plugin_update()
+            if not chk.get("ok"):
+                return chk
+            if not chk.get("hasUpdate"):
+                return {"ok": True, "message": chk.get("message", "Already up to date")}
+            url = str(chk.get("downloadUrl", ""))
+        if not url.startswith("https://github.com/") and not url.startswith("file://"):
+            return {"ok": False, "message": "Refused non-GitHub update URL."}
+
+        with tempfile.TemporaryDirectory(prefix="electron-decky-upd-") as tmp:
+            tmp_p = Path(tmp)
+            zip_path = tmp_p / "plugin.zip"
+            try:
+                if url.startswith("file://"):
+                    shutil.copy2(url[7:], zip_path)
+                else:
+                    zip_path.write_bytes(self._http_get_bytes(url, timeout=45.0))
+                extract_dir = tmp_p / "extracted"
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    for member in zf.namelist():
+                        if member.startswith("/") or ".." in Path(member).parts:
+                            return {"ok": False, "message": "Rejected unsafe zip entry."}
+                    zf.extractall(extract_dir)
+
+                src_root = extract_dir / "Electron" if (extract_dir / "Electron" / "plugin.json").exists() else extract_dir
+                if not (src_root / "plugin.json").exists() or not (src_root / "dist" / "index.js").exists():
+                    return {"ok": False, "message": "Invalid Electron-Decky-Plugin.zip package."}
+
+                # Atomic swap with backup rollback
+                backup_dir = tmp_p / "backup"
+                if self.plugin_dir.exists():
+                    shutil.copytree(self.plugin_dir, backup_dir)
+                try:
+                    self.plugin_dir.mkdir(parents=True, exist_ok=True)
+                    (self.plugin_dir / "dist").mkdir(parents=True, exist_ok=True)
+                    (self.plugin_dir / "py_modules").mkdir(parents=True, exist_ok=True)
+                    for rel_f in ("plugin.json", "package.json", "main.py", "dist/index.js"):
+                        sf = src_root / rel_f
+                        if sf.exists():
+                            shutil.copy2(sf, self.plugin_dir / rel_f)
+                    if (src_root / "py_modules").is_dir():
+                        for pyf in (src_root / "py_modules").glob("*.py"):
+                            shutil.copy2(pyf, self.plugin_dir / "py_modules" / pyf.name)
+                except Exception as copy_exc:
+                    if backup_dir.exists():
+                        shutil.copytree(backup_dir, self.plugin_dir, dirs_exist_ok=True)
+                    return {"ok": False, "message": f"Install rolled back: {copy_exc}"}
+            except Exception as exc:
+                return {"ok": False, "message": f"Update failed: {str(exc)[:70]}"}
+
+        new_ver = self.get_current_version()
+        self._cached_update = {"ok": True, "currentVersion": new_ver, "latestVersion": new_ver, "hasUpdate": False, "downloadUrl": ""}
+
+        if restart_decky and shutil.which("systemctl"):
+            # Restart Decky cleanly 1.2s after returning this response so the UI shows confirmation first
+            subprocess.Popen(
+                ["/bin/sh", "-c", "sleep 1.2 && systemctl restart plugin_loader"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=self._clean_env(for_user=False),
+            )
+        return {"ok": True, "restarting": restart_decky, "message": f"Updated to v{new_ver} — reloading Decky..."}

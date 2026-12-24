@@ -520,6 +520,31 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertIn("/path/Lossless.dll", saved_toml)
         self.assertIn("custom-other", saved_toml)
 
+        # 1b. lsfg-vk v1 auto-detection & lossless [[game]] round-trip
+        v1_home = self.base / "lsfg-v1-home"
+        (v1_home / ".local" / "lib").mkdir(parents=True)
+        (v1_home / ".local" / "lib" / "liblsfg-vk.so").write_bytes(b"Configuration file version is not supported, expected 1")
+        (v1_home / "lsfg").write_text("#!/bin/bash\nexport LSFG_PROCESS=decky-lsfg-vk\nexec \"$@\"\n")
+        v1_conf = v1_home / ".config" / "lsfg-vk" / "conf.toml"
+        v1_conf.parent.mkdir(parents=True)
+        v1_conf.write_text(
+            'version = 1\n\n[global]\ndll = "/games/Lossless.dll"\n\n'
+            '[[game]]\nexe = "decky-lsfg-vk"\nmultiplier = 2\nflow_scale = 0.8\nperformance_mode = false\n\n'
+            '[[game]]\nexe = "vkcube"\nmultiplier = 4\nperformance_mode = true\n',
+            encoding="utf-8",
+        )
+        v1_tools = HandheldTools(user_home=v1_home, lsfg_conf_override=str(v1_conf))
+        v1_st = v1_tools.get_lsfg_state()
+        self.assertEqual(v1_st["version"], 1)
+        self.assertEqual(v1_st["profileName"], "decky-lsfg-vk")
+        self.assertTrue(v1_tools.set_lsfg(multiplier=3, flow_scale_pct=70, performance_mode=True)["ok"])
+        v1_saved = v1_conf.read_text(encoding="utf-8")
+        self.assertIn("version = 1", v1_saved)
+        self.assertIn("[[game]]", v1_saved)
+        self.assertIn('exe = "decky-lsfg-vk"', v1_saved)
+        self.assertIn('exe = "vkcube"', v1_saved)
+        self.assertIn("multiplier = 3", v1_saved)
+
         # 2. Orphaned Storage Cleaner (protects installed, non-Steam shortcuts >= 2e9 & Proton runtimes)
         sa = fake_home / ".local" / "share" / "Steam" / "steamapps"
         (sa / "shadercache" / "1091500").mkdir(parents=True)
@@ -588,6 +613,65 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual(vol_pct, 65)
         self.assertFalse(muted)
         self.assertFalse(sinks[1]["active"])
+
+        # 5. Clean subprocess env strips Decky PyInstaller LD_LIBRARY_PATH / LD_PRELOAD
+        os.environ["LD_LIBRARY_PATH"] = "/tmp/_MEI12345"
+        try:
+            clean_env = tools._clean_env(for_user=True)
+            self.assertNotIn("LD_LIBRARY_PATH", clean_env)
+            self.assertNotIn("LD_PRELOAD", clean_env)
+        finally:
+            os.environ.pop("LD_LIBRARY_PATH", None)
+
+        # 6. Screen-Off Download Mode (backlight save -> 0 -> restore)
+        bl_dir = self.sys_root / "class" / "backlight" / "amdgpu_bl1"
+        bl_dir.mkdir(parents=True)
+        (bl_dir / "brightness").write_text("25000\n")
+        (bl_dir / "max_brightness").write_text("65535\n")
+        bl_tools = HandheldTools(user_home=fake_home, sys_root=str(self.sys_root))
+        sup, is_off = bl_tools.get_screen_off()
+        self.assertTrue(sup)
+        self.assertFalse(is_off)
+        self.assertTrue(bl_tools.set_screen_off(True)["ok"])
+        self.assertEqual((bl_dir / "brightness").read_text().strip(), "0")
+        self.assertTrue(bl_tools.get_screen_off()[1])
+        bl_tools.restore_screen_if_off()
+        self.assertEqual((bl_dir / "brightness").read_text().strip(), "25000")
+
+        # 7. 1-Click Self-Updater: semver compare, unsafe zip rejection, and atomic install
+        import zipfile
+
+        self.assertGreater(HandheldTools.parse_semver("v1.9.1"), HandheldTools.parse_semver("1.9.0"))
+        mock_plug = self.base / "mock-plugin"
+        (mock_plug / "dist").mkdir(parents=True)
+        (mock_plug / "py_modules").mkdir(parents=True)
+        (mock_plug / "package.json").write_text(json.dumps({"name": "electron-decky", "version": "1.9.0"}))
+        (mock_plug / "plugin.json").write_text(json.dumps({"name": "Electron"}))
+        (mock_plug / "dist" / "index.js").write_text("// old")
+        upd_tools = HandheldTools(user_home=fake_home, plugin_dir_override=str(mock_plug))
+        self.assertEqual(upd_tools.get_current_version(), "1.9.0")
+
+        # Reject non-GitHub URL
+        self.assertFalse(upd_tools.install_plugin_update("https://evil.example/plugin.zip", restart_decky=False)["ok"])
+
+        # Reject path-traversal zip
+        bad_zip = self.base / "bad.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zf.writestr("../escape.txt", "nope")
+        self.assertFalse(upd_tools.install_plugin_update(f"file://{bad_zip}", restart_decky=False)["ok"])
+
+        # Valid Electron-Decky-Plugin.zip atomic install
+        good_zip = self.base / "good.zip"
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr("Electron/plugin.json", json.dumps({"name": "Electron"}))
+            zf.writestr("Electron/package.json", json.dumps({"name": "electron-decky", "version": "1.9.1"}))
+            zf.writestr("Electron/main.py", "# v1.9.1")
+            zf.writestr("Electron/dist/index.js", "// v1.9.1 bundle")
+            zf.writestr("Electron/py_modules/handheld_tools.py", "# v1.9.1 tools")
+        ins = upd_tools.install_plugin_update(f"file://{good_zip}", restart_decky=False)
+        self.assertTrue(ins["ok"])
+        self.assertEqual(upd_tools.get_current_version(), "1.9.1")
+        self.assertEqual((mock_plug / "dist" / "index.js").read_text(), "// v1.9.1 bundle")
 
 
     def test_stress_chaos_and_regression_guards(self) -> None:

@@ -2,6 +2,18 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.1] — 2026-12-23
+### Added (`Electron.Decky`)
+- **1-Click In-QAM Self-Updater:** Quiet one-shot GitHub release check on load + manual `Check Update` & `Install vX.Y.Z` in `Gear` (and top HUD pill when an update is available) — downloads `Electron-Decky-Plugin.zip` via clean-env `curl`, validates zip paths & structure, atomically installs with rollback protection, and restarts Decky Loader automatically without Desktop Mode or terminal.
+- **1-Tap `~/lsfg %command%` Launch Option Toggle:** Set or clear Lossless Scaling launch options on the active game via `SteamClient.Apps.SetAppLaunchOptions` without opening the on-screen keyboard.
+- **Screen-Off Download Mode (`MagicBlack` replacement):** Turns backlight to `0` while keeping downloads awake and auto-restores brightness on toggle or plugin unload.
+- **Wi-Fi Power-Save Toggle:** 1-tap `iw dev <iface> set power_save off/on` to eliminate MediaTek MT7922 ping spikes.
+
+### Fixed & Simplified
+- **Lossless Scaling `lsfg-vk` v1 & v2 Auto-Detection:** Inspects installed `liblsfg-vk.so` / `lsfg-vk-cli` and writes the exact matching TOML schema (`version = 1` `[[game]]` vs `version = 2` `[[profile]]`), reads `LSFG_PROCESS` from `~/lsfg`, and auto-locates `Lossless.dll`.
+- **Flatpak Updater Fix:** Strips Decky PyInstaller's `LD_LIBRARY_PATH` / `LD_PRELOAD` so system `flatpak`/`wpctl`/`bluetoothctl` load clean system libraries, and updates `--system` Flatpaks as root + `--user` Flatpaks as the real user.
+- **Removed A/B Efficiency Bench from Decky QAM** for a cleaner, lighter `80 KB` zero-bleed UI.
+
 ## [v1.9.0] — 2026-12-23
 ### Added — One-Stop Handheld Gaming & System Hub (`Electron.Decky`)
 All 5 new integrations live in a single zero-dependency stdlib Python module ([handheld_tools.py](Electron.Decky/py_modules/handheld_tools.py)) with **0 extra background threads**, **0% idle CPU**, and a **77 KB** zero-bleed 3-tab QAM bundle:

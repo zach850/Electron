@@ -25,19 +25,6 @@ interface FanPoint {
   pct: number;
 }
 
-interface EffSlot {
-  label: string;
-  avgApuW: number;
-  avgSystemW: number;
-  avgTempC: number;
-  avgFps: number;
-  low1Fps: number;
-  fpsPerWatt: number;
-  fpsSamples: number;
-  estBatteryMinutes: number;
-  samples: number;
-}
-
 interface FrametimeState {
   available: boolean;
   source: string;
@@ -83,6 +70,8 @@ interface SavedGameSummary {
 
 interface LsfgState {
   installed: boolean;
+  version: number;
+  dllFound: boolean;
   profileName: string;
   multiplier: number;
   flowScalePct: number;
@@ -118,11 +107,31 @@ interface FlatpakCheckResult {
   message?: string;
 }
 
+interface WifiPsState {
+  supported: boolean;
+  iface: string;
+  enabled: boolean;
+}
+
+interface UpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  downloadUrl: string;
+  message?: string;
+}
+
 interface HandheldState {
   isHandheld: boolean;
   deviceName: string;
   backend: string;
   daemonConnected: boolean;
+  pluginVersion: string;
+  updateAvailable: boolean;
+  latestVersion: string;
+  supportsScreenOff: boolean;
+  screenOff: boolean;
   supportsTdp: boolean;
   splW: number;
   spptW: number;
@@ -194,12 +203,6 @@ interface HandheldState {
   frametime: FrametimeState;
   autoTdp: AutoTdpState;
   conflicts: ConflictState;
-  efficiency: {
-    recordingSlot: string | null;
-    slotA: EffSlot | null;
-    slotB: EffSlot | null;
-    diffSummary: string;
-  };
 }
 
 interface ActionResult {
@@ -232,9 +235,6 @@ const setActiveGame = callable<[app_id: string | null, name: string], ActionResu
 const setPerGameEnabled = callable<[app_id: string, name: string, enabled: boolean], ActionResult>("set_per_game_enabled");
 const copySlotProfile = callable<[direction: string], ActionResult>("copy_slot_profile");
 const deletePerGameProfile = callable<[app_id: string], ActionResult>("delete_per_game_profile");
-const startEffSlot = callable<[slot: string, label?: string], ActionResult>("start_efficiency_slot");
-const stopEffSlot = callable<[], ActionResult>("stop_efficiency_slot");
-const clearEffSlots = callable<[], ActionResult>("clear_efficiency_slots");
 const setAutoTdp = callable<[enabled: boolean, target_fps?: number, min_w?: number, max_w?: number], ActionResult>("set_auto_tdp");
 const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
 const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
@@ -248,6 +248,11 @@ const setAudioVolume = callable<[pct: number], ActionResult>("set_audio_volume")
 const toggleBluetoothDevice = callable<[mac: string, connect: boolean], ActionResult>("toggle_bluetooth_device");
 const checkFlatpakUpdates = callable<[], FlatpakCheckResult>("check_flatpak_updates");
 const runFlatpakUpdates = callable<[], ActionResult>("run_flatpak_updates");
+const setScreenOff = callable<[off: boolean], ActionResult>("set_screen_off");
+const getWifiPowersave = callable<[], WifiPsState>("get_wifi_powersave");
+const setWifiPowersave = callable<[enabled: boolean], ActionResult>("set_wifi_powersave");
+const checkPluginUpdate = callable<[], UpdateCheckResult>("check_plugin_update");
+const installPluginUpdate = callable<[], ActionResult>("install_plugin_update");
 
 const TARGET_FPS_PILLS = [30, 40, 45, 60, 90, 120];
 const CHARGE_LIMIT_PILLS = [60, 80, 90, 100];
@@ -534,7 +539,6 @@ function Content() {
   const [st, setSt] = useState<HandheldState | null>(null);
   const [tab, setTab] = useState<TabId>("power");
   const [showAdvancedTdp, setShowAdvancedTdp] = useState(false);
-  const [showAbLab, setShowAbLab] = useState(false);
   const [showAudioBt, setShowAudioBt] = useState(false);
   const [showStorage, setShowStorage] = useState(false);
   const [showFlatpak, setShowFlatpak] = useState(false);
@@ -554,6 +558,8 @@ function Content() {
   const [storageBusy, setStorageBusy] = useState<boolean>(false);
   const [flatpakState, setFlatpakState] = useState<FlatpakCheckResult | null>(null);
   const [flatpakBusy, setFlatpakBusy] = useState<boolean>(false);
+  const [wifiPs, setWifiPs] = useState<WifiPsState | null>(null);
+  const [updateBusy, setUpdateBusy] = useState<boolean>(false);
   const [statusFlash, setStatusFlash] = useState<string>("");
 
   const mountedRef = useRef<boolean>(true);
@@ -701,6 +707,34 @@ function Content() {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    if (tab === "gear" && wifiPs === null) {
+      getWifiPowersave()
+        .then((w) => {
+          if (mountedRef.current) setWifiPs(w);
+        })
+        .catch(() => {});
+    }
+  }, [tab, wifiPs]);
+
+  const applyLsfgLaunchOption = (appId: string, enable: boolean) => {
+    try {
+      const sc = (
+        window as unknown as {
+          SteamClient?: { Apps?: { SetAppLaunchOptions?: (id: number, opts: string) => void } };
+        }
+      ).SteamClient;
+      if (sc?.Apps?.SetAppLaunchOptions) {
+        sc.Apps.SetAppLaunchOptions(Number(appId), enable ? "~/lsfg %command%" : "");
+        notify({ ok: true, message: enable ? "Set ~/lsfg %command% (restart game)" : "Cleared launch options" });
+      } else {
+        notify({ ok: false, message: "SteamClient launch API unavailable" });
+      }
+    } catch (e) {
+      notify({ ok: false, message: String(e) });
+    }
+  };
 
   const notify = (res: ActionResult) => {
     if (res?.message) {
@@ -872,6 +906,28 @@ function Content() {
             )}
           </div>
         </PanelSectionRow>
+
+        {st.updateAvailable && (
+          <PanelSectionRow>
+            <TileGrid cols={1}>
+              <TileBtn
+                active
+                disabled={updateBusy}
+                accentColor="#34D399"
+                onClick={async () => {
+                  setUpdateBusy(true);
+                  try {
+                    notify(await installPluginUpdate());
+                  } finally {
+                    if (mountedRef.current) setUpdateBusy(false);
+                  }
+                }}
+              >
+                {updateBusy ? `Updating to v${st.latestVersion}...` : `⬆ Update Electron → v${st.latestVersion}`}
+              </TileBtn>
+            </TileGrid>
+          </PanelSectionRow>
+        )}
 
         {st.conflicts?.conflictDetected && !st.tdpGuard && (
           <PanelSectionRow>
@@ -1092,6 +1148,42 @@ function Content() {
               </>
             )}
           </PanelSection>
+          <PanelSection title={`Electron v${st.pluginVersion || "1.9"}`}>
+            <PanelSectionRow>
+              <TileGrid cols={st.updateAvailable ? 2 : 1}>
+                <TileBtn
+                  disabled={updateBusy}
+                  onClick={async () => {
+                    setUpdateBusy(true);
+                    try {
+                      notify(await checkPluginUpdate());
+                    } finally {
+                      if (mountedRef.current) setUpdateBusy(false);
+                    }
+                  }}
+                >
+                  {updateBusy ? "Checking..." : "Check Update"}
+                </TileBtn>
+                {st.updateAvailable && (
+                  <TileBtn
+                    active
+                    disabled={updateBusy}
+                    accentColor="#34D399"
+                    onClick={async () => {
+                      setUpdateBusy(true);
+                      try {
+                        notify(await installPluginUpdate());
+                      } finally {
+                        if (mountedRef.current) setUpdateBusy(false);
+                      }
+                    }}
+                  >
+                    {updateBusy ? "Updating..." : `Install v${st.latestVersion}`}
+                  </TileBtn>
+                )}
+              </TileGrid>
+            </PanelSectionRow>
+          </PanelSection>
         </>
       )}
 
@@ -1269,11 +1361,13 @@ function Content() {
           </PanelSection>
 
           {st.lsfg?.installed && (
-            <PanelSection title="Lossless Scaling (lsfg-vk)">
+            <PanelSection title={`Lossless Scaling (lsfg-vk v${st.lsfg.version || 1})`}>
               <PanelSectionRow>
                 <div style={{ width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>
-                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Frame Gen Multiplier</span>
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {st.lsfg.profileName || "Frame Gen"}{st.lsfg.dllFound ? "" : " (DLL missing)"}
+                    </span>
                     <strong style={{ color: st.lsfg.multiplier >= 2 ? "#34D399" : "#64748B", flexShrink: 0, whiteSpace: "nowrap" }}>
                       {st.lsfg.multiplier <= 1
                         ? "OFF (1×)"
@@ -1321,8 +1415,57 @@ function Content() {
                   </PanelSectionRow>
                 </>
               )}
+
+              {running.appId && (
+                <PanelSectionRow>
+                  <TileGrid cols={2}>
+                    <TileBtn onClick={() => applyLsfgLaunchOption(running.appId!, true)}>
+                      Set ~/lsfg Opt
+                    </TileBtn>
+                    <TileBtn onClick={() => applyLsfgLaunchOption(running.appId!, false)}>
+                      Clear Opt
+                    </TileBtn>
+                  </TileGrid>
+                </PanelSectionRow>
+              )}
             </PanelSection>
           )}
+          <PanelSection title={`Electron v${st.pluginVersion || "1.9"}`}>
+            <PanelSectionRow>
+              <TileGrid cols={st.updateAvailable ? 2 : 1}>
+                <TileBtn
+                  disabled={updateBusy}
+                  onClick={async () => {
+                    setUpdateBusy(true);
+                    try {
+                      notify(await checkPluginUpdate());
+                    } finally {
+                      if (mountedRef.current) setUpdateBusy(false);
+                    }
+                  }}
+                >
+                  {updateBusy ? "Checking..." : "Check Update"}
+                </TileBtn>
+                {st.updateAvailable && (
+                  <TileBtn
+                    active
+                    disabled={updateBusy}
+                    accentColor="#34D399"
+                    onClick={async () => {
+                      setUpdateBusy(true);
+                      try {
+                        notify(await installPluginUpdate());
+                      } finally {
+                        if (mountedRef.current) setUpdateBusy(false);
+                      }
+                    }}
+                  >
+                    {updateBusy ? "Updating..." : `Install v${st.latestVersion}`}
+                  </TileBtn>
+                )}
+              </TileGrid>
+            </PanelSectionRow>
+          </PanelSection>
         </>
       )}
 
@@ -1493,6 +1636,22 @@ function Content() {
               />
             </PanelSectionRow>
 
+            {wifiPs?.supported && (
+              <PanelSectionRow>
+                <ToggleField
+                  label="Wi-Fi Power Save"
+                  description={wifiPs.enabled ? `ON (${wifiPs.iface} · battery)` : `OFF (${wifiPs.iface} · low ping)`}
+                  checked={wifiPs.enabled}
+                  onChange={async (v) => {
+                    if (v === wifiPs.enabled) return;
+                    const res = await setWifiPowersave(v);
+                    notify(res);
+                    if (res.ok && mountedRef.current) setWifiPs({ ...wifiPs, enabled: v });
+                  }}
+                />
+              </PanelSectionRow>
+            )}
+
             {st.supportsMcuPowersave && (
               <PanelSectionRow>
                 <ToggleField
@@ -1521,6 +1680,20 @@ function Content() {
           </PanelSection>
 
           <PanelSection title="System Tools">
+            {st.supportsScreenOff && (
+              <PanelSectionRow>
+                <ToggleField
+                  label="Screen-Off Download Mode"
+                  description="Turns backlight off while downloads stay awake"
+                  checked={st.screenOff}
+                  onChange={async (v) => {
+                    if (v === st.screenOff) return;
+                    notify(await setScreenOff(v));
+                  }}
+                />
+              </PanelSectionRow>
+            )}
+
             <PanelSectionRow>
               <ToggleField
                 label="Audio & Bluetooth"
@@ -1777,92 +1950,6 @@ function Content() {
             )}
           </PanelSection>
 
-          <PanelSection title="A/B Efficiency Bench">
-            <PanelSectionRow>
-              <ToggleField
-                label="Show A/B FPS/Watt Diff"
-                description={st.efficiency.recordingSlot ? `Recording Slot ${st.efficiency.recordingSlot}...` : "Optional live A vs B wattage & FPS benchmark"}
-                checked={showAbLab || Boolean(st.efficiency.recordingSlot)}
-                onChange={setShowAbLab}
-              />
-            </PanelSectionRow>
-
-            {(showAbLab || Boolean(st.efficiency.recordingSlot)) && (
-              <>
-                <PanelSectionRow>
-                  <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#E2E8F0", lineHeight: 1.4 }}>
-                    {st.efficiency.diffSummary}
-                  </div>
-                </PanelSectionRow>
-
-                {(st.efficiency.slotA || st.efficiency.slotB) && (
-                  <PanelSectionRow>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "5px", width: "100%" }}>
-                      <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
-                        <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#34D399", textTransform: "uppercase" }}>
-                          Slot A {st.efficiency.slotA ? `(${st.efficiency.slotA.label})` : ""}
-                        </div>
-                        {st.efficiency.slotA ? (
-                          <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
-                            {st.efficiency.slotA.fpsSamples > 0 && (
-                              <div><strong>{st.efficiency.slotA.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotA.fpsPerWatt.toFixed(2)}/W</div>
-                            )}
-                            <div>{st.efficiency.slotA.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotA.estBatteryMinutes)}</div>
-                          </div>
-                        ) : (
-                          <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
-                        )}
-                      </div>
-
-                      <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
-                        <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#22D3EE", textTransform: "uppercase" }}>
-                          Slot B {st.efficiency.slotB ? `(${st.efficiency.slotB.label})` : ""}
-                        </div>
-                        {st.efficiency.slotB ? (
-                          <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
-                            {st.efficiency.slotB.fpsSamples > 0 && (
-                              <div><strong>{st.efficiency.slotB.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotB.fpsPerWatt.toFixed(2)}/W</div>
-                            )}
-                            <div>{st.efficiency.slotB.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotB.estBatteryMinutes)}</div>
-                          </div>
-                        ) : (
-                          <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
-                        )}
-                      </div>
-                    </div>
-                  </PanelSectionRow>
-                )}
-
-                <PanelSectionRow>
-                  <TileGrid cols={3}>
-                    <TileBtn
-                      active={st.efficiency.recordingSlot === "A"}
-                      accentColor="#34D399"
-                      onClick={async () => notify(await startEffSlot("A", `${st.splW}W`))}
-                    >
-                      {st.efficiency.recordingSlot === "A" ? "● Rec A" : "Rec A"}
-                    </TileBtn>
-                    <TileBtn
-                      active={st.efficiency.recordingSlot === "B"}
-                      onClick={async () => notify(await startEffSlot("B", `${st.splW}W`))}
-                    >
-                      {st.efficiency.recordingSlot === "B" ? "● Rec B" : "Rec B"}
-                    </TileBtn>
-                    {st.efficiency.recordingSlot ? (
-                      <TileBtn variant="warn" onClick={async () => notify(await stopEffSlot())}>
-                        Stop
-                      </TileBtn>
-                    ) : (
-                      <TileBtn onClick={async () => notify(await clearEffSlots())}>
-                        Clear
-                      </TileBtn>
-                    )}
-                  </TileGrid>
-                </PanelSectionRow>
-              </>
-            )}
-          </PanelSection>
-
           {st.savedPerGameProfiles?.length > 0 && (
             <PanelSection title={`Saved Game Profiles (${st.savedPerGameProfiles.length})`}>
               {st.savedPerGameProfiles.map((g) => (
@@ -1886,6 +1973,42 @@ function Content() {
               ))}
             </PanelSection>
           )}
+          <PanelSection title={`Electron v${st.pluginVersion || "1.9"}`}>
+            <PanelSectionRow>
+              <TileGrid cols={st.updateAvailable ? 2 : 1}>
+                <TileBtn
+                  disabled={updateBusy}
+                  onClick={async () => {
+                    setUpdateBusy(true);
+                    try {
+                      notify(await checkPluginUpdate());
+                    } finally {
+                      if (mountedRef.current) setUpdateBusy(false);
+                    }
+                  }}
+                >
+                  {updateBusy ? "Checking..." : "Check Update"}
+                </TileBtn>
+                {st.updateAvailable && (
+                  <TileBtn
+                    active
+                    disabled={updateBusy}
+                    accentColor="#34D399"
+                    onClick={async () => {
+                      setUpdateBusy(true);
+                      try {
+                        notify(await installPluginUpdate());
+                      } finally {
+                        if (mountedRef.current) setUpdateBusy(false);
+                      }
+                    }}
+                  >
+                    {updateBusy ? "Updating..." : `Install v${st.latestVersion}`}
+                  </TileBtn>
+                )}
+              </TileGrid>
+            </PanelSectionRow>
+          </PanelSection>
         </>
       )}
     </div>

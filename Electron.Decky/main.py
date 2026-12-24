@@ -40,6 +40,17 @@ class Plugin:
             self.engine.rgb_led_dir is not None,
         )
         self._watcher_task = asyncio.create_task(self._watcher_loop())
+        # One-shot quiet GitHub update check 4s after load (zero polling)
+        asyncio.create_task(self._oneshot_update_check())
+
+    async def _oneshot_update_check(self) -> None:
+        try:
+            await asyncio.sleep(4.0)
+            res = await asyncio.to_thread(self.engine.tools.check_plugin_update)
+            if res.get("hasUpdate"):
+                logger.info("Electron Decky update available: v%s -> v%s", res.get("currentVersion"), res.get("latestVersion"))
+        except Exception:
+            pass
 
     async def _unload(self) -> None:
         if self._watcher_task:
@@ -47,6 +58,7 @@ class Plugin:
             self._watcher_task = None
         if hasattr(self, "engine") and self.engine is not None:
             self.engine.tools.resume_all_paused()
+            self.engine.tools.restore_screen_if_off()
             self.engine.frametimes.close()
         logger.info("Electron Handheld unloaded cleanly.")
 
@@ -210,3 +222,18 @@ class Plugin:
 
     async def run_flatpak_updates(self) -> Dict[str, Any]:
         return await asyncio.to_thread(self._ensure_engine().tools.run_flatpak_updates)
+
+    async def set_screen_off(self, off: bool) -> Dict[str, Any]:
+        return self._ensure_engine().tools.set_screen_off(off)
+
+    async def get_wifi_powersave(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.get_wifi_powersave)
+
+    async def set_wifi_powersave(self, enabled: bool) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.set_wifi_powersave, enabled)
+
+    async def check_plugin_update(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.check_plugin_update)
+
+    async def install_plugin_update(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.install_plugin_update)
