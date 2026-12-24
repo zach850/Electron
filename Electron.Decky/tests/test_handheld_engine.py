@@ -986,6 +986,38 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertFalse(tools_sym.get_fps_overlay_state()["supported"])
         self.assertFalse(tools_sym.set_fps_overlay("fps")["ok"])
 
+        # 7. Regression guard for Linux fs.protected_regular=1 in /tmp: must NOT pass O_CREAT,
+        #    and if os.open still raises PermissionError, must cleanly fall back to _run_as_user!
+        seen_flags = []
+        orig_os_open = os.open
+
+        def spy_open(path, flags, *args, **kwargs):
+            if str(path) == str(cfg):
+                seen_flags.append(flags)
+            return orig_os_open(path, flags, *args, **kwargs)
+
+        os.open = spy_open  # type: ignore
+        try:
+            self.assertTrue(tools.set_fps_overlay("bar")["ok"])
+        finally:
+            os.open = orig_os_open  # type: ignore
+        self.assertTrue(seen_flags)
+        self.assertEqual(seen_flags[0] & os.O_CREAT, 0, "Must NOT pass O_CREAT on sticky /tmp file!")
+
+        def deny_open(path, flags, *args, **kwargs):
+            if str(path) == str(cfg):
+                raise PermissionError(13, "Permission denied", str(path))
+            return orig_os_open(path, flags, *args, **kwargs)
+
+        os.open = deny_open  # type: ignore
+        try:
+            r_fb = tools.set_fps_overlay("fps")
+            self.assertTrue(r_fb["ok"], r_fb)
+            self.assertEqual(tools.get_fps_overlay_state()["level"], "fps")
+            self.assertEqual(cfg.stat().st_ino, orig_ino)
+        finally:
+            os.open = orig_os_open  # type: ignore
+
 
 if __name__ == "__main__":
     unittest.main()

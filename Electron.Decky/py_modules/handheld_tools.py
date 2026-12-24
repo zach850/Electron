@@ -145,7 +145,7 @@ class HandheldTools:
                 env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
         return env
 
-    def _run_as_user(self, cmd: List[str], timeout: float = 8.0) -> subprocess.CompletedProcess:
+    def _run_as_user(self, cmd: List[str], timeout: float = 8.0, input_text: Optional[str] = None) -> subprocess.CompletedProcess:
         uid, gid = self._user_uid_gid()
         env = self._clean_env(for_user=True)
         is_root = hasattr(os, "geteuid") and os.geteuid() == 0 and uid != 0
@@ -155,6 +155,8 @@ class HandheldTools:
             "timeout": timeout,
             "env": env,
         }
+        if input_text is not None:
+            kwargs["input"] = input_text
         if is_root:
             kwargs["user"] = uid
             kwargs["group"] = gid
@@ -1325,11 +1327,25 @@ class HandheldTools:
 
         payload = "\n".join(preserved + self._FPS_OVERLAY_PRESETS[lv]) + "\n"
         try:
-            # IMPORTANT: write in-place (never os.replace) so mangoapp's inotify_add_watch
-            # inode, owner (deck/user), and 0600 permissions stay intact!
-            with open(cfg, "w", encoding="utf-8") as fh:
+            # IMPORTANT:
+            # 1. Open WITHOUT O_CREAT (O_WRONLY | O_TRUNC | O_NOFOLLOW) so Linux fs.protected_regular=1
+            #    in sticky /tmp never rejects root with Errno 13 (Permission denied) on user-owned files!
+            # 2. Write in-place (never os.replace) so mangoapp's inotify_add_watch inode, owner, and
+            #    0600 permissions stay intact!
+            flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(cfg), flags)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(payload)
                 fh.flush()
+        except PermissionError:
+            # Belt-and-suspenders fallback: write directly as the file's real user (UID 1000)
+            try:
+                r = self._run_as_user(["sh", "-c", 'cat > "$1"', "_", str(cfg)], timeout=2.0, input_text=payload)
+                if r.returncode != 0:
+                    err = (r.stderr or "permission denied").strip()
+                    return {"ok": False, "message": f"Failed to update FPS overlay: {err[:70]}"}
+            except Exception as exc:
+                return {"ok": False, "message": f"Failed to update FPS overlay: {exc}"}
         except OSError as exc:
             return {"ok": False, "message": f"Failed to update FPS overlay: {exc}"}
 

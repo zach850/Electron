@@ -2,6 +2,10 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.4] — 2026-12-23
+### Fixed (`Electron.Decky`)
+- **In-Game FPS Overlay `Errno 13 (Permission denied)` on Bazzite/Fedora:** Switched `set_fps_overlay()` from `open(..., "w")` (which sets `O_CREAT` and is blocked for `root` by Linux `fs.protected_regular=1` on user-owned `/tmp/mangohud.*` files) to `os.open(..., O_WRONLY | O_TRUNC | O_NOFOLLOW)` with an automatic UID-dropped `_run_as_user` fallback — preserving `mangoapp`'s `inotify` inode and `0600` permissions cleanly.
+
 ## [v1.9.3] — 2026-12-23
 ### Added (`Electron.Decky`)
 - **1-Tap In-Game FPS Overlay (`Off | FPS | Bar | Full`):** Live, 0% extra CPU, anti-cheat-safe Gamescope / `mangoapp` FPS overlay right on the `Power` tab — discovers the active `mangoapp` `MANGOHUD_CONFIGFILE` via `/proc` (with PID caching & symlink guard), writes in-place to preserve the `inotify` inode, permissions, and Steam `control`/`fsr_steam_sharpness`/`nis_steam_sharpness` settings, and stays in sync with Steam's native Performance Overlay slider.
