@@ -16,7 +16,7 @@ Thanks for helping make **Electron** the lightest, most honest open-source PC ga
 ```powershell
 git clone https://github.com/zach850/Electron.git
 cd Electron
-dotnet build ElectronNative.csproj -c Release
+dotnet build Electron.Windows.csproj -c Release
 .\bin\Release\net9.0-windows\Electron.exe
 ```
 

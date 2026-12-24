@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$proj = Join-Path $root 'ElectronNative.csproj'
+$proj = Join-Path $root 'Electron.Windows.csproj'
 $dist = Join-Path $root 'dist'
 $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
 $dotnet = if ($dotnetCmd) { $dotnetCmd.Source } else { 'C:\Program Files\dotnet\dotnet.exe' }

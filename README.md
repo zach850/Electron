@@ -100,7 +100,7 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 <details>
 <summary><strong>Windows vs. Linux Technical Matrix</strong></summary>
 
-| Layer | Windows (`ElectronNative`) | Linux (`Electron.Linux`) |
+| Layer | Windows (`Electron.Windows`) | Linux (`Electron.Linux`) |
 |---|---|---|
 | **UI** | .NET 9 WPF (`SoftwareOnly`, 0% GPU) + Native Win32 HUD | .NET 9 Avalonia (Wayland & X11) |
 | **NVIDIA** | NVML + NVAPI (`mV`, Hotspot, V/F, Cap, Power, Fan) | `libnvidia-ml.so.1` (V/F, Cap, Power, Fan) |
@@ -121,7 +121,7 @@ Live 10-second simultaneous measurement on **Windows 11 (`i9-10900K · RTX 3070`
 ```powershell
 git clone https://github.com/zach850/Electron.git
 cd Electron
-dotnet build ElectronNative.csproj -c Release
+dotnet build Electron.Windows.csproj -c Release
 .\bin\Release\net9.0-windows\Electron.exe
 ```
 

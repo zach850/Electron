@@ -9,6 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\ElectronNative.csproj" />
+    <ProjectReference Include="..\..\Electron.Windows.csproj" />
   </ItemGroup>
 </Project>
