@@ -189,20 +189,13 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertTrue(self.eng.set_charge_limit(80)["ok"])
         self.assertEqual((self.sys_root / "class/power_supply/BAT0/charge_control_end_threshold").read_text().strip(), "80")
 
-        # Shared handheld.json schema verification
+        # Shared handheld.json schema verification & lean get_state (no removed A/B/governor/mangoPreset bloat)
         saved = json.loads((self.cfg_dir / "handheld.json").read_text())
         self.assertGreaterEqual(saved["schemaVersion"], 1)
         self.assertEqual(saved["chargeLimitPct"], 80)
-
-        # A/B Efficiency Diff
-        self.eng.start_efficiency_slot("A", "10W")
-        self.eng.get_state()
-        (self.sys_root / "class/power_supply/BAT0/power_now").write_text("32000000\n")
-        self.eng.start_efficiency_slot("B", "25W")
-        self.eng.get_state()
-        self.eng.stop_efficiency_slot()
-        diff = self.eng.get_efficiency_diff()
-        self.assertIn("+12.0W", diff)
+        st_lean = self.eng.get_state()
+        for dead_key in ("efficiency", "mangoPreset", "availableGovernors", "cpuGovernor"):
+            self.assertNotIn(dead_key, st_lean)
 
     def test_boot_mid_game_does_not_clobber_manual_tdp(self) -> None:
         """Opening Decky mid-game without a per-game profile must NOT overwrite manual TDP."""
@@ -353,22 +346,14 @@ class TestHandheldEngine(unittest.TestCase):
             self.assertIsNotNone(msg_dn)
             self.assertEqual(eng._read_current_spl(), bumped - 1)
 
-            # 3. Real FPS/Watt A/B Efficiency Diff
+            # 3. Live FPS/Watt telemetry in get_state()
             eng.set_auto_tdp(False)
             eng.frametimes.reset()
             os.write(wfd, ("frametime_ms=18.52\n" * 20).encode())  # 54.0 FPS at 20W total = 2.70 FPS/W
-            eng.start_efficiency_slot("A", "15W")
-            eng.get_state()
-
-            (self.sys_root / "class/power_supply/BAT0/power_now").write_text("31000000\n")
-            eng.frametimes.reset()
-            os.write(wfd, ("frametime_ms=16.13\n" * 20).encode())  # 62.0 FPS at 31W total = 2.00 FPS/W
-            eng.start_efficiency_slot("B", "25W")
-            eng.get_state()
-            eng.stop_efficiency_slot()
-            diff = eng.get_efficiency_diff()
-            self.assertIn("+8.0 FPS", diff)
-            self.assertIn("FPS/W", diff)
+            st_ft = eng.get_state()["frametime"]
+            self.assertTrue(st_ft["available"])
+            self.assertGreater(st_ft["fps"], 50.0)
+            self.assertGreater(st_ft["fpsPerWatt"], 2.0)
         finally:
             os.close(wfd)
             eng.frametimes.close()
@@ -441,11 +426,10 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual((self.sys_root / "class/hwmon/hwmon11/pwm1_enable").read_text().strip(), "1")
         self.assertEqual((self.sys_root / "class/power_supply/BAT0/charge_control_end_threshold").read_text().strip(), "80")
 
-        # 6. savedPerGameProfiles delete + clear efficiency slots
+        # 6. savedPerGameProfiles delete
         self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 1)
         self.assertTrue(self.eng.delete_per_game_profile("1091500")["ok"])
         self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 0)
-        self.assertTrue(self.eng.clear_efficiency_slots()["ok"])
 
         # 7. Single-writer electron-daemon Unix socket bridge test
         import socket as pysock
@@ -484,8 +468,8 @@ class TestHandheldEngine(unittest.TestCase):
             dt.join(timeout=3)
             srv.close()
 
-    def test_handheld_tools_pause_lsfg_storage_audio_flatpak(self) -> None:
-        """Test all 5 integrated lightweight handheld tools: Pause Games, lsfg-vk v2, Storage Cleaner, Audio/BT, Flatpak."""
+    def test_handheld_tools_pause_lsfg_storage_flatpak(self) -> None:
+        """Test integrated lightweight handheld tools: Pause Games, lsfg-vk v1/v2, Storage Cleaner, Flatpak, Screen-Off & Self-Updater."""
         import os
         import subprocess
         from handheld_tools import HandheldTools
@@ -590,31 +574,20 @@ class TestHandheldEngine(unittest.TestCase):
             res_r = tools.toggle_pause_game("777777", pause=False)
             self.assertTrue(res_r["ok"])
             self.assertFalse(tools.is_game_paused("777777"))
-        finally:
-            child.terminate()
+
+            # 3b. Auto-resume on queued SIGTERM so Steam 'Exit Game' never hangs on a frozen game
+            self.assertTrue(tools.toggle_pause_game("777777", pause=True)["ok"])
+            child.terminate()  # queues SIGTERM while stopped
+            resumed_exiting = tools.auto_resume_terminating_paused()
+            self.assertIn("777777", resumed_exiting)
+            self.assertFalse(tools.is_game_paused("777777"))
             child.wait(timeout=3)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=3)
 
-        # 4. Bluetooth MAC input validation rejects injection + wpctl status parser test
-        bad_bt = tools.toggle_bluetooth_device("bad;rm -rf /", True)
-        self.assertFalse(bad_bt["ok"])
-
-        sample_wpctl = (
-            "Audio\n"
-            " ├─ Sinks:\n"
-            " │  *   52. Family 17h/19h/1ah HD Audio Controller Analog Stereo [vol: 0.65]\n"
-            " │      58. HDMI / DisplayPort Output                           [vol: 1.00 MUTED]\n"
-            " ├─ Sources:\n"
-            " │  *   60. Internal Microphone                                 [vol: 0.80]\n"
-        )
-        sinks, vol_pct, muted = HandheldTools.parse_wpctl_sinks(sample_wpctl)
-        self.assertEqual(len(sinks), 2)
-        self.assertTrue(sinks[0]["active"])
-        self.assertEqual(sinks[0]["id"], 52)
-        self.assertEqual(vol_pct, 65)
-        self.assertFalse(muted)
-        self.assertFalse(sinks[1]["active"])
-
-        # 5. Clean subprocess env strips Decky PyInstaller LD_LIBRARY_PATH / LD_PRELOAD
+        # 4. Clean subprocess env strips Decky PyInstaller LD_LIBRARY_PATH / LD_PRELOAD
         os.environ["LD_LIBRARY_PATH"] = "/tmp/_MEI12345"
         try:
             clean_env = tools._clean_env(for_user=True)
@@ -828,7 +801,7 @@ class TestHandheldEngine(unittest.TestCase):
                 elif op == 11:
                     self.eng.copy_slot_profile(rng.choice(["bat_to_ac", "ac_to_bat", "bad"]))
                 elif op == 12:
-                    self.eng.clear_efficiency_slots()
+                    self.eng.set_tdp_guard(bool(rng.randint(0, 1)))
                 elif op == 13:
                     self.eng.set_charge_limit(rng.choice([10, 60, 80, 90, 100, 150]))
                 else:
@@ -934,11 +907,12 @@ class TestHandheldEngine(unittest.TestCase):
         import os
         from handheld_tools import HandheldTools
 
-        # 1. No mangoapp running -> supported=False
+        # 1. No mangoapp running -> supported=False + 5s miss-cache avoids scanning /proc every tick
         empty_proc = self.base / "proc-no-mango"
         empty_proc.mkdir()
         tools_none = HandheldTools(user_home=self.base, proc_root=str(empty_proc))
         self.assertEqual(tools_none.get_fps_overlay_state(), {"supported": False, "level": "off"})
+        self.assertGreater(tools_none._mangoapp_miss_until, 0.0)
         self.assertFalse(tools_none.set_fps_overlay("fps")["ok"])
 
         # 2. Mock Gaming Mode mangoapp process in /proc + /tmp-like config file
@@ -986,23 +960,43 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertFalse(tools_sym.get_fps_overlay_state()["supported"])
         self.assertFalse(tools_sym.set_fps_overlay("fps")["ok"])
 
-        # 7. Regression guard for Linux fs.protected_regular=1 in /tmp: must NOT pass O_CREAT,
+        # 7. Regression guard for Linux fs.protected_regular=1 in /tmp & zero-delay in-place write:
+        #    must NOT pass O_CREAT or O_TRUNC (avoids 0-byte IN_MODIFY race), must NOT spawn
+        #    blocking mangohudctl subprocesses, must leave zero stale keys when shrinking full -> off,
         #    and if os.open still raises PermissionError, must cleanly fall back to _run_as_user!
         seen_flags = []
+        subprocess_calls = []
         orig_os_open = os.open
+        orig_run_as_user = tools._run_as_user
 
         def spy_open(path, flags, *args, **kwargs):
             if str(path) == str(cfg):
                 seen_flags.append(flags)
             return orig_os_open(path, flags, *args, **kwargs)
 
+        def spy_run_as_user(cmd, *args, **kwargs):
+            subprocess_calls.append(cmd)
+            return orig_run_as_user(cmd, *args, **kwargs)
+
         os.open = spy_open  # type: ignore
+        tools._run_as_user = spy_run_as_user  # type: ignore
         try:
-            self.assertTrue(tools.set_fps_overlay("bar")["ok"])
+            self.assertTrue(tools.set_fps_overlay("full")["ok"])
+            self.assertTrue(tools.set_fps_overlay("off")["ok"])
         finally:
             os.open = orig_os_open  # type: ignore
-        self.assertTrue(seen_flags)
-        self.assertEqual(seen_flags[0] & os.O_CREAT, 0, "Must NOT pass O_CREAT on sticky /tmp file!")
+            tools._run_as_user = orig_run_as_user  # type: ignore
+        self.assertGreaterEqual(len(seen_flags), 2)
+        for fl in seen_flags:
+            self.assertEqual(fl & os.O_CREAT, 0, "Must NOT pass O_CREAT on sticky /tmp file!")
+            self.assertEqual(fl & os.O_TRUNC, 0, "Must NOT pass O_TRUNC (avoids 0-byte IN_MODIFY race)!")
+        self.assertEqual(subprocess_calls, [], "Happy-path set_fps_overlay must NOT spawn blocking subprocesses!")
+        off_txt = cfg.read_text(encoding="utf-8")
+        self.assertIn("no_display", off_txt)
+        self.assertNotIn("frame_timing", off_txt, "Shrinking full -> off must overwrite all previous keys!")
+        self.assertNotIn("gpu_stats", off_txt)
+        self.assertEqual(tools.get_fps_overlay_state()["level"], "off")
+        self.assertEqual(cfg.stat().st_ino, orig_ino)
 
         def deny_open(path, flags, *args, **kwargs):
             if str(path) == str(cfg):

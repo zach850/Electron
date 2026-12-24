@@ -2,6 +2,12 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.6] — 2026-12-24
+### Fixed & Improved (`Electron.Decky`)
+- **Zero-Delay In-Game FPS Overlay & Optimistic QAM Controls:** Removed the blocking `mangohudctl reload-cfg` subprocess (`timeout=1.0s`) and eliminated the 0-byte `O_TRUNC` `IN_MODIFY` race in `set_fps_overlay()` (now writes atomically in-place via `O_WRONLY | O_NOFOLLOW` with comment padding so `mangoapp` reloads on the very first `inotify` event). Added instant `0ms` optimistic UI updates with epoch-based stale-poll protection across all QAM buttons and toggles.
+- **Non-Blocking Event Loop & Auto-Resume on Exit:** Offloaded sleeping/I/O-heavy engine operations (`apply_preset`, `set_active_game`, `set_per_game_enabled`, `set_smt`, `on_resume`, `toggle_pause_game`, `get_state`, and the background watcher tick) via `asyncio.to_thread`, added automatic `SIGCONT` resume for frozen games receiving queued `SIGTERM`/`SIGINT` (preventing Steam "Exit Game" hangs), cached `liblsfg-vk.so` version reads & `Lossless.dll` lookups, added a 5s `/proc` miss-cache for `mangoapp`, and added a 150ms ping timeout + 30s backoff for stale `electron-daemon` sockets.
+- **Faster Power Tab Layout & Cleanup:** Moved **FPS Overlay** (`Off | FPS | Bar | Full`) to the very top of the `Power` tab right above **Power Profiles** & the TDP slider (zero scrolling needed mid-game), removed duplicate `Check Update` footers from `Power` and `Tune`, removed dead A/B Efficiency Bench & unused `get_state()` fields, and removed the redundant Audio & Bluetooth switcher (already native in Steam QAM).
+
 ## [v1.9.5] — 2026-12-23
 ### Fixed (Windows & Linux Parity)
 - **Instant Game-Exit Detection & Live `● PLAYING` Refresh:**

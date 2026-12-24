@@ -245,7 +245,7 @@ class HandheldEngine:
             if daemon_socket_override is not None
             else ("/run/electron/electrond.sock" if str(sys_root) == "/sys" else "")
         )
-        self._daemon_check_ts: float = 0.0
+        self._daemon_retry_after: float = 0.0
         self._daemon_available: bool = False
         self._etc_wants_dir = Path(etc_systemd_wants_dir) if etc_systemd_wants_dir else Path("/etc/systemd/system/multi-user.target.wants")
         self._decky_plugins_dir = Path(decky_plugins_dir) if decky_plugins_dir else (self.user_home / "homebrew" / "plugins")
@@ -287,7 +287,6 @@ class HandheldEngine:
         self._gpu_locked_max = 0
         self.cpu_min_mhz, self.cpu_max_mhz = 600, 5100
         self.cpu_threads_total: int = 0
-        self.available_governors: List[str] = []
 
         self.active_game_id: Optional[str] = None
         self.active_game_name: str = ""
@@ -313,11 +312,6 @@ class HandheldEngine:
         self._autotdp_mode: str = "off"
         self._autotdp_status: str = "Off"
 
-        # A/B efficiency comparison slots
-        self.slot_a: Optional[Dict[str, Any]] = None
-        self.slot_b: Optional[Dict[str, Any]] = None
-        self.recording_slot: Optional[str] = None
-
         self._discover_hardware()
         self.detected_power_daemons = self._detect_power_daemons()
         self.settings = self._load_settings()
@@ -340,13 +334,15 @@ class HandheldEngine:
     def _is_daemon_available(self, force: bool = False) -> bool:
         if not self._daemon_socket or not os.path.exists(self._daemon_socket):
             self._daemon_available = False
+            self._daemon_retry_after = 0.0
             return False
         now = time.monotonic()
-        if not force and (now - self._daemon_check_ts) < 5.0:
+        if not force and now < self._daemon_retry_after:
             return self._daemon_available
-        self._daemon_check_ts = now
-        res = self._try_daemon_call("ping", None, timeout_s=0.8)
+        res = self._try_daemon_call("ping", None, timeout_s=0.15)
         self._daemon_available = bool(res and res.get("ok"))
+        # Back off 30s on stale/unresponsive socket so get_state() never stalls repeatedly
+        self._daemon_retry_after = now + (15.0 if self._daemon_available else 30.0)
         return self._daemon_available
 
     def _try_daemon_call(self, cmd: str, args: Optional[Dict[str, Any]] = None, timeout_s: float = 2.0) -> Optional[Dict[str, Any]]:
@@ -375,6 +371,7 @@ class HandheldEngine:
             return {"ok": bool(parsed.get("Ok", parsed.get("ok", False))), "message": str(parsed.get("Message", parsed.get("message", "")))}
         except Exception:
             self._daemon_available = False
+            self._daemon_retry_after = time.monotonic() + 30.0
             return None
 
     # ==================== HARDWARE DISCOVERY ====================
@@ -443,9 +440,6 @@ class HandheldEngine:
                 self.cpu_min_mhz = max(400, (lo_khz // 100000) * 100)
                 # Keep slider max strictly below hw_max (minus 50MHz margin) so every cap value is a real cap
                 self.cpu_max_mhz = max(self.cpu_min_mhz + 200, ((hi_khz - 50000) // 100000) * 100)
-            govs = self._read_str(c0 / "scaling_available_governors").split()
-            if govs:
-                self.available_governors = govs
 
         # Joystick / handheld RGB LED scan
         leds_root = self.sys_root / "class" / "leds"
@@ -686,7 +680,6 @@ class HandheldEngine:
         cpu_root = self.sys_root / "devices" / "system" / "cpu"
         cpu_boost = self._read_int(cpu_root / "cpufreq" / "boost", 1) == 1
         cpu_epp = self._read_str(cpu_root / "cpu0" / "cpufreq" / "energy_performance_preference") or "balance_performance"
-        cpu_gov = self._read_str(cpu_root / "cpu0" / "cpufreq" / "scaling_governor") or "powersave"
         smt_ctrl = cpu_root / "smt" / "control"
         smt_supported = smt_ctrl.exists()
         smt_enabled = (self._read_str(smt_ctrl).lower() != "off") if smt_supported else True
@@ -739,19 +732,6 @@ class HandheldEngine:
 
         # Check for external power daemon TDP overwrites
         self.check_tdp_conflict(current_spl_override=spl)
-
-        # Sample active A/B slot if recording
-        if self.recording_slot:
-            self._record_eff_sample(
-                apu_w,
-                bat_draw_w,
-                on_ac,
-                cpu_temp or gpu_temp,
-                gpu_temp,
-                e_full_wh or 80.0,
-                float(ft["fps"]) if ft["available"] else 0.0,
-                float(ft["low1Fps"]) if ft["available"] else 0.0,
-            )
 
         auto_cfg = self._get_active_autotdp_cfg()
         auto_en = bool(auto_cfg.get("enabled", False))
@@ -826,8 +806,6 @@ class HandheldEngine:
             "vramTotalMb": vram_total_mb,
             "cpuBoost": cpu_boost,
             "cpuEpp": cpu_epp,
-            "cpuGovernor": cpu_gov,
-            "availableGovernors": list(self.available_governors),
             "smtSupported": smt_supported,
             "smtEnabled": smt_enabled,
             "cpuThreadsTotal": self.cpu_threads_total,
@@ -859,7 +837,6 @@ class HandheldEngine:
             "tdpGuard": bool(self.settings.get("tdpGuard", False)),
             "resumeReapply": bool(self.settings.get("resumeReapply", True)),
             "resumeCount": self.resume_count,
-            "mangoPreset": str(self.settings.get("mangoPreset", "minimal")),
             "activeGameId": self.active_game_id,
             "activeGameName": self.active_game_name,
             "gamePaused": self.tools.is_game_paused(self.active_game_id),
@@ -893,12 +870,6 @@ class HandheldEngine:
                 "conflictDetail": self.conflict_detail,
                 "conflictCount": self.conflict_count,
                 "guardEnforcements": self.guard_enforcements,
-            },
-            "efficiency": {
-                "recordingSlot": self.recording_slot,
-                "slotA": self.slot_a,
-                "slotB": self.slot_b,
-                "diffSummary": self.get_efficiency_diff(),
             },
         }
 
@@ -1693,6 +1664,9 @@ class HandheldEngine:
         norm_id = str(app_id).strip() if app_id else None
         if norm_id == self.active_game_id:
             return {"ok": True, "switched": False}
+        prev_id = self.active_game_id
+        if prev_id:
+            self.tools.resume_if_paused(prev_id)
         self.active_game_id = norm_id
         self.active_game_name = name.strip()
 
@@ -1800,88 +1774,6 @@ class HandheldEngine:
         if res["ok"]:
             return f"{'AC Plugged In' if on_ac else 'On Battery'} → {prof['splW']}W"
         return None
-
-    # ==================== A/B EFFICIENCY DIFF ====================
-
-    def start_efficiency_slot(self, slot: str, label: str = "") -> Dict[str, Any]:
-        s = slot.upper()
-        if s not in ("A", "B"):
-            return {"ok": False, "message": "Slot must be A or B"}
-        self.recording_slot = None
-        st = self.get_state()
-        rec = {
-            "label": label or f"{st['splW']}W",
-            "avgApuW": 0.0,
-            "avgSystemW": 0.0,
-            "avgTempC": 0.0,
-            "avgFps": 0.0,
-            "low1Fps": 0.0,
-            "fpsPerWatt": 0.0,
-            "fpsSamples": 0,
-            "estBatteryMinutes": 0,
-            "samples": 0,
-        }
-        if s == "A":
-            self.slot_a = rec
-        else:
-            self.slot_b = rec
-        self.recording_slot = s
-        return {"ok": True, "message": f"Recording Slot {s} ({rec['label']})"}
-
-    def stop_efficiency_slot(self) -> Dict[str, Any]:
-        self.recording_slot = None
-        return {"ok": True, "message": "Efficiency recording stopped"}
-
-    def clear_efficiency_slots(self) -> Dict[str, Any]:
-        self.recording_slot = None
-        self.slot_a = None
-        self.slot_b = None
-        return {"ok": True, "message": "A/B slots cleared"}
-
-    def _record_eff_sample(
-        self,
-        apu_w: float,
-        bat_draw_w: float,
-        on_ac: bool,
-        cpu_t: int,
-        gpu_t: int,
-        full_wh: float,
-        fps: float = 0.0,
-        low1_fps: float = 0.0,
-    ) -> None:
-        slot = self.slot_a if self.recording_slot == "A" else self.slot_b
-        if not slot:
-            return
-        sys_w = bat_draw_w if (not on_ac and bat_draw_w >= 1.5) else max(6.0, apu_w + 5.5)
-        n = slot["samples"]
-        slot["avgApuW"] = round((slot["avgApuW"] * n + apu_w) / (n + 1), 1)
-        slot["avgSystemW"] = round((slot["avgSystemW"] * n + sys_w) / (n + 1), 1)
-        slot["avgTempC"] = round((slot["avgTempC"] * n + max(cpu_t, gpu_t)) / (n + 1), 1)
-        slot["estBatteryMinutes"] = round((full_wh / max(5.0, slot["avgSystemW"])) * 60.0)
-        slot["samples"] = n + 1
-        if fps > 0.5:
-            fn = slot["fpsSamples"]
-            slot["avgFps"] = round((slot["avgFps"] * fn + fps) / (fn + 1), 1)
-            slot["low1Fps"] = round((slot["low1Fps"] * fn + (low1_fps or fps)) / (fn + 1), 1)
-            slot["fpsSamples"] = fn + 1
-            slot["fpsPerWatt"] = round(slot["avgFps"] / max(5.0, slot["avgSystemW"]), 2)
-
-    def get_efficiency_diff(self) -> str:
-        if not self.slot_a or not self.slot_b or self.slot_a["samples"] == 0 or self.slot_b["samples"] == 0:
-            return "Record Slot A & Slot B to compare real FPS/W, wattage, temps & battery runtime."
-        dw = round(self.slot_b["avgSystemW"] - self.slot_a["avgSystemW"], 1)
-        dt = round(self.slot_b["avgTempC"] - self.slot_a["avgTempC"], 1)
-        dm = self.slot_b["estBatteryMinutes"] - self.slot_a["estBatteryMinutes"]
-        if self.slot_a["fpsSamples"] > 0 and self.slot_b["fpsSamples"] > 0:
-            dfps = round(self.slot_b["avgFps"] - self.slot_a["avgFps"], 1)
-            dlow = round(self.slot_b["low1Fps"] - self.slot_a["low1Fps"], 1)
-            pct = round((dfps / max(1.0, self.slot_a["avgFps"])) * 100.0)
-            return (
-                f"{self.slot_b['label']} vs {self.slot_a['label']}: "
-                f"{dfps:+.1f} FPS ({pct:+d}%, 1% {dlow:+.1f}) · {dw:+.1f}W · {dm:+d}m bat · "
-                f"{self.slot_b['fpsPerWatt']:.2f} vs {self.slot_a['fpsPerWatt']:.2f} FPS/W"
-            )
-        return f"{self.slot_b['label']} vs {self.slot_a['label']}: {dw:+.1f}W · {dt:+.1f}°C · {dm:+d} min battery"
 
     # ==================== SHARED PERSISTENCE ====================
 

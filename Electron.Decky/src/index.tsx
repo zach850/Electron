@@ -116,14 +116,6 @@ interface StorageScanResult {
   activeShaderReadable: string;
 }
 
-interface AudioBtState {
-  ok: boolean;
-  sinks: { id: number; name: string; active: boolean }[];
-  volumePct: number;
-  muted: boolean;
-  bluetooth: { mac: string; name: string; connected: boolean }[];
-}
-
 interface FlatpakCheckResult {
   ok: boolean;
   supported: boolean;
@@ -269,10 +261,6 @@ const setLsfg = callable<[multiplier?: number | null, flow_scale_pct?: number | 
 const prepareLsfgGame = callable<[app_id: string, game_name?: string, enable?: boolean], PrepareLsfgResult>("prepare_lsfg_game");
 const scanStorage = callable<[], StorageScanResult>("scan_storage");
 const cleanStorage = callable<[mode: string], ActionResult>("clean_storage");
-const getAudioBluetooth = callable<[], AudioBtState>("get_audio_bluetooth");
-const setAudioSink = callable<[sink_id: number], ActionResult>("set_audio_sink");
-const setAudioVolume = callable<[pct: number], ActionResult>("set_audio_volume");
-const toggleBluetoothDevice = callable<[mac: string, connect: boolean], ActionResult>("toggle_bluetooth_device");
 const checkFlatpakUpdates = callable<[], FlatpakCheckResult>("check_flatpak_updates");
 const runFlatpakUpdates = callable<[], ActionResult>("run_flatpak_updates");
 const setScreenOff = callable<[off: boolean], ActionResult>("set_screen_off");
@@ -621,7 +609,6 @@ function Content() {
   const [st, setSt] = useState<HandheldState | null>(null);
   const [tab, setTab] = useState<TabId>("power");
   const [showAdvancedTdp, setShowAdvancedTdp] = useState(false);
-  const [showAudioBt, setShowAudioBt] = useState(false);
   const [showStorage, setShowStorage] = useState(false);
   const [showFlatpak, setShowFlatpak] = useState(false);
 
@@ -634,8 +621,6 @@ function Content() {
   const [gpuPinDraft, setGpuPinDraft] = useState<number>(1600);
   const [lsfgFlowDraft, setLsfgFlowDraft] = useState<number>(80);
   const [rgbBrightDraft, setRgbBrightDraft] = useState<number>(50);
-  const [volDraft, setVolDraft] = useState<number>(50);
-  const [audioBt, setAudioBt] = useState<AudioBtState | null>(null);
   const [storageScan, setStorageScan] = useState<StorageScanResult | null>(null);
   const [storageBusy, setStorageBusy] = useState<boolean>(false);
   const [flatpakState, setFlatpakState] = useState<FlatpakCheckResult | null>(null);
@@ -655,28 +640,57 @@ function Content() {
   const gpuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cpuCapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lsfgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const volTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rgbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stateEpochRef = useRef<number>(0);
+  const actionSeqByKeyRef = useRef<Map<string, number>>(new Map());
+  const activePatchesRef = useRef<Map<string, { patch: (s: HandheldState) => HandheldState; until: number }>>(new Map());
+
+  const flashStatus = useCallback((msg: string) => {
+    setStatusFlash(msg);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setStatusFlash("");
+    }, 2200);
+  }, []);
+
+  const showError = useCallback((msg: string) => {
+    const now = Date.now();
+    if (lastErrToastRef.current.msg !== msg || now - lastErrToastRef.current.ts > 10000) {
+      lastErrToastRef.current = { msg, ts: now };
+      toaster.toast({ title: "Electron Error", body: msg });
+    }
+  }, []);
 
   const refresh = useCallback(async (forceSyncSliders = false) => {
+    const startEpoch = stateEpochRef.current;
     try {
       const next = await getState();
       if (!mountedRef.current) return;
-      setSt(next);
+      if (!forceSyncSliders && startEpoch !== stateEpochRef.current) return;
+      const now = Date.now();
+      let merged = next;
+      for (const [k, entry] of activePatchesRef.current.entries()) {
+        if (now >= entry.until) {
+          activePatchesRef.current.delete(k);
+        } else {
+          merged = entry.patch(merged);
+        }
+      }
+      setSt(merged);
       if (forceSyncSliders || Date.now() > slidingUntilRef.current) {
-        setSplDraft(next.splW);
-        setSpptDraft(next.spptW);
-        setFpptDraft(next.fpptW);
-        if (next.autoTdp) {
-          setAutoMinDraft(next.autoTdp.minW);
-          setAutoMaxDraft(next.autoTdp.maxW);
+        setSplDraft(merged.splW);
+        setSpptDraft(merged.spptW);
+        setFpptDraft(merged.fpptW);
+        if (merged.autoTdp) {
+          setAutoMinDraft(merged.autoTdp.minW);
+          setAutoMaxDraft(merged.autoTdp.maxW);
         }
-        if (next.cpuMaxClockMhz > 0) setCpuCapDraft(next.cpuMaxClockMhz);
-        if (next.gpuClockMode === "manual" && next.gpuLockedMaxMhz > 0) {
-          setGpuPinDraft(next.gpuLockedMaxMhz);
+        if (merged.cpuMaxClockMhz > 0) setCpuCapDraft(merged.cpuMaxClockMhz);
+        if (merged.gpuClockMode === "manual" && merged.gpuLockedMaxMhz > 0) {
+          setGpuPinDraft(merged.gpuLockedMaxMhz);
         }
-        if (next.lsfg?.installed) setLsfgFlowDraft(next.lsfg.flowScalePct);
-        if (next.rgb) setRgbBrightDraft(next.rgb.brightnessPct);
+        if (merged.lsfg?.installed) setLsfgFlowDraft(merged.lsfg.flowScalePct);
+        if (merged.rgb) setRgbBrightDraft(merged.rgb.brightnessPct);
       }
     } catch {
       // Ignore transient bridge errors
@@ -697,7 +711,6 @@ function Content() {
       if (gpuTimerRef.current) clearTimeout(gpuTimerRef.current);
       if (cpuCapTimerRef.current) clearTimeout(cpuCapTimerRef.current);
       if (lsfgTimerRef.current) clearTimeout(lsfgTimerRef.current);
-      if (volTimerRef.current) clearTimeout(volTimerRef.current);
       if (rgbTimerRef.current) clearTimeout(rgbTimerRef.current);
       if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     };
@@ -771,26 +784,6 @@ function Content() {
       refresh(true);
     }, 220);
   };
-
-  const scheduleAudioVol = (pct: number) => {
-    if (pct === volDraft) return;
-    setVolDraft(pct);
-    if (volTimerRef.current) clearTimeout(volTimerRef.current);
-    volTimerRef.current = setTimeout(async () => {
-      await setAudioVolume(pct);
-    }, 140);
-  };
-
-  const refreshAudioBt = useCallback(async () => {
-    try {
-      const ab = await getAudioBluetooth();
-      if (!mountedRef.current) return;
-      setAudioBt(ab);
-      setVolDraft(ab.volumePct);
-    } catch {
-      // ignore
-    }
-  }, []);
 
   useEffect(() => {
     if (tab === "gear" && wifiPs === null) {
@@ -874,21 +867,49 @@ function Content() {
     }
   };
 
+  const runOptimistic = async (
+    key: string,
+    patch: (s: HandheldState) => HandheldState,
+    action: () => Promise<ActionResult>,
+    opts?: { refreshAfter?: boolean; holdMs?: number }
+  ) => {
+    const seq = (actionSeqByKeyRef.current.get(key) || 0) + 1;
+    actionSeqByKeyRef.current.set(key, seq);
+    stateEpochRef.current += 1;
+    activePatchesRef.current.set(key, { patch, until: Date.now() + (opts?.holdMs ?? 2500) });
+    setSt((prev) => (prev ? patch(prev) : prev));
+    try {
+      const res = await action();
+      if (!mountedRef.current || actionSeqByKeyRef.current.get(key) !== seq) return;
+      if (!res?.ok) {
+        activePatchesRef.current.delete(key);
+        stateEpochRef.current += 1;
+        if (res?.message) showError(res.message);
+        refresh(true);
+        return;
+      }
+      if (res.message) flashStatus(res.message);
+      if (opts?.refreshAfter) {
+        activePatchesRef.current.delete(key);
+        stateEpochRef.current += 1;
+        refresh(false);
+      } else {
+        activePatchesRef.current.set(key, { patch, until: Date.now() + 900 });
+        stateEpochRef.current += 1;
+      }
+    } catch (e) {
+      if (!mountedRef.current || actionSeqByKeyRef.current.get(key) !== seq) return;
+      activePatchesRef.current.delete(key);
+      stateEpochRef.current += 1;
+      showError(String(e));
+      refresh(true);
+    }
+  };
+
   const notify = (res: ActionResult) => {
     if (res?.message) {
-      if (!res.ok) {
-        const now = Date.now();
-        if (lastErrToastRef.current.msg !== res.message || now - lastErrToastRef.current.ts > 10000) {
-          lastErrToastRef.current = { msg: res.message, ts: now };
-          toaster.toast({ title: "Electron Error", body: res.message });
-        }
-      } else {
-        setStatusFlash(res.message);
-        if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
-        statusTimerRef.current = setTimeout(() => {
-          if (mountedRef.current) setStatusFlash("");
-        }, 2200);
-      }
+      if (!res.ok) showError(res.message);
+      else flashStatus(res.message);
     }
     refresh(true);
   };
@@ -1106,24 +1127,110 @@ function Content() {
       {/* ==================== TAB 1: POWER & AUTOTDP ==================== */}
       {tab === "power" && (
         <>
-          {running.appId && (
+          {st.fpsOverlay?.supported && (
             <PanelSection>
               <PanelSectionRow>
-                <ToggleField
-                  label={`Per-Game: ${running.name}`}
-                  description="Saves separate Battery, AC & AutoTDP for this game"
-                  checked={st.perGameEnabled}
-                  onChange={async (v) => {
-                    if (v === st.perGameEnabled) return;
-                    notify(await setPerGameEnabled(running.appId!, running.name, v));
-                  }}
-                />
+                <div style={{ width: "100%" }}>
+                  <div style={{ fontSize: "10px", fontWeight: 600, color: "#94A3B8", marginBottom: "4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                    FPS Overlay
+                  </div>
+                  <TileGrid cols={4}>
+                    {FPS_OVERLAY_PILLS.map((ov) => (
+                      <TileBtn
+                        key={ov.id}
+                        compact
+                        active={(st.fpsOverlay?.level || "off") === ov.id}
+                        accentColor={ov.id === "off" ? "#64748B" : "#34D399"}
+                        onClick={() =>
+                          runOptimistic(
+                            "fpsOverlay",
+                            (s) => ({ ...s, fpsOverlay: { supported: s.fpsOverlay?.supported ?? true, level: ov.id } }),
+                            () => setFpsOverlay(ov.id)
+                          )
+                        }
+                      >
+                        {ov.label}
+                      </TileBtn>
+                    ))}
+                  </TileGrid>
+                </div>
               </PanelSectionRow>
+            </PanelSection>
+          )}
+
+          <PanelSection title="Power Profiles">
+            <PanelSectionRow>
+              <TileGrid cols={2}>
+                {st.presets.map((p) => {
+                  const active = st.splW === p.splW && !st.autoTdp?.enabled;
+                  const meta = PRESET_ACCENTS[p.id] || { color: "#22D3EE", sub: "" };
+                  return (
+                    <TileBtn
+                      key={p.id}
+                      tall
+                      active={active}
+                      accentColor={meta.color}
+                      onClick={() => {
+                        slidingUntilRef.current = Date.now() + 900;
+                        setSplDraft(p.splW);
+                        setSpptDraft(p.spptW);
+                        setFpptDraft(p.fpptW);
+                        runOptimistic(
+                          "preset",
+                          (s) => ({
+                            ...s,
+                            splW: p.splW,
+                            spptW: p.spptW,
+                            fpptW: p.fpptW,
+                            autoTdp: s.autoTdp ? { ...s.autoTdp, enabled: false } : s.autoTdp,
+                          }),
+                          () => applyPreset(p.id),
+                          { refreshAfter: true }
+                        );
+                      }}
+                    >
+                      <span style={{ fontSize: "11px", fontWeight: 700, color: active ? meta.color : "#F8FAFC" }}>
+                        {p.name} • {p.splW}W
+                      </span>
+                      <span style={{ fontSize: "9.5px", color: "#94A3B8" }}>{meta.sub}</span>
+                    </TileBtn>
+                  );
+                })}
+              </TileGrid>
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <SliderField
+                label={`Sustained TDP (SPL): ${splDraft}W`}
+                description={estMinsAtDraft > 0 ? `Est. ~${fmtRuntime(estMinsAtDraft)} on battery at ${splDraft}W` : undefined}
+                value={clampVal(splDraft, st.splMinW, st.splMaxW)}
+                min={st.splMinW}
+                max={Math.max(st.splMinW + 1, st.splMaxW)}
+                step={1}
+                showValue={false}
+                onChange={(v) => {
+                  const nextSppt = Math.max(st.spptMinW, v, spptDraft);
+                  const nextFppt = Math.max(st.fpptMinW, nextSppt, fpptDraft);
+                  scheduleTdpWrite(v, Math.min(st.spptMaxW, nextSppt), Math.min(st.fpptMaxW, nextFppt));
+                }}
+              />
+            </PanelSectionRow>
+          </PanelSection>
+
+          {running.appId && (
+            <PanelSection title={running.name}>
               <PanelSectionRow>
                 <TileGrid cols={st.lsfg?.installed && lsfgTarget ? 2 : 1}>
                   <TileBtn
                     variant={st.gamePaused ? "warn" : "default"}
-                    onClick={async () => notify(await togglePauseGame(running.appId!, !st.gamePaused))}
+                    onClick={() => {
+                      const nextPaused = !st.gamePaused;
+                      runOptimistic(
+                        "pause",
+                        (s) => ({ ...s, gamePaused: nextPaused }),
+                        () => togglePauseGame(running.appId!, nextPaused)
+                      );
+                    }}
                   >
                     {st.gamePaused ? "▶ Resume" : "⏸ Freeze"}
                   </TileBtn>
@@ -1142,6 +1249,22 @@ function Content() {
                     </TileBtn>
                   )}
                 </TileGrid>
+              </PanelSectionRow>
+              <PanelSectionRow>
+                <ToggleField
+                  label="Per-Game Profile"
+                  description="Saves separate Battery, AC & AutoTDP for this game"
+                  checked={st.perGameEnabled}
+                  onChange={(v) => {
+                    if (v === st.perGameEnabled) return;
+                    runOptimistic(
+                      "perGame",
+                      (s) => ({ ...s, perGameEnabled: v }),
+                      () => setPerGameEnabled(running.appId!, running.name, v),
+                      { refreshAfter: true }
+                    );
+                  }}
+                />
               </PanelSectionRow>
               {st.perGameEnabled && (
                 <PanelSectionRow>
@@ -1194,65 +1317,79 @@ function Content() {
             </PanelSection>
           )}
 
-          {st.fpsOverlay?.supported && (
-            <PanelSection title="In-Game FPS Overlay">
-              <PanelSectionRow>
-                <TileGrid cols={4}>
-                  {FPS_OVERLAY_PILLS.map((ov) => (
-                    <TileBtn
-                      key={ov.id}
-                      active={(st.fpsOverlay?.level || "off") === ov.id}
-                      accentColor={ov.id === "off" ? "#64748B" : "#34D399"}
-                      onClick={async () => notify(await setFpsOverlay(ov.id))}
-                    >
-                      {ov.label}
-                    </TileBtn>
-                  ))}
-                </TileGrid>
-              </PanelSectionRow>
-            </PanelSection>
-          )}
-
-          <PanelSection title="Power Profiles">
+          <PanelSection title={st.autoTdp?.perGame ? "AutoTDP (Per-Game)" : "AutoTDP (Target FPS)"}>
             <PanelSectionRow>
-              <TileGrid cols={2}>
-                {st.presets.map((p) => {
-                  const active = st.splW === p.splW && !st.autoTdp?.enabled;
-                  const meta = PRESET_ACCENTS[p.id] || { color: "#22D3EE", sub: "" };
-                  return (
-                    <TileBtn
-                      key={p.id}
-                      tall
-                      active={active}
-                      accentColor={meta.color}
-                      onClick={async () => notify(await applyPreset(p.id))}
-                    >
-                      <span style={{ fontSize: "11px", fontWeight: 700, color: active ? meta.color : "#F8FAFC" }}>
-                        {p.name} • {p.splW}W
-                      </span>
-                      <span style={{ fontSize: "9.5px", color: "#94A3B8" }}>{meta.sub}</span>
-                    </TileBtn>
-                  );
-                })}
-              </TileGrid>
-            </PanelSectionRow>
-
-            <PanelSectionRow>
-              <SliderField
-                label={`Sustained TDP (SPL): ${splDraft}W`}
-                description={estMinsAtDraft > 0 ? `Est. ~${fmtRuntime(estMinsAtDraft)} on battery at ${splDraft}W` : undefined}
-                value={clampVal(splDraft, st.splMinW, st.splMaxW)}
-                min={st.splMinW}
-                max={Math.max(st.splMinW + 1, st.splMaxW)}
-                step={1}
-                showValue={false}
+              <ToggleField
+                label="Dynamic AutoTDP"
+                description={
+                  st.autoTdp?.enabled
+                    ? `${st.autoTdp.status}${
+                        st.lsfg?.installed && st.lsfg.multiplier >= 2
+                          ? ` • ${st.autoTdp.targetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps * st.lsfg.multiplier} FPS`
+                          : st.autoTdp.savedWatts > 0
+                          ? ` • -${st.autoTdp.savedWatts}W`
+                          : ""
+                      }`
+                    : "Auto-scales watts to hit target FPS with min battery drain"
+                }
+                checked={Boolean(st.autoTdp?.enabled)}
                 onChange={(v) => {
-                  const nextSppt = Math.max(st.spptMinW, v, spptDraft);
-                  const nextFppt = Math.max(st.fpptMinW, nextSppt, fpptDraft);
-                  scheduleTdpWrite(v, Math.min(st.spptMaxW, nextSppt), Math.min(st.fpptMaxW, nextFppt));
+                  if (v === Boolean(st.autoTdp?.enabled)) return;
+                  const targetFps = st.autoTdp?.targetFps ?? 60;
+                  runOptimistic(
+                    "autoTdp",
+                    (s) => ({ ...s, autoTdp: { ...s.autoTdp, enabled: v, targetFps } }),
+                    () => setAutoTdp(v, targetFps, autoMinDraft, autoMaxDraft)
+                  );
                 }}
               />
             </PanelSectionRow>
+
+            {st.autoTdp?.enabled && (
+              <>
+                <PanelSectionRow>
+                  <TileGrid cols={3}>
+                    {TARGET_FPS_PILLS.map((fps) => (
+                      <TileBtn
+                        key={fps}
+                        active={st.autoTdp.targetFps === fps}
+                        onClick={() =>
+                          runOptimistic(
+                            "autoTdp",
+                            (s) => ({ ...s, autoTdp: { ...s.autoTdp, enabled: true, targetFps: fps } }),
+                            () => setAutoTdp(true, fps, autoMinDraft, autoMaxDraft)
+                          )
+                        }
+                      >
+                        {fps} FPS
+                      </TileBtn>
+                    ))}
+                  </TileGrid>
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <SliderField
+                    label={`Floor: ${autoMinDraft}W`}
+                    value={clampVal(autoMinDraft, st.splMinW, Math.max(st.splMinW + 1, autoMaxDraft))}
+                    min={st.splMinW}
+                    max={Math.max(st.splMinW + 1, Math.min(st.splMaxW, autoMaxDraft))}
+                    step={1}
+                    showValue={false}
+                    onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, v, Math.max(v, autoMaxDraft))}
+                  />
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <SliderField
+                    label={`Ceiling: ${autoMaxDraft}W`}
+                    value={clampVal(autoMaxDraft, Math.min(st.splMaxW - 1, Math.max(st.splMinW, autoMinDraft)), st.splMaxW)}
+                    min={Math.min(st.splMaxW - 1, Math.max(st.splMinW, autoMinDraft))}
+                    max={st.splMaxW}
+                    step={1}
+                    showValue={false}
+                    onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, Math.min(v, autoMinDraft), v)}
+                  />
+                </PanelSectionRow>
+              </>
+            )}
 
             <PanelSectionRow>
               <ToggleField
@@ -1293,106 +1430,6 @@ function Content() {
               </>
             )}
           </PanelSection>
-
-          <PanelSection title={st.autoTdp?.perGame ? "AutoTDP (Per-Game)" : "AutoTDP (Target FPS)"}>
-            <PanelSectionRow>
-              <ToggleField
-                label="Dynamic AutoTDP"
-                description={
-                  st.autoTdp?.enabled
-                    ? `${st.autoTdp.status}${
-                        st.lsfg?.installed && st.lsfg.multiplier >= 2
-                          ? ` • ${st.autoTdp.targetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps * st.lsfg.multiplier} FPS`
-                          : st.autoTdp.savedWatts > 0
-                          ? ` • -${st.autoTdp.savedWatts}W`
-                          : ""
-                      }`
-                    : "Auto-scales watts to hit target FPS with min battery drain"
-                }
-                checked={Boolean(st.autoTdp?.enabled)}
-                onChange={async (v) => {
-                  if (v === Boolean(st.autoTdp?.enabled)) return;
-                  notify(await setAutoTdp(v, st.autoTdp?.targetFps ?? 60, autoMinDraft, autoMaxDraft));
-                }}
-              />
-            </PanelSectionRow>
-
-            {st.autoTdp?.enabled && (
-              <>
-                <PanelSectionRow>
-                  <TileGrid cols={3}>
-                    {TARGET_FPS_PILLS.map((fps) => (
-                      <TileBtn
-                        key={fps}
-                        active={st.autoTdp.targetFps === fps}
-                        onClick={async () => notify(await setAutoTdp(true, fps, autoMinDraft, autoMaxDraft))}
-                      >
-                        {fps} FPS
-                      </TileBtn>
-                    ))}
-                  </TileGrid>
-                </PanelSectionRow>
-                <PanelSectionRow>
-                  <SliderField
-                    label={`Floor: ${autoMinDraft}W`}
-                    value={clampVal(autoMinDraft, st.splMinW, Math.max(st.splMinW + 1, autoMaxDraft))}
-                    min={st.splMinW}
-                    max={Math.max(st.splMinW + 1, Math.min(st.splMaxW, autoMaxDraft))}
-                    step={1}
-                    showValue={false}
-                    onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, v, Math.max(v, autoMaxDraft))}
-                  />
-                </PanelSectionRow>
-                <PanelSectionRow>
-                  <SliderField
-                    label={`Ceiling: ${autoMaxDraft}W`}
-                    value={clampVal(autoMaxDraft, Math.min(st.splMaxW - 1, Math.max(st.splMinW, autoMinDraft)), st.splMaxW)}
-                    min={Math.min(st.splMaxW - 1, Math.max(st.splMinW, autoMinDraft))}
-                    max={st.splMaxW}
-                    step={1}
-                    showValue={false}
-                    onChange={(v) => scheduleAutoTdpRange(st.autoTdp.targetFps, Math.min(v, autoMinDraft), v)}
-                  />
-                </PanelSectionRow>
-              </>
-            )}
-          </PanelSection>
-          <PanelSection title={`Electron v${st.pluginVersion || "1.9"}`}>
-            <PanelSectionRow>
-              <TileGrid cols={st.updateAvailable ? 2 : 1}>
-                <TileBtn
-                  disabled={updateBusy}
-                  onClick={async () => {
-                    setUpdateBusy(true);
-                    try {
-                      notify(await checkPluginUpdate());
-                    } finally {
-                      if (mountedRef.current) setUpdateBusy(false);
-                    }
-                  }}
-                >
-                  {updateBusy ? "Checking..." : "Check Update"}
-                </TileBtn>
-                {st.updateAvailable && (
-                  <TileBtn
-                    active
-                    disabled={updateBusy}
-                    accentColor="#34D399"
-                    onClick={async () => {
-                      setUpdateBusy(true);
-                      try {
-                        notify(await installPluginUpdate());
-                      } finally {
-                        if (mountedRef.current) setUpdateBusy(false);
-                      }
-                    }}
-                  >
-                    {updateBusy ? "Updating..." : `Install v${st.latestVersion}`}
-                  </TileBtn>
-                )}
-              </TileGrid>
-            </PanelSectionRow>
-          </PanelSection>
         </>
       )}
 
@@ -1421,7 +1458,14 @@ function Content() {
                       key={f.id}
                       active={(st.ecFansEnabled ? st.fanPreset : "auto") === f.id}
                       accentColor="#C4B5FD"
-                      onClick={async () => notify(await setFanPreset(f.id))}
+                      onClick={() =>
+                        runOptimistic(
+                          "fan",
+                          (s) => ({ ...s, ecFansEnabled: f.id !== "auto", fanPreset: f.id }),
+                          () => setFanPreset(f.id),
+                          { refreshAfter: true }
+                        )
+                      }
                     >
                       {f.label}
                     </TileBtn>
@@ -1438,7 +1482,14 @@ function Content() {
                       key={f.id}
                       active={st.ecFansEnabled && st.fanPreset === f.id}
                       accentColor="#C4B5FD"
-                      onClick={async () => notify(await setFanPreset(f.id))}
+                      onClick={() =>
+                        runOptimistic(
+                          "fan",
+                          (s) => ({ ...s, ecFansEnabled: true, fanPreset: f.id }),
+                          () => setFanPreset(f.id),
+                          { refreshAfter: true }
+                        )
+                      }
                     >
                       {f.label}
                     </TileBtn>
@@ -1454,9 +1505,13 @@ function Content() {
                 label="CPU Turbo Boost"
                 description="OFF = lower temps & more TDP watts for GPU"
                 checked={st.cpuBoost}
-                onChange={async (v) => {
+                onChange={(v) => {
                   if (v === st.cpuBoost) return;
-                  notify(await setCpuBoost(v));
+                  runOptimistic(
+                    "cpuBoost",
+                    (s) => ({ ...s, cpuBoost: v }),
+                    () => setCpuBoost(v)
+                  );
                 }}
               />
             </PanelSectionRow>
@@ -1471,9 +1526,14 @@ function Content() {
                       : `${st.cpuThreadsOnline} physical cores (great for emulators)`
                   }
                   checked={st.smtEnabled}
-                  onChange={async (v) => {
+                  onChange={(v) => {
                     if (v === st.smtEnabled) return;
-                    notify(await setSmt(v));
+                    runOptimistic(
+                      "smt",
+                      (s) => ({ ...s, smtEnabled: v }),
+                      () => setSmt(v),
+                      { refreshAfter: true }
+                    );
                   }}
                 />
               </PanelSectionRow>
@@ -1488,9 +1548,14 @@ function Content() {
                     : `Uncapped (${cpuSliderMax} MHz cap max)`
                 }
                 checked={st.cpuMaxClockMhz > 0}
-                onChange={async (v) => {
+                onChange={(v) => {
                   if (v === (st.cpuMaxClockMhz > 0)) return;
-                  notify(await setCpuMaxClock(v ? clampVal(cpuCapDraft, cpuSliderMin, cpuSliderMax) : 0));
+                  const target = v ? clampVal(cpuCapDraft, cpuSliderMin, cpuSliderMax) : 0;
+                  runOptimistic(
+                    "cpuCap",
+                    (s) => ({ ...s, cpuMaxClockMhz: target }),
+                    () => setCpuMaxClock(target)
+                  );
                 }}
               />
             </PanelSectionRow>
@@ -1518,7 +1583,13 @@ function Content() {
                       key={ep.id}
                       active={st.cpuEpp === ep.id}
                       accentColor="#34D399"
-                      onClick={async () => notify(await setCpuEpp(ep.id))}
+                      onClick={() =>
+                        runOptimistic(
+                          "epp",
+                          (s) => ({ ...s, cpuEpp: ep.id }),
+                          () => setCpuEpp(ep.id)
+                        )
+                      }
                     >
                       {ep.label}
                     </TileBtn>
@@ -1538,14 +1609,27 @@ function Content() {
                   )}
                 </div>
                 <TileGrid cols={2}>
-                  <TileBtn active={!gpuPinned} onClick={async () => notify(await setGpuClock(0, 0))}>
+                  <TileBtn
+                    active={!gpuPinned}
+                    onClick={() =>
+                      runOptimistic(
+                        "gpuClock",
+                        (s) => ({ ...s, gpuClockMode: "auto", gpuLockedMaxMhz: 0 }),
+                        () => setGpuClock(0, 0)
+                      )
+                    }
+                  >
                     Dynamic Auto
                   </TileBtn>
                   <TileBtn
                     active={gpuPinned}
-                    onClick={async () => {
+                    onClick={() => {
                       const clk = clampVal(gpuPinDraft, gpuSliderMin, gpuSliderMax);
-                      notify(await setGpuClock(clk, clk));
+                      runOptimistic(
+                        "gpuClock",
+                        (s) => ({ ...s, gpuClockMode: "manual", gpuLockedMaxMhz: clk }),
+                        () => setGpuClock(clk, clk)
+                      );
                     }}
                   >
                     Fixed ({gpuPinDraft} MHz)
@@ -1589,7 +1673,13 @@ function Content() {
                         key={m}
                         active={st.lsfg.multiplier === m}
                         accentColor="#34D399"
-                        onClick={async () => notify(await setLsfg(m, null, null))}
+                        onClick={() =>
+                          runOptimistic(
+                            "lsfg",
+                            (s) => ({ ...s, lsfg: { ...s.lsfg, multiplier: m } }),
+                            () => setLsfg(m, null, null)
+                          )
+                        }
                       >
                         {m === 1 ? "Off" : `${m}×`}
                       </TileBtn>
@@ -1616,9 +1706,13 @@ function Content() {
                       label="LSFG Performance Mode"
                       description="Lower GPU overhead for handheld APUs"
                       checked={st.lsfg.performanceMode}
-                      onChange={async (v) => {
+                      onChange={(v) => {
                         if (v === st.lsfg.performanceMode) return;
-                        notify(await setLsfg(null, null, v));
+                        runOptimistic(
+                          "lsfgPerf",
+                          (s) => ({ ...s, lsfg: { ...s.lsfg, performanceMode: v } }),
+                          () => setLsfg(null, null, v)
+                        );
                       }}
                     />
                   </PanelSectionRow>
@@ -1696,42 +1790,6 @@ function Content() {
               )}
             </PanelSection>
           )}
-          <PanelSection title={`Electron v${st.pluginVersion || "1.9"}`}>
-            <PanelSectionRow>
-              <TileGrid cols={st.updateAvailable ? 2 : 1}>
-                <TileBtn
-                  disabled={updateBusy}
-                  onClick={async () => {
-                    setUpdateBusy(true);
-                    try {
-                      notify(await checkPluginUpdate());
-                    } finally {
-                      if (mountedRef.current) setUpdateBusy(false);
-                    }
-                  }}
-                >
-                  {updateBusy ? "Checking..." : "Check Update"}
-                </TileBtn>
-                {st.updateAvailable && (
-                  <TileBtn
-                    active
-                    disabled={updateBusy}
-                    accentColor="#34D399"
-                    onClick={async () => {
-                      setUpdateBusy(true);
-                      try {
-                        notify(await installPluginUpdate());
-                      } finally {
-                        if (mountedRef.current) setUpdateBusy(false);
-                      }
-                    }}
-                  >
-                    {updateBusy ? "Updating..." : `Install v${st.latestVersion}`}
-                  </TileBtn>
-                )}
-              </TileGrid>
-            </PanelSectionRow>
-          </PanelSection>
         </>
       )}
 
@@ -1754,7 +1812,13 @@ function Content() {
                         key={pct}
                         active={Math.abs(st.chargeLimitPct - pct) <= 2}
                         accentColor="#34D399"
-                        onClick={async () => notify(await setChargeLimit(pct))}
+                        onClick={() =>
+                          runOptimistic(
+                            "chargeLimit",
+                            (s) => ({ ...s, chargeLimitPct: pct }),
+                            () => setChargeLimit(pct)
+                          )
+                        }
                       >
                         {pct}%
                       </TileBtn>
@@ -1773,7 +1837,13 @@ function Content() {
                     <TileBtn
                       key={m.id}
                       active={st.rgb?.mode === m.id}
-                      onClick={async () => notify(await setRgb(m.id, null, null, null))}
+                      onClick={() =>
+                        runOptimistic(
+                          "rgb",
+                          (s) => ({ ...s, rgb: { ...s.rgb, mode: m.id } }),
+                          () => setRgb(m.id, null, null, null)
+                        )
+                      }
                     >
                       {m.label}
                     </TileBtn>
@@ -1786,7 +1856,13 @@ function Content() {
                     <TileBtn
                       key={m.id}
                       active={st.rgb?.mode === m.id}
-                      onClick={async () => notify(await setRgb(m.id, null, null, null))}
+                      onClick={() =>
+                        runOptimistic(
+                          "rgb",
+                          (s) => ({ ...s, rgb: { ...s.rgb, mode: m.id } }),
+                          () => setRgb(m.id, null, null, null)
+                        )
+                      }
                     >
                       {m.label}
                     </TileBtn>
@@ -1805,7 +1881,13 @@ function Content() {
                           active={active}
                           accentColor={sw.hex}
                           style={{ padding: "5px 2px" }}
-                          onClick={async () => notify(await setRgb("static", sw.hex, null, null))}
+                          onClick={() =>
+                            runOptimistic(
+                              "rgb",
+                              (s) => ({ ...s, rgb: { ...s.rgb, mode: "static", colorHex: sw.hex } }),
+                              () => setRgb("static", sw.hex, null, null)
+                            )
+                          }
                         >
                           <span
                             style={{
@@ -1843,9 +1925,13 @@ function Content() {
                   <ToggleField
                     label="Sleep Ring Animation"
                     checked={Boolean(st.rgb?.sleepAnimation)}
-                    onChange={async (v) => {
+                    onChange={(v) => {
                       if (v === Boolean(st.rgb?.sleepAnimation)) return;
-                      notify(await setRgb(null, null, null, v));
+                      runOptimistic(
+                        "rgbSleep",
+                        (s) => ({ ...s, rgb: { ...s.rgb, sleepAnimation: v } }),
+                        () => setRgb(null, null, null, v)
+                      );
                     }}
                   />
                 </PanelSectionRow>
@@ -1863,9 +1949,13 @@ function Content() {
                     : "Auto-restores TDP, EC fans & clocks on wake"
                 }
                 checked={st.resumeReapply}
-                onChange={async (v) => {
+                onChange={(v) => {
                   if (v === st.resumeReapply) return;
-                  notify(await setResumeReapply(v));
+                  runOptimistic(
+                    "resumeReapply",
+                    (s) => ({ ...s, resumeReapply: v }),
+                    () => setResumeReapply(v)
+                  );
                 }}
               />
             </PanelSectionRow>
@@ -1883,9 +1973,13 @@ function Content() {
                     : "Re-applies TDP if Steam/PowerStation changes it"
                 }
                 checked={Boolean(st.tdpGuard)}
-                onChange={async (v) => {
+                onChange={(v) => {
                   if (v === Boolean(st.tdpGuard)) return;
-                  notify(await setTdpGuard(v));
+                  runOptimistic(
+                    "tdpGuard",
+                    (s) => ({ ...s, tdpGuard: v }),
+                    () => setTdpGuard(v)
+                  );
                 }}
               />
             </PanelSectionRow>
@@ -1895,9 +1989,13 @@ function Content() {
                 label="AC / Battery Auto-Switch"
                 description="Auto-boost plugged in, save battery unplugged"
                 checked={st.acAutoSwitch}
-                onChange={async (v) => {
+                onChange={(v) => {
                   if (v === st.acAutoSwitch) return;
-                  notify(await setAcAutoSwitch(v));
+                  runOptimistic(
+                    "acAutoSwitch",
+                    (s) => ({ ...s, acAutoSwitch: v }),
+                    () => setAcAutoSwitch(v)
+                  );
                 }}
               />
             </PanelSectionRow>
@@ -1910,9 +2008,16 @@ function Content() {
                   checked={wifiPs.enabled}
                   onChange={async (v) => {
                     if (v === wifiPs.enabled) return;
+                    const prev = wifiPs;
+                    setWifiPs({ ...wifiPs, enabled: v });
                     const res = await setWifiPowersave(v);
-                    notify(res);
-                    if (res.ok && mountedRef.current) setWifiPs({ ...wifiPs, enabled: v });
+                    if (!mountedRef.current) return;
+                    if (!res?.ok) {
+                      setWifiPs(prev);
+                      if (res?.message) showError(res.message);
+                    } else if (res.message) {
+                      flashStatus(res.message);
+                    }
                   }}
                 />
               </PanelSectionRow>
@@ -1923,9 +2028,13 @@ function Content() {
                 <ToggleField
                   label="ASUS MCU Power Save"
                   checked={st.mcuPowersave}
-                  onChange={async (v) => {
+                  onChange={(v) => {
                     if (v === st.mcuPowersave) return;
-                    notify(await setAsusToggle("mcu_powersave", v));
+                    runOptimistic(
+                      "mcuPowersave",
+                      (s) => ({ ...s, mcuPowersave: v }),
+                      () => setAsusToggle("mcu_powersave", v)
+                    );
                   }}
                 />
               </PanelSectionRow>
@@ -1936,9 +2045,13 @@ function Content() {
                 <ToggleField
                   label="Boot POST Sound"
                   checked={st.bootSound}
-                  onChange={async (v) => {
+                  onChange={(v) => {
                     if (v === st.bootSound) return;
-                    notify(await setAsusToggle("boot_sound", v));
+                    runOptimistic(
+                      "bootSound",
+                      (s) => ({ ...s, bootSound: v }),
+                      () => setAsusToggle("boot_sound", v)
+                    );
                   }}
                 />
               </PanelSectionRow>
@@ -1952,101 +2065,16 @@ function Content() {
                   label="Screen-Off Download Mode"
                   description="Turns backlight off while downloads stay awake"
                   checked={st.screenOff}
-                  onChange={async (v) => {
+                  onChange={(v) => {
                     if (v === st.screenOff) return;
-                    notify(await setScreenOff(v));
+                    runOptimistic(
+                      "screenOff",
+                      (s) => ({ ...s, screenOff: v }),
+                      () => setScreenOff(v)
+                    );
                   }}
                 />
               </PanelSectionRow>
-            )}
-
-            <PanelSectionRow>
-              <ToggleField
-                label="Audio & Bluetooth"
-                description="Switch output, volume & BT devices"
-                checked={showAudioBt}
-                onChange={(v) => {
-                  setShowAudioBt(v);
-                  if (v) refreshAudioBt();
-                }}
-              />
-            </PanelSectionRow>
-
-            {showAudioBt && (
-              <>
-                <PanelSectionRow>
-                  <SliderField
-                    label={`Volume: ${volDraft}%`}
-                    value={clampVal(volDraft, 0, 100)}
-                    min={0}
-                    max={100}
-                    step={5}
-                    showValue={false}
-                    onChange={(v) => scheduleAudioVol(v)}
-                  />
-                </PanelSectionRow>
-                {audioBt?.sinks && audioBt.sinks.length > 0 ? (
-                  <PanelSectionRow>
-                    <div style={{ width: "100%" }}>
-                      <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>Audio Output</div>
-                      <TileGrid cols={1}>
-                        {audioBt.sinks.map((sk) => (
-                          <TileBtn
-                            key={sk.id}
-                            row
-                            active={sk.active}
-                            onClick={async () => {
-                              notify(await setAudioSink(sk.id));
-                              refreshAudioBt();
-                            }}
-                          >
-                            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
-                              {sk.name}
-                            </span>
-                            <span style={{ flexShrink: 0, fontSize: "9.5px", color: sk.active ? "#22D3EE" : "#64748B" }}>
-                              {sk.active ? "● Active" : "Use"}
-                            </span>
-                          </TileBtn>
-                        ))}
-                      </TileGrid>
-                    </div>
-                  </PanelSectionRow>
-                ) : (
-                  <PanelSectionRow>
-                    <div style={{ fontSize: "10px", color: "#64748B" }}>
-                      {audioBt ? "No PipeWire audio outputs detected" : "Loading audio outputs..."}
-                    </div>
-                  </PanelSectionRow>
-                )}
-                {audioBt?.bluetooth && audioBt.bluetooth.length > 0 && (
-                  <PanelSectionRow>
-                    <div style={{ width: "100%" }}>
-                      <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>Paired Bluetooth</div>
-                      <TileGrid cols={1}>
-                        {audioBt.bluetooth.map((bt) => (
-                          <TileBtn
-                            key={bt.mac}
-                            row
-                            active={bt.connected}
-                            accentColor="#38BDF8"
-                            onClick={async () => {
-                              notify(await toggleBluetoothDevice(bt.mac, !bt.connected));
-                              refreshAudioBt();
-                            }}
-                          >
-                            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
-                              {bt.name}
-                            </span>
-                            <span style={{ flexShrink: 0, fontSize: "9.5px", color: bt.connected ? "#38BDF8" : "#64748B" }}>
-                              {bt.connected ? "● ON" : "Connect"}
-                            </span>
-                          </TileBtn>
-                        ))}
-                      </TileGrid>
-                    </div>
-                  </PanelSectionRow>
-                )}
-              </>
             )}
 
             <PanelSectionRow>

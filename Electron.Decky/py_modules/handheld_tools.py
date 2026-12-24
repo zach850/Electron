@@ -6,8 +6,7 @@ Replaces 5 popular Decky plugins in one clean module:
   1. PauseManager        — SIGSTOP/SIGCONT instant game freeze (replaces Pause Games)
   2. LsfgManager         — Lossless Scaling lsfg-vk v2 conf.toml control (replaces decky-lsfg-vk)
   3. StorageCleaner      — Orphaned Steam shadercache/compatdata cleaner (replaces decky-storage-cleaner)
-  4. AudioBluetoothTools — PipeWire wpctl output/volume + bluetoothctl quick connect
-  5. FlatpakUpdater      — On-demand Flatpak update check & apply (replaces AutoFlatpaks)
+  4. FlatpakUpdater      — On-demand Flatpak update check & apply (replaces AutoFlatpaks)
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import tomllib
 import urllib.request
 import zipfile
@@ -123,6 +123,9 @@ class HandheldTools:
         )
         self._cached_mangoapp_pid: Optional[int] = None
         self._cached_mangoapp_cfg: Optional[Path] = None
+        self._mangoapp_miss_until: float = 0.0
+        self._cached_lsfg_lib_ver: Optional[Tuple[str, int, int, int]] = None
+        self._cached_lossless_dll: str = ""
 
     def _user_uid_gid(self) -> Tuple[int, int]:
         try:
@@ -132,7 +135,7 @@ class HandheldTools:
             return (os.getuid(), os.getgid())
 
     def _clean_env(self, for_user: bool = True) -> Dict[str, str]:
-        # Strip Decky PyInstaller's LD_LIBRARY_PATH / LD_PRELOAD so system binaries (flatpak/wpctl/bluetoothctl)
+        # Strip Decky PyInstaller's LD_LIBRARY_PATH / LD_PRELOAD so system binaries (flatpak/curl/iw)
         # never load mismatched bundled libssl/libcurl/libglib libraries!
         env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH")}
         env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -243,6 +246,50 @@ class HandheldTools:
                     pass
             return {"ok": True, "paused": False, "message": f"Game resumed ({resumed} proc)"}
 
+    def resume_if_paused(self, app_id: Optional[str]) -> bool:
+        aid = str(app_id or "").strip()
+        if not aid or aid not in self._paused_by_app:
+            return False
+        self.toggle_pause_game(aid, pause=False)
+        return True
+
+    def _pid_has_pending_exit_signal(self, pid: int) -> bool:
+        """Detect queued SIGTERM/SIGINT on a SIGSTOP-frozen process via /proc/<pid>/status."""
+        status_p = self.proc_root / str(pid) / "status"
+        try:
+            txt = status_p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        term_bit = 1 << (getattr(signal, "SIGTERM", 15) - 1)
+        int_bit = 1 << (getattr(signal, "SIGINT", 2) - 1)
+        exit_mask = term_bit | int_bit
+        for line in txt.splitlines():
+            if line.startswith(("ShdPnd:", "SigPnd:")):
+                parts = line.split(":", 1)
+                if len(parts) == 2:
+                    try:
+                        if int(parts[1].strip(), 16) & exit_mask:
+                            return True
+                    except ValueError:
+                        pass
+        return False
+
+    def auto_resume_terminating_paused(self) -> List[str]:
+        """Auto-SIGCONT any frozen game receiving SIGTERM/SIGINT so Steam 'Exit Game' never hangs."""
+        if not self._paused_by_app:
+            return []
+        resumed_apps: List[str] = []
+        for aid, pids in list(self._paused_by_app.items()):
+            alive = [p for p in pids if (self.proc_root / str(p)).exists()]
+            if not alive:
+                self._paused_by_app.pop(aid, None)
+                continue
+            self._paused_by_app[aid] = alive
+            if any(self._pid_has_pending_exit_signal(p) for p in alive):
+                self.toggle_pause_game(aid, pause=False)
+                resumed_apps.append(aid)
+        return resumed_apps
+
     def resume_all_paused(self) -> None:
         for aid in list(self._paused_by_app.keys()):
             self.toggle_pause_game(aid, pause=False)
@@ -263,10 +310,16 @@ class HandheldTools:
         lib = self._find_lsfg_lib()
         if lib is not None:
             try:
+                st = lib.stat()
+                key = (str(lib), st.st_mtime_ns, st.st_size)
+                if self._cached_lsfg_lib_ver is not None and self._cached_lsfg_lib_ver[:3] == key:
+                    return self._cached_lsfg_lib_ver[3]
                 blob = lib.read_bytes()
                 if b"expected 1" in blob:
+                    self._cached_lsfg_lib_ver = (*key, 1)
                     return 1
                 if b"expected 2" in blob or b"[[profile]]" in blob:
+                    self._cached_lsfg_lib_ver = (*key, 2)
                     return 2
             except OSError:
                 pass
@@ -293,10 +346,14 @@ class HandheldTools:
         return "decky-lsfg-vk"
 
     def _find_lossless_dll(self) -> str:
+        if self._cached_lossless_dll and Path(self._cached_lossless_dll).is_file():
+            return self._cached_lossless_dll
         for sa in self._discover_steamapps_dirs():
             cand = sa / "common" / "Lossless Scaling" / "Lossless.dll"
             if cand.exists():
-                return str(cand)
+                self._cached_lossless_dll = str(cand)
+                return self._cached_lossless_dll
+        self._cached_lossless_dll = ""
         return ""
 
     def is_lsfg_installed(self) -> bool:
@@ -322,18 +379,21 @@ class HandheldTools:
             "override_present_mode": True,
             "preserve_swapchain_image_count": False,
         }
-        default_data: Dict[str, Any] = {
-            "version": ver,
-            "global": {"dll": self._find_lossless_dll(), "allow_fp16": True},
-            "profiles": {target_name: dict(default_entry)},
-        }
+
+        def make_default() -> Dict[str, Any]:
+            return {
+                "version": ver,
+                "global": {"dll": self._find_lossless_dll(), "allow_fp16": True},
+                "profiles": {target_name: dict(default_entry)},
+            }
+
         if not self.lsfg_conf.exists():
-            return default_data
+            return make_default()
         try:
             raw = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8"))
             file_ver = raw.get("version")
             if file_ver not in (1, 2):
-                return default_data
+                return make_default()
             g = raw.get("global", {})
             dll = str(g.get("dll", "") or "") or self._find_lossless_dll()
             allow_fp16 = (not bool(g.get("no_fp16", False))) if file_ver == 1 else bool(g.get("allow_fp16", True))
@@ -366,7 +426,7 @@ class HandheldTools:
                 "profiles": profiles,
             }
         except Exception:
-            return default_data
+            return make_default()
 
     def _active_lsfg_profile_name(self, profiles: Dict[str, Dict[str, Any]]) -> str:
         target = self._read_lsfg_process_name()
@@ -775,93 +835,7 @@ class HandheldTools:
             "message": f"Freed {_fmt_bytes(freed)} ({removed} folders)" if removed > 0 else "Nothing to clean",
         }
 
-    # ==================== 4. QUICK AUDIO OUTPUT & BLUETOOTH ====================
-
-    @staticmethod
-    def parse_wpctl_sinks(out: str) -> Tuple[List[Dict[str, Any]], int, bool]:
-        sinks: List[Dict[str, Any]] = []
-        vol_pct = 50
-        muted = False
-        in_sinks = False
-        for line in out.splitlines():
-            if "Sinks:" in line:
-                in_sinks = True
-                continue
-            if in_sinks:
-                if "Sources:" in line or "Filters:" in line or "Streams:" in line or "Video" in line or not line.strip().strip("│├└─ "):
-                    if "Sinks:" not in line and not re.search(r"\d+\.", line):
-                        in_sinks = False
-                        continue
-                m = re.match(r"^[│├└─\s]*(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:\s*([0-9.]+)(?:\s*(MUTED))?\])?\s*$", line)
-                if m:
-                    is_def = bool(m.group(1))
-                    sid = int(m.group(2))
-                    name = m.group(3).strip()
-                    v = int(round(float(m.group(4)) * 100)) if m.group(4) else 50
-                    is_m = bool(m.group(5))
-                    if is_def:
-                        vol_pct = max(0, min(100, v))
-                        muted = is_m
-                    sinks.append({"id": sid, "name": name[:36], "active": is_def})
-        return sinks[:6], vol_pct, muted
-
-    def get_audio_bluetooth(self) -> Dict[str, Any]:
-        sinks: List[Dict[str, Any]] = []
-        vol_pct = 50
-        muted = False
-        if shutil.which("wpctl"):
-            try:
-                out = self._run_as_user(["wpctl", "status"], timeout=3.0).stdout
-                sinks, vol_pct, muted = self.parse_wpctl_sinks(out)
-            except Exception:
-                pass
-
-        bt_devices: List[Dict[str, Any]] = []
-        if shutil.which("bluetoothctl"):
-            try:
-                paired = self._run_as_user(["bluetoothctl", "devices", "Paired"], timeout=3.0).stdout
-                conn_out = self._run_as_user(["bluetoothctl", "devices", "Connected"], timeout=3.0).stdout
-                connected_macs = set(re.findall(r"Device\s+([0-9A-Fa-f:]{17})", conn_out))
-                for line in paired.splitlines():
-                    m = re.match(r"Device\s+([0-9A-Fa-f:]{17})\s+(.+)", line.strip())
-                    if m:
-                        mac, name = m.group(1), m.group(2).strip()
-                        bt_devices.append({"mac": mac, "name": name[:24], "connected": mac in connected_macs})
-            except Exception:
-                pass
-
-        return {"ok": True, "sinks": sinks[:6], "volumePct": vol_pct, "muted": muted, "bluetooth": bt_devices[:6]}
-
-    def set_audio_sink(self, sink_id: int) -> Dict[str, Any]:
-        if not shutil.which("wpctl"):
-            return {"ok": False, "message": "wpctl not available."}
-        try:
-            r = self._run_as_user(["wpctl", "set-default", str(int(sink_id))], timeout=3.0)
-            return {"ok": r.returncode == 0, "message": "Audio output switched" if r.returncode == 0 else "Switch failed"}
-        except Exception as exc:
-            return {"ok": False, "message": str(exc)}
-
-    def set_audio_volume(self, pct: int) -> Dict[str, Any]:
-        if not shutil.which("wpctl"):
-            return {"ok": False, "message": "wpctl not available."}
-        clamped = max(0, min(100, int(pct)))
-        try:
-            r = self._run_as_user(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{clamped}%"], timeout=3.0)
-            return {"ok": r.returncode == 0, "message": f"Volume {clamped}%"}
-        except Exception as exc:
-            return {"ok": False, "message": str(exc)}
-
-    def toggle_bluetooth_device(self, mac: str, connect: bool) -> Dict[str, Any]:
-        if not shutil.which("bluetoothctl") or not re.match(r"^[0-9A-Fa-f:]{17}$", mac.strip()):
-            return {"ok": False, "message": "Invalid Bluetooth device."}
-        try:
-            verb = "connect" if connect else "disconnect"
-            r = self._run_as_user(["bluetoothctl", verb, mac.strip()], timeout=8.0)
-            return {"ok": r.returncode == 0, "message": f"BT {'connected' if connect else 'disconnected'}" if r.returncode == 0 else f"BT {verb} failed"}
-        except Exception as exc:
-            return {"ok": False, "message": str(exc)}
-
-    # ==================== 5. ON-DEMAND FLATPAK UPDATER ====================
+    # ==================== 4. ON-DEMAND FLATPAK UPDATER ====================
 
     def check_flatpak_updates(self) -> Dict[str, Any]:
         if not shutil.which("flatpak"):
@@ -1229,7 +1203,7 @@ class HandheldTools:
         ],
     }
 
-    def _find_mangoapp_config(self) -> Optional[Path]:
+    def _find_mangoapp_config(self, force: bool = False) -> Optional[Path]:
         if self._mangoapp_config_override is not None:
             p = self._mangoapp_config_override
             return p if (p.is_file() and not p.is_symlink()) else None
@@ -1250,7 +1224,12 @@ class HandheldTools:
             self._cached_mangoapp_pid = None
             self._cached_mangoapp_cfg = None
 
+        now = time.monotonic()
+        if not force and now < self._mangoapp_miss_until:
+            return None
+
         if not self.proc_root.is_dir():
+            self._mangoapp_miss_until = now + 5.0
             return None
 
         try:
@@ -1270,11 +1249,14 @@ class HandheldTools:
                                 if cfg_p.is_file() and not cfg_p.is_symlink():
                                     self._cached_mangoapp_pid = int(entry.name)
                                     self._cached_mangoapp_cfg = cfg_p
+                                    self._mangoapp_miss_until = 0.0
                                     return cfg_p
                 except OSError:
                     continue
         except OSError:
+            self._mangoapp_miss_until = now + 5.0
             return None
+        self._mangoapp_miss_until = now + 5.0
         return None
 
     def get_fps_overlay_state(self) -> Dict[str, Any]:
@@ -1305,7 +1287,7 @@ class HandheldTools:
         lv = str(level or "off").strip().lower()
         if lv not in self._FPS_OVERLAY_PRESETS:
             return {"ok": False, "message": f"Unknown FPS overlay level: {lv}"}
-        cfg = self._find_mangoapp_config()
+        cfg = self._find_mangoapp_config(force=True)
         if cfg is None:
             return {"ok": False, "message": "Gamescope mangoapp overlay not running."}
 
@@ -1328,15 +1310,35 @@ class HandheldTools:
         payload = "\n".join(preserved + self._FPS_OVERLAY_PRESETS[lv]) + "\n"
         try:
             # IMPORTANT:
-            # 1. Open WITHOUT O_CREAT (O_WRONLY | O_TRUNC | O_NOFOLLOW) so Linux fs.protected_regular=1
-            #    in sticky /tmp never rejects root with Errno 13 (Permission denied) on user-owned files!
-            # 2. Write in-place (never os.replace) so mangoapp's inotify_add_watch inode, owner, and
-            #    0600 permissions stay intact!
-            flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            # 1. Open WITHOUT O_CREAT or O_TRUNC (O_WRONLY | O_NOFOLLOW) so:
+            #    - Linux fs.protected_regular=1/2 in sticky /tmp never rejects root with Errno 13
+            #    - No 0-byte IN_MODIFY event fires before data is written (preventing mangoapp's
+            #      inotify thread from waking on an empty file and delaying reload until a later tick)
+            # 2. Pad shorter payloads with a trailing `# ...` comment up to old_size (<= 4096 B)
+            #    so the update lands in ONE atomic os.write() syscall with zero stale keys while
+            #    preserving mangoapp's inotify inode, owner, and 0600 permissions!
+            flags = os.O_WRONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
             fd = os.open(str(cfg), flags)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-                fh.flush()
+            try:
+                old_size = os.fstat(fd).st_size
+                data = payload.encode("utf-8")
+                if len(data) < old_size <= 4096:
+                    pad_len = old_size - len(data)
+                    if pad_len >= 2:
+                        data = data + b"#" + (b" " * (pad_len - 2)) + b"\n"
+                    else:
+                        data = data + b"\n"
+                view = memoryview(data)
+                written = 0
+                while written < len(data):
+                    n = os.write(fd, view[written:])
+                    if n <= 0:
+                        raise OSError("short write to mangoapp config")
+                    written += n
+                if old_size > len(data):
+                    os.ftruncate(fd, len(data))
+            finally:
+                os.close(fd)
         except PermissionError:
             # Belt-and-suspenders fallback: write directly as the file's real user (UID 1000)
             try:
@@ -1349,12 +1351,7 @@ class HandheldTools:
         except OSError as exc:
             return {"ok": False, "message": f"Failed to update FPS overlay: {exc}"}
 
-        # Best-effort reload nudge via mangohudctl (if running in Gaming Mode)
-        if shutil.which("mangohudctl"):
-            try:
-                self._run_as_user(["mangohudctl", "reload-cfg"], timeout=1.0)
-            except Exception:
-                pass
-
+        # mangoapp watches MANGOHUD_CONFIGFILE directly via inotify (same path as Steam's QAM slider);
+        # avoid spawning blocking external reload subprocesses (e.g. mangohudctl) on the click path.
         labels = {"off": "FPS Overlay OFF", "fps": "FPS Counter ON", "bar": "FPS Bar ON", "full": "Full HUD ON"}
         return {"ok": True, "level": lv, "message": labels[lv]}
