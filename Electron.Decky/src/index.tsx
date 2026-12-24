@@ -11,6 +11,13 @@ import {
   staticClasses,
 } from "@decky/ui";
 import { FaBolt, FaSlidersH, FaCog } from "react-icons/fa";
+import {
+  SHORTCUT_APP_TYPE,
+  SHORTCUT_MIN_APPID,
+  applySteamLaunchOptions,
+  subscribeSteamLaunchOptions,
+  type LaunchOptionsSnapshot,
+} from "./lsfgLaunch";
 
 interface PresetDef {
   id: string;
@@ -71,11 +78,24 @@ interface SavedGameSummary {
 interface LsfgState {
   installed: boolean;
   version: number;
+  libFound?: boolean;
   dllFound: boolean;
+  wrapperReady?: boolean;
+  wrapperToken?: string;
   profileName: string;
   multiplier: number;
   flowScalePct: number;
   performanceMode: boolean;
+}
+
+interface PrepareLsfgResult {
+  ok: boolean;
+  wrapperToken?: string;
+  version?: number;
+  profileName?: string;
+  multiplier?: number;
+  bumpedMultiplier?: boolean;
+  message?: string;
 }
 
 interface StorageScanResult {
@@ -240,6 +260,7 @@ const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
 const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
 const togglePauseGame = callable<[app_id: string, pause?: boolean | null], ActionResult>("toggle_pause_game");
 const setLsfg = callable<[multiplier?: number | null, flow_scale_pct?: number | null, performance_mode?: boolean | null], ActionResult>("set_lsfg");
+const prepareLsfgGame = callable<[app_id: string, game_name?: string, enable?: boolean], PrepareLsfgResult>("prepare_lsfg_game");
 const scanStorage = callable<[], StorageScanResult>("scan_storage");
 const cleanStorage = callable<[mode: string], ActionResult>("clean_storage");
 const getAudioBluetooth = callable<[], AudioBtState>("get_audio_bluetooth");
@@ -328,6 +349,14 @@ function fmtFanShort(rpm1: number, rpm2: number): string {
   return avg >= 1000 ? `${(avg / 1000).toFixed(1)}k` : `${avg}`;
 }
 
+interface LsfgTargetApp {
+  appId: string;
+  numId: number;
+  name: string;
+  isShortcut: boolean;
+  isRunning: boolean;
+}
+
 function getRunningSteamApp(): { appId: string | null; name: string } {
   try {
     const app = Router.MainRunningApp;
@@ -338,6 +367,46 @@ function getRunningSteamApp(): { appId: string | null; name: string } {
     // Running outside SteamOS router context
   }
   return { appId: null, name: "" };
+}
+
+function getLsfgTargetApp(): LsfgTargetApp | null {
+  try {
+    const running = Router.MainRunningApp;
+    if (running && running.appid) {
+      const numId = Number(running.appid);
+      if (Number.isSafeInteger(numId) && numId > 0) {
+        return {
+          appId: String(numId),
+          numId,
+          name: running.display_name || `App ${numId}`,
+          isShortcut: running.app_type === SHORTCUT_APP_TYPE || numId >= SHORTCUT_MIN_APPID,
+          isRunning: true,
+        };
+      }
+    }
+    const pathname = Router.WindowStore?.GamepadUIMainWindowInstance?.m_locationPathname || "";
+    const match = /\/library\/app\/(\d+)/.exec(pathname);
+    if (match) {
+      const numId = Number(match[1]);
+      if (Number.isSafeInteger(numId) && numId > 0) {
+        const overview = (
+          globalThis as unknown as {
+            appStore?: { GetAppOverviewByAppID?: (id: number) => { display_name?: string; app_type?: number } | null };
+          }
+        ).appStore?.GetAppOverviewByAppID?.(numId);
+        return {
+          appId: String(numId),
+          numId,
+          name: overview?.display_name || `App ${numId}`,
+          isShortcut: overview?.app_type === SHORTCUT_APP_TYPE || numId >= SHORTCUT_MIN_APPID,
+          isRunning: false,
+        };
+      }
+    }
+  } catch {
+    // Running outside SteamOS router context
+  }
+  return null;
 }
 
 function TileGrid({ cols, gap = 5, children }: { cols: number; gap?: number; children: ReactNode }) {
@@ -560,6 +629,8 @@ function Content() {
   const [flatpakBusy, setFlatpakBusy] = useState<boolean>(false);
   const [wifiPs, setWifiPs] = useState<WifiPsState | null>(null);
   const [updateBusy, setUpdateBusy] = useState<boolean>(false);
+  const [lsfgSnap, setLsfgSnap] = useState<LaunchOptionsSnapshot | null>(null);
+  const [lsfgBusy, setLsfgBusy] = useState<boolean>(false);
   const [statusFlash, setStatusFlash] = useState<string>("");
 
   const mountedRef = useRef<boolean>(true);
@@ -718,21 +789,75 @@ function Content() {
     }
   }, [tab, wifiPs]);
 
-  const applyLsfgLaunchOption = (appId: string, enable: boolean) => {
+  const lsfgTarget = getLsfgTargetApp();
+  const lsfgTargetId = lsfgTarget?.numId ?? 0;
+  const lsfgTargetShortcut = lsfgTarget?.isShortcut ?? false;
+  const lsfgInstalled = Boolean(st?.lsfg?.installed);
+
+  useEffect(() => {
+    if (!lsfgInstalled || lsfgTargetId <= 0) {
+      setLsfgSnap(null);
+      return undefined;
+    }
+    setLsfgSnap(null);
+    return subscribeSteamLaunchOptions(lsfgTargetId, lsfgTargetShortcut, (snap) => {
+      if (mountedRef.current) setLsfgSnap(snap);
+    });
+  }, [lsfgInstalled, lsfgTargetId, lsfgTargetShortcut]);
+
+  const handleOneTapLsfg = async (target: LsfgTargetApp, wantEnable: boolean) => {
+    if (lsfgBusy) return;
+    setLsfgBusy(true);
     try {
-      const sc = (
-        window as unknown as {
-          SteamClient?: { Apps?: { SetAppLaunchOptions?: (id: number, opts: string) => void } };
+      const displayName = lsfgSnap?.displayName || target.name;
+      const prep = await prepareLsfgGame(target.appId, displayName, wantEnable);
+      if (!prep.ok) {
+        notify({ ok: false, message: prep.message || "LSFG preflight check failed" });
+        return;
+      }
+      const wrapperToken = prep.wrapperToken || st?.lsfg?.wrapperToken || "~/lsfg";
+      const applied = await applySteamLaunchOptions(
+        target.numId,
+        lsfgSnap?.isShortcut ?? target.isShortcut,
+        wrapperToken,
+        wantEnable
+      );
+      if (!applied.ok) {
+        if (wantEnable && (prep.version || 0) === 2) {
+          await prepareLsfgGame(target.appId, displayName, false).catch(() => {});
         }
-      ).SteamClient;
-      if (sc?.Apps?.SetAppLaunchOptions) {
-        sc.Apps.SetAppLaunchOptions(Number(appId), enable ? "~/lsfg %command%" : "");
-        notify({ ok: true, message: enable ? "Set ~/lsfg %command% (restart game)" : "Cleared launch options" });
+        notify({ ok: false, message: applied.message || "Failed to update Steam launch options" });
+        return;
+      }
+      if (mountedRef.current) {
+        setLsfgSnap({
+          appId: target.numId,
+          isShortcut: applied.isShortcut,
+          displayName,
+          options: applied.options,
+          enabled: wantEnable,
+        });
+      }
+      if (wantEnable) {
+        const mult = prep.multiplier || st?.lsfg?.multiplier || 2;
+        notify({
+          ok: true,
+          message: target.isRunning
+            ? `LSFG ${mult}× ON (${displayName}) · relaunch game`
+            : `LSFG ${mult}× ready (${displayName}) · press Play`,
+        });
       } else {
-        notify({ ok: false, message: "SteamClient launch API unavailable" });
+        notify({
+          ok: true,
+          message: target.isRunning
+            ? `LSFG OFF (${displayName}) · relaunch game`
+            : `LSFG removed from ${displayName}`,
+        });
       }
     } catch (e) {
       notify({ ok: false, message: String(e) });
+    } finally {
+      if (mountedRef.current) setLsfgBusy(false);
     }
   };
 
@@ -982,23 +1107,75 @@ function Content() {
                 />
               </PanelSectionRow>
               <PanelSectionRow>
-                <TileGrid cols={st.perGameEnabled ? 3 : 1}>
+                <TileGrid cols={st.lsfg?.installed && lsfgTarget ? 2 : 1}>
                   <TileBtn
                     variant={st.gamePaused ? "warn" : "default"}
                     onClick={async () => notify(await togglePauseGame(running.appId!, !st.gamePaused))}
                   >
                     {st.gamePaused ? "▶ Resume" : "⏸ Freeze"}
                   </TileBtn>
-                  {st.perGameEnabled && (
-                    <>
-                      <TileBtn onClick={async () => notify(await copySlotProfile("bat_to_ac"))}>
-                        BAT → AC
-                      </TileBtn>
-                      <TileBtn onClick={async () => notify(await copySlotProfile("ac_to_bat"))}>
-                        AC → BAT
-                      </TileBtn>
-                    </>
+                  {st.lsfg?.installed && lsfgTarget && (
+                    <TileBtn
+                      active={Boolean(lsfgSnap?.enabled)}
+                      disabled={lsfgBusy}
+                      accentColor="#34D399"
+                      onClick={() => handleOneTapLsfg(lsfgTarget, !lsfgSnap?.enabled)}
+                    >
+                      {lsfgBusy
+                        ? "LSFG..."
+                        : lsfgSnap?.enabled
+                        ? `✓ LSFG ${Math.max(2, st.lsfg.multiplier)}×`
+                        : "⚡ 1-Tap LSFG"}
+                    </TileBtn>
                   )}
+                </TileGrid>
+              </PanelSectionRow>
+              {st.perGameEnabled && (
+                <PanelSectionRow>
+                  <TileGrid cols={2}>
+                    <TileBtn onClick={async () => notify(await copySlotProfile("bat_to_ac"))}>
+                      BAT → AC
+                    </TileBtn>
+                    <TileBtn onClick={async () => notify(await copySlotProfile("ac_to_bat"))}>
+                      AC → BAT
+                    </TileBtn>
+                  </TileGrid>
+                </PanelSectionRow>
+              )}
+            </PanelSection>
+          )}
+
+          {!running.appId && lsfgTarget && st.lsfg?.installed && (
+            <PanelSection>
+              <PanelSectionRow>
+                <TileGrid cols={1}>
+                  <TileBtn
+                    row
+                    active={Boolean(lsfgSnap?.enabled)}
+                    disabled={lsfgBusy}
+                    accentColor="#34D399"
+                    onClick={() => handleOneTapLsfg(lsfgTarget, !lsfgSnap?.enabled)}
+                  >
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        textAlign: "left",
+                      }}
+                    >
+                      {lsfgBusy
+                        ? "Updating LSFG..."
+                        : lsfgSnap?.enabled
+                        ? `✓ LSFG ${Math.max(2, st.lsfg.multiplier)}× · ${lsfgSnap.displayName || lsfgTarget.name}`
+                        : `⚡ 1-Tap LSFG · ${lsfgSnap?.displayName || lsfgTarget.name}`}
+                    </span>
+                    <span style={{ flexShrink: 0, fontSize: "9.5px", color: lsfgSnap?.enabled ? "#34D399" : "#94A3B8" }}>
+                      {lsfgSnap?.enabled ? "ON" : "Enable"}
+                    </span>
+                  </TileBtn>
                 </TileGrid>
               </PanelSectionRow>
             </PanelSection>
@@ -1416,16 +1593,73 @@ function Content() {
                 </>
               )}
 
-              {running.appId && (
+              {lsfgTarget ? (
                 <PanelSectionRow>
-                  <TileGrid cols={2}>
-                    <TileBtn onClick={() => applyLsfgLaunchOption(running.appId!, true)}>
-                      Set ~/lsfg Opt
-                    </TileBtn>
-                    <TileBtn onClick={() => applyLsfgLaunchOption(running.appId!, false)}>
-                      Clear Opt
-                    </TileBtn>
-                  </TileGrid>
+                  <div style={{ width: "100%" }}>
+                    <TileGrid cols={1}>
+                      <TileBtn
+                        row
+                        active={Boolean(lsfgSnap?.enabled)}
+                        disabled={lsfgBusy}
+                        accentColor="#34D399"
+                        onClick={() => handleOneTapLsfg(lsfgTarget, !lsfgSnap?.enabled)}
+                      >
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                            textAlign: "left",
+                          }}
+                        >
+                          {lsfgBusy
+                            ? "Updating launch opts..."
+                            : lsfgSnap?.enabled
+                            ? `✓ LSFG ON · ${lsfgSnap.displayName || lsfgTarget.name}`
+                            : `⚡ 1-Tap LSFG · ${lsfgSnap?.displayName || lsfgTarget.name}`}
+                        </span>
+                        <span
+                          style={{
+                            flexShrink: 0,
+                            fontSize: "9.5px",
+                            color: lsfgSnap?.enabled ? "#34D399" : "#94A3B8",
+                          }}
+                        >
+                          {lsfgSnap?.enabled ? "Disable" : "Enable"}
+                        </span>
+                      </TileBtn>
+                    </TileGrid>
+                    <div
+                      style={{
+                        marginTop: "3px",
+                        fontSize: "9.5px",
+                        color: !st.lsfg.dllFound || st.lsfg.libFound === false ? "#F59E0B" : "#94A3B8",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {!st.lsfg.dllFound
+                        ? "⚠ Lossless.dll missing — install Lossless Scaling on Steam"
+                        : st.lsfg.libFound === false
+                        ? "⚠ liblsfg-vk.so missing — install lsfg-vk runtime"
+                        : lsfgSnap?.enabled
+                        ? lsfgTarget.isRunning
+                          ? "Active in launch opts · relaunch game to apply"
+                          : "Ready in launch opts · press Play for Frame Gen"
+                        : lsfgTarget.isRunning
+                        ? "Adds ~/lsfg %command% (preserves existing opts)"
+                        : "Adds ~/lsfg %command% before launch (keeps opts)"}
+                    </div>
+                  </div>
+                </PanelSectionRow>
+              ) : (
+                <PanelSectionRow>
+                  <div style={{ fontSize: "9.5px", color: "#64748B", lineHeight: 1.35 }}>
+                    Open any game page or launch a game to enable 1-Tap LSFG.
+                  </div>
                 </PanelSectionRow>
               )}
             </PanelSection>

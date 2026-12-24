@@ -2,6 +2,14 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.2] — 2026-12-23
+### Upgraded & Bug-Tested — 1-Tap Lossless Scaling (`Electron.Decky`)
+- **Non-Destructive Steam Launch-Option Merger (`src/lsfgLaunch.ts`):** Quote-aware tokenizer preserves all existing env vars (`MANGOHUD=1`, `PROTON_*`), outer wrappers (`gamemoderun`), and game flags (`-dx12`) when enabling or disabling `~/lsfg %command%`, eliminates duplicate/legacy wrappers (`~/.lsfg`, absolute paths), and restores the exact original options on disable.
+- **Full Non-Steam Shortcut Support:** Automatically detects non-Steam shortcuts (`EAppType.Shortcut`, `strShortcutExe`, or `appId >= 2147483648`) and uses `SetShortcutLaunchOptions` + `strShortcutLaunchOptions` with live `RegisterForAppDetails` subscription and write-readback verification.
+- **Works Before Launching a Game:** 1-Tap LSFG targets either the currently running game **or** the game page currently open in your Steam Library (`/library/app/<id>`), with a live `✓ LSFG ON` / `⚡ 1-Tap LSFG` toggle directly on both the `Power` and `Tune` tabs.
+- **Backend Preflight Safety Guard (`prepare_lsfg_game`):** Validates `liblsfg-vk.so` and `Lossless.dll` before modifying launch options (while ensuring disable always works even if Lossless Scaling was uninstalled), verifies/auto-creates executable `~/lsfg` (`0755` + `sh -n` syntax check + `exec` guard), auto-bumps `1× → 2×` on enable, and syncs `active_in` on `lsfg-vk` v2.
+- Expanded automated tests to **12 Python Decky suites** + **12 TypeScript launch-option E2E tests** (`tests/test_lsfg_launch.mjs`).
+
 ## [v1.9.1] — 2026-12-23
 ### Added (`Electron.Decky`)
 - **1-Click In-QAM Self-Updater:** Quiet one-shot GitHub release check on load + manual `Check Update` & `Install vX.Y.Z` in `Gear` (and top HUD pill when an update is available) — downloads `Electron-Decky-Plugin.zip` via clean-env `curl`, validates zip paths & structure, atomically installs with rollback protection, and restarts Decky Loader automatically without Desktop Mode or terminal.

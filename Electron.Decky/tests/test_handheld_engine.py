@@ -838,6 +838,97 @@ class TestHandheldEngine(unittest.TestCase):
             t.join(timeout=5)
         self.assertEqual(errors, [])
 
+    def test_one_tap_lsfg_preflight_v1_v2_and_safety(self) -> None:
+        """Thoroughly verify 1-tap LSFG preflight on v1, v2, missing runtime/DLL, broken wrappers & disable."""
+        import os
+        import stat
+        import tomllib
+        from handheld_tools import HandheldTools
+
+        # 1. Missing liblsfg-vk.so -> must fail safely on enable, succeed on disable
+        home1 = self.base / "lsfg-missing"
+        home1.mkdir()
+        tools1 = HandheldTools(user_home=home1, lsfg_lib_dirs=[home1 / ".local" / "lib"])
+        r_no_lib = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=True)
+        self.assertFalse(r_no_lib["ok"])
+        self.assertIn("liblsfg-vk.so", r_no_lib["message"])
+        # Disable must STILL succeed even when runtime is uninstalled!
+        r_dis_no_lib = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=False)
+        self.assertTrue(r_dis_no_lib["ok"])
+
+        # 2. Has liblsfg-vk.so v1, missing Lossless.dll -> must fail safely without writing ~/lsfg
+        lib_dir1 = home1 / ".local" / "lib"
+        lib_dir1.mkdir(parents=True)
+        (lib_dir1 / "liblsfg-vk.so").write_bytes(b"ELF...Configuration file version is not supported, expected 1...")
+        r_no_dll = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=True)
+        self.assertFalse(r_no_dll["ok"])
+        self.assertIn("Lossless.dll", r_no_dll["message"])
+        self.assertFalse((home1 / "lsfg").exists())
+
+        # 3. Full v1 setup: creates executable ~/lsfg, writes v1 conf.toml, bumps multiplier 1 -> 2
+        dll1 = home1 / ".local" / "share" / "Steam" / "steamapps" / "common" / "Lossless Scaling" / "Lossless.dll"
+        dll1.parent.mkdir(parents=True)
+        dll1.write_bytes(b"MZ-fake-dll")
+        # Pre-seed conf.toml with multiplier = 1 (Off) to test auto-bump
+        tools1.lsfg_conf.parent.mkdir(parents=True, exist_ok=True)
+        tools1.lsfg_conf.write_text(
+            f'version = 1\n\n[global]\ndll = "{dll1}"\n\n[[game]]\nexe = "decky-lsfg-vk"\nmultiplier = 1\nflow_scale = 0.85\nperformance_mode = true\nhdr_mode = false\n',
+            encoding="utf-8",
+        )
+        r_v1 = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=True)
+        self.assertTrue(r_v1["ok"], r_v1)
+        self.assertEqual(r_v1["version"], 1)
+        self.assertEqual(r_v1["wrapperToken"], "~/lsfg")
+        self.assertEqual(r_v1["multiplier"], 2)
+        self.assertTrue(r_v1["bumpedMultiplier"])
+        wrap1 = home1 / "lsfg"
+        self.assertTrue(wrap1.is_file())
+        self.assertTrue(os.access(wrap1, os.X_OK))
+        wrap_txt = wrap1.read_text(encoding="utf-8")
+        self.assertIn("LSFG_PROCESS=decky-lsfg-vk", wrap_txt)
+        self.assertIn('exec "$@"', wrap_txt)
+        parsed_v1 = tomllib.loads(tools1.lsfg_conf.read_text(encoding="utf-8"))
+        self.assertEqual(parsed_v1["version"], 1)
+        self.assertEqual(parsed_v1["game"][0]["multiplier"], 2)
+        self.assertAlmostEqual(parsed_v1["game"][0]["flow_scale"], 0.85)
+
+        # 4. Existing ~/lsfg missing +x bit gets auto-fixed; broken wrapper missing exec "$@" is rejected
+        os.chmod(wrap1, stat.S_IRUSR | stat.S_IWUSR)
+        self.assertFalse(os.access(wrap1, os.X_OK))
+        r_chmod = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=True)
+        self.assertTrue(r_chmod["ok"])
+        self.assertTrue(os.access(wrap1, os.X_OK))
+
+        wrap1.write_text("#!/bin/sh\necho broken\n", encoding="utf-8")
+        r_broken = tools1.prepare_lsfg_game("1245620", "Elden Ring", enable=True)
+        self.assertFalse(r_broken["ok"])
+        self.assertIn("exec", r_broken["message"])
+
+        # 5. Full v2 setup: adds app_id to active_in on enable, removes on disable, creates v2 ~/lsfg
+        home2 = self.base / "lsfg-v2"
+        home2.mkdir()
+        lib_dir2 = home2 / ".local" / "lib"
+        lib_dir2.mkdir(parents=True)
+        (lib_dir2 / "liblsfg-vk.so").write_bytes(b"ELF...expected 2...[[profile]]...")
+        dll2 = home2 / ".local" / "share" / "Steam" / "steamapps" / "common" / "Lossless Scaling" / "Lossless.dll"
+        dll2.parent.mkdir(parents=True)
+        dll2.write_bytes(b"MZ-fake-dll")
+        tools2 = HandheldTools(user_home=home2, lsfg_lib_dirs=[lib_dir2])
+
+        r_v2_on = tools2.prepare_lsfg_game("1091500", "Cyberpunk 2077", enable=True)
+        self.assertTrue(r_v2_on["ok"], r_v2_on)
+        self.assertEqual(r_v2_on["version"], 2)
+        self.assertEqual(r_v2_on["multiplier"], 2)
+        parsed_v2 = tomllib.loads(tools2.lsfg_conf.read_text(encoding="utf-8"))
+        self.assertEqual(parsed_v2["version"], 2)
+        self.assertIn("1091500", parsed_v2["profile"][0]["active_in"])
+        self.assertIn("LSFGVK_CONFIG=", (home2 / "lsfg").read_text(encoding="utf-8"))
+
+        r_v2_off = tools2.prepare_lsfg_game("1091500", "Cyberpunk 2077", enable=False)
+        self.assertTrue(r_v2_off["ok"])
+        parsed_v2_off = tomllib.loads(tools2.lsfg_conf.read_text(encoding="utf-8"))
+        self.assertNotIn("1091500", parsed_v2_off["profile"][0].get("active_in", []))
+
 
 if __name__ == "__main__":
     unittest.main()

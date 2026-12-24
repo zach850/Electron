@@ -105,6 +105,7 @@ jobs:
           npm run typecheck
           npm run build
           python3 -m unittest discover -s tests -p 'test_*.py' -v
+          node --experimental-strip-types tests/test_lsfg_launch.mjs
           mkdir -p ../dist/decky/Electron/dist ../dist/decky/Electron/py_modules
           cp plugin.json package.json main.py ../dist/decky/Electron/
           cp dist/index.js ../dist/decky/Electron/dist/

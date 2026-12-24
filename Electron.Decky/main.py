@@ -199,6 +199,14 @@ class Plugin:
     ) -> Dict[str, Any]:
         return self._ensure_engine().tools.set_lsfg(multiplier, flow_scale_pct, performance_mode)
 
+    async def prepare_lsfg_game(
+        self,
+        app_id: str,
+        game_name: str = "",
+        enable: bool = True,
+    ) -> Dict[str, Any]:
+        return self._ensure_engine().tools.prepare_lsfg_game(app_id, game_name, enable)
+
     async def scan_storage(self) -> Dict[str, Any]:
         return await asyncio.to_thread(self._ensure_engine().tools.scan_storage)
 
