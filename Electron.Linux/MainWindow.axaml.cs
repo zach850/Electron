@@ -3162,6 +3162,8 @@ public partial class MainWindow : Window
             }
 
             ChkHhCpuBoost.IsChecked = h.CpuBoostEnabled;
+            ChkHhSmt.IsChecked = h.SmtEnabled;
+            ChkHhSmt.IsVisible = h.SmtSupported;
             ChkHhMcuSave.IsChecked = h.McuPowersave;
             ChkHhMcuSave.IsVisible = h.SupportsMcuPowersave;
             ChkHhBootSound.IsChecked = h.BootSound;
@@ -3181,8 +3183,10 @@ public partial class MainWindow : Window
             HighlightButtonPill(BtnEppBalPerf, h.CpuEpp == "balance_performance", "#34D399");
             HighlightButtonPill(BtnEppPerf, h.CpuEpp == "performance", "#34D399");
 
-            HighlightButtonPill(BtnHhCare80, h.ChargeLimitPct <= 90, "#22D3EE");
-            HighlightButtonPill(BtnHhCare100, h.ChargeLimitPct > 90, "#22D3EE");
+            HighlightButtonPill(BtnHhCare60, h.ChargeLimitPct <= 65, "#22D3EE");
+            HighlightButtonPill(BtnHhCare80, h.ChargeLimitPct > 65 && h.ChargeLimitPct <= 85, "#22D3EE");
+            HighlightButtonPill(BtnHhCare90, h.ChargeLimitPct > 85 && h.ChargeLimitPct <= 95, "#22D3EE");
+            HighlightButtonPill(BtnHhCare100, h.ChargeLimitPct > 95, "#22D3EE");
 
             string activeFanPreset = h.HardwareFanCurveEnabled ? _app.Handheld.Settings.FanCurve.Preset : "auto";
             HighlightButtonPill(BtnHhFanAuto, activeFanPreset == "auto", "#C4B5FD");
@@ -3293,6 +3297,13 @@ public partial class MainWindow : Window
     {
         if (_hhSyncingUi) return;
         var r = _app.Handheld.SetCpuBoost(ChkHhCpuBoost.IsChecked == true);
+        ShowToast(r.Message, !r.Ok);
+    }
+
+    private void ChkHhSmt_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_hhSyncingUi) return;
+        var r = _app.Handheld.SetCpuSmt(ChkHhSmt.IsChecked == true);
         ShowToast(r.Message, !r.Ok);
     }
 

@@ -455,6 +455,7 @@ public sealed class LinuxDaemonServer : IDisposable
         "hh_set_thermal" => _handheld.SetThermalProfile(GetStr(a, "profile")),
         "hh_set_fan_preset" => _handheld.ApplyHardwareFanPreset(GetStr(a, "preset")),
         "hh_set_cpu_boost" => _handheld.SetCpuBoost(GetBool(a, "enabled")),
+        "hh_set_smt" => _handheld.SetCpuSmt(GetBool(a, "enabled")),
         "hh_set_cpu_epp" => _handheld.SetCpuEpp(GetStr(a, "epp")),
         "hh_set_gpu_clock" => _handheld.SetGpuClockRange(GetInt(a, "minMhz"), GetInt(a, "maxMhz")),
         "hh_set_charge_limit" => _handheld.SetChargeLimit(GetInt(a, "limitPct")),

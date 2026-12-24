@@ -75,15 +75,35 @@ def build_mock_ally_x_sysfs(base: Path) -> Path:
     cpu_f = sys_root / "devices/system/cpu/cpufreq"
     cpu_f.mkdir(parents=True)
     (cpu_f / "boost").write_text("1\n")
-    cpu0 = sys_root / "devices/system/cpu/cpu0/cpufreq"
-    cpu0.mkdir(parents=True)
-    (cpu0 / "energy_performance_preference").write_text("balance_performance\n")
+    smt_dir = sys_root / "devices/system/cpu/smt"
+    smt_dir.mkdir(parents=True)
+    (smt_dir / "control").write_text("on\n")
+    (smt_dir / "active").write_text("1\n")
+    for idx in range(4):
+        cdir = sys_root / f"devices/system/cpu/cpu{idx}/cpufreq"
+        cdir.mkdir(parents=True)
+        (cdir / "energy_performance_preference").write_text("balance_performance\n")
+        (cdir / "scaling_governor").write_text("powersave\n")
+        (cdir / "scaling_available_governors").write_text("performance powersave\n")
+        (cdir / "cpuinfo_min_freq").write_text("600000\n")
+        (cdir / "cpuinfo_max_freq").write_text("5000000\n")
+        (cdir / "scaling_max_freq").write_text("5000000\n")
+
+    rgb_dir = sys_root / "class/leds/ally:rgb:joystick_rings"
+    rgb_dir.mkdir(parents=True)
+    (rgb_dir / "brightness").write_text("128\n")
+    (rgb_dir / "max_brightness").write_text("255\n")
+    (rgb_dir / "multi_intensity").write_text("0 0 0 0\n")
+    (rgb_dir / "multi_max_intensity").write_text("16777215 16777215 16777215 16777215\n")
+    (rgb_dir / "sleep_animation").write_text("0\n")
 
     drm_dev = sys_root / "class/drm/card1/device"
     drm_hw = drm_dev / "hwmon/hwmon8"
     drm_hw.mkdir(parents=True)
     (drm_dev / "vendor").write_text("0x1002\n")
     (drm_dev / "gpu_busy_percent").write_text("68\n")
+    (drm_dev / "mem_info_vram_total").write_text(str(8 * 1024 * 1024 * 1024) + "\n")
+    (drm_dev / "mem_info_vram_used").write_text(str(2 * 1024 * 1024 * 1024) + "\n")
     (drm_dev / "power_dpm_force_performance_level").write_text("auto\n")
     (drm_dev / "pp_od_clk_voltage").write_text("OD_SCLK:\n0: 600Mhz\n1: 2900Mhz\nOD_RANGE:\nSCLK: 600Mhz 2900Mhz\n")
     (drm_hw / "power1_average").write_text("15000000\n")
@@ -171,7 +191,7 @@ class TestHandheldEngine(unittest.TestCase):
 
         # Shared handheld.json schema verification
         saved = json.loads((self.cfg_dir / "handheld.json").read_text())
-        self.assertEqual(saved["schemaVersion"], 1)
+        self.assertGreaterEqual(saved["schemaVersion"], 1)
         self.assertEqual(saved["chargeLimitPct"], 80)
 
         # A/B Efficiency Diff
@@ -373,6 +393,233 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertIsNotNone(guard_msg)
         self.assertEqual(arm_spl.read_text().strip(), "12")
         self.assertEqual(eng.guard_enforcements, 1)
+
+    def test_smt_cpu_cap_governor_rgb_resume_per_game_autotdp_and_profile_ops(self) -> None:
+        """Test all v1.6 handheld upgrades: SMT, CPU cap, governor, 24-bit RGB, wake resume, per-game AutoTDP."""
+        # 1. SMT toggle
+        self.assertTrue(self.eng.set_smt(False)["ok"])
+        self.assertEqual((self.sys_root / "devices/system/cpu/smt/control").read_text().strip(), "off")
+        self.assertFalse(self.eng.get_state()["smtEnabled"])
+
+        # 2. CPU Max Clock Cap & Governor
+        self.assertTrue(self.eng.set_cpu_max_clock(3200)["ok"])
+        self.assertEqual((self.sys_root / "devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read_text().strip(), "3200000")
+        self.assertEqual(self.eng.get_state()["cpuMaxClockMhz"], 3200)
+        self.assertTrue(self.eng.set_cpu_governor("performance")["ok"])
+        self.assertEqual((self.sys_root / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip(), "performance")
+
+        # 3. 4-zone packed 24-bit Joystick RGB (Static, Thermal, Off)
+        rgb_dir = self.sys_root / "class/leds/ally:rgb:joystick_rings"
+        self.assertTrue(self.eng.set_rgb(mode="static", color_hex="#22D3EE", brightness_pct=100, sleep_animation=True)["ok"])
+        expected_packed = str((0x22 << 16) | (0xD3 << 8) | 0xEE)
+        self.assertEqual((rgb_dir / "multi_intensity").read_text().strip(), " ".join([expected_packed] * 4))
+        self.assertEqual((rgb_dir / "brightness").read_text().strip(), "255")
+        self.assertEqual((rgb_dir / "sleep_animation").read_text().strip(), "1")
+
+        self.assertTrue(self.eng.set_rgb(mode="thermal", brightness_pct=50)["ok"])
+        self.assertEqual((rgb_dir / "brightness").read_text().strip(), "128")
+        self.assertTrue(self.eng.set_rgb(mode="off")["ok"])
+        self.assertEqual((rgb_dir / "brightness").read_text().strip(), "0")
+
+        # 4. Per-game AutoTDP + Copy BAT->AC + Delete profile
+        self.eng.set_per_game_enabled("1091500", "Cyberpunk 2077", True)
+        self.eng.set_tdp(18, 22, 26)
+        self.eng.set_auto_tdp(True, target_fps=40, min_w=10, max_w=24)
+        self.assertTrue(self.eng.get_state()["autoTdp"]["enabled"])
+        self.assertEqual(self.eng.get_state()["autoTdp"]["targetFps"], 40)
+        self.assertTrue(self.eng.copy_slot_profile("bat_to_ac")["ok"])
+        self.assertEqual(self.eng.settings["perGameProfiles"]["1091500"]["acProfile"]["splW"], 18)
+
+        # Switching back to home restores global AutoTDP (disabled)
+        self.eng.set_active_game(None, "")
+        self.assertFalse(self.eng.get_state()["autoTdp"]["enabled"])
+
+        # 5. Suspend / Resume re-apply restores TDP, EC fans & charge limit after BIOS reset
+        self.eng.set_tdp(14, 18, 22)
+        self.eng.set_fan_preset("whisper")
+        self.eng.set_charge_limit(80)
+        # Simulate BIOS reset on wake
+        (self.sys_root / "class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value").write_text("35\n")
+        (self.sys_root / "class/hwmon/hwmon11/pwm1_enable").write_text("2\n")
+        (self.sys_root / "class/power_supply/BAT0/charge_control_end_threshold").write_text("100\n")
+        res = self.eng.on_resume()
+        self.assertTrue(res["ok"])
+        self.assertEqual((self.sys_root / "class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value").read_text().strip(), "14")
+        self.assertEqual((self.sys_root / "class/hwmon/hwmon11/pwm1_enable").read_text().strip(), "1")
+        self.assertEqual((self.sys_root / "class/power_supply/BAT0/charge_control_end_threshold").read_text().strip(), "80")
+
+        # 6. MangoHud "off" + savedPerGameProfiles delete + clear efficiency slots
+        self.assertTrue(self.eng.apply_mangohud_preset("off")["ok"])
+        self.assertIn("no_display", self.mh_conf.read_text())
+        self.assertEqual(self.eng.get_state()["mangoPreset"], "off")
+        self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 1)
+        self.assertTrue(self.eng.delete_per_game_profile("1091500")["ok"])
+        self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 0)
+        self.assertTrue(self.eng.clear_efficiency_slots()["ok"])
+
+    def test_stress_chaos_and_regression_guards(self) -> None:
+        """Stress test for all regression bugs: RGB system mode, AutoTDP manual override, OD_SCLK resume, desktop sync & 600-op chaos fuzz."""
+        import os
+        import random
+        import threading
+        import time
+
+        rgb_dir = self.sys_root / "class/leds/ally:rgb:joystick_rings"
+        # 1. Default RGB mode is 'system' -> tick_rgb must NOT touch sysfs!
+        self.assertEqual(self.eng.settings["rgb"]["mode"], "system")
+        (rgb_dir / "brightness").write_text("42\n")
+        (rgb_dir / "multi_intensity").write_text("111 222 333 444\n")
+        self.eng.tick_rgb(force=True)
+        self.assertEqual((rgb_dir / "brightness").read_text().strip(), "42")
+        self.assertEqual((rgb_dir / "multi_intensity").read_text().strip(), "111 222 333 444")
+
+        # 2. Manual preset OR manual TDP drag MUST disable AutoTDP so it never fights the user
+        self.eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28)
+        self.assertTrue(self.eng.get_state()["autoTdp"]["enabled"])
+        self.eng.apply_preset("silent")
+        self.assertFalse(self.eng.get_state()["autoTdp"]["enabled"])
+
+        self.eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28)
+        self.eng.set_tdp(19, 24, 29, save=True)
+        self.assertFalse(self.eng.get_state()["autoTdp"]["enabled"])
+
+        # Internal save=False (like resume/AC watcher) must NOT disable AutoTDP
+        self.eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28)
+        self.eng.set_tdp(16, 20, 24, save=False)
+        self.assertTrue(self.eng.get_state()["autoTdp"]["enabled"])
+        self.eng.set_auto_tdp(False)
+
+        # 3. Pre-existing manual GPU clock mode parsed cleanly on fresh engine startup
+        (self.sys_root / "class/drm/card1/device/power_dpm_force_performance_level").write_text("manual\n")
+        (self.sys_root / "class/drm/card1/device/pp_od_clk_voltage").write_text(
+            "OD_SCLK:\n0:        1200Mhz\n1:       1800Mhz\nOD_RANGE:\nSCLK:     600Mhz       2900Mhz\n"
+        )
+        fresh = HandheldEngine(sys_root=str(self.sys_root), config_dir=str(self.cfg_dir))
+        fst = fresh.get_state()
+        self.assertEqual(fst["gpuClockMode"], "manual")
+        self.assertEqual(fst["gpuLockedMinMhz"], 1200)
+        self.assertEqual(fst["gpuLockedMaxMhz"], 1800)
+
+        # 4. External Electron Desktop write to handheld.json must NOT trigger false TDP Guard conflict
+        self.eng.set_tdp(15, 20, 25)
+        self.eng.set_tdp_guard(True)
+        # Simulate Desktop Mode changing SPL to 22W and rewriting handheld.json with a newer mtime
+        (self.sys_root / "class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value").write_text("22\n")
+        cfg_data = json.loads((self.cfg_dir / "handheld.json").read_text())
+        cfg_data["batteryProfile"]["splW"] = 22
+        (self.cfg_dir / "handheld.json").write_text(json.dumps(cfg_data))
+        future_ts = time.time() + 5.0
+        os.utime(self.cfg_dir / "handheld.json", (future_ts, future_ts))
+        st_after_desktop = self.eng.get_state()
+        self.assertFalse(st_after_desktop["conflicts"]["conflictDetected"])
+        self.assertEqual(st_after_desktop["splW"], 22)
+
+        # 5. Firmware ±1W/-2W rounding must NOT trigger TDP overwrite banner, and Dismiss stays dismissed
+        self.eng.set_tdp_guard(False)
+        self.eng.set_tdp(25, 35, 45)
+        arm_spl_f = self.sys_root / "class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value"
+        arm_spl_f.write_text("24\n")  # ASUS EC -1W rounding
+        self.assertIsNone(self.eng.check_tdp_conflict())
+        self.assertFalse(self.eng.conflict_detected)
+
+        arm_spl_f.write_text("10\n")  # Real external overwrite (-15W)
+        self.assertIsNotNone(self.eng.check_tdp_conflict())
+        self.assertTrue(self.eng.conflict_detected)
+        self.eng.dismiss_tdp_conflict()
+        self.assertFalse(self.eng.conflict_detected)
+        arm_spl_f.write_text("30\n")  # Another change after Dismiss -> stays muted for session!
+        self.eng.check_tdp_conflict()
+        self.assertFalse(self.eng.conflict_detected)
+
+        # When TDP Guard is ON, real overwrite is restored quietly without yellow banner
+        self.eng.set_tdp_guard(True)
+        self.eng.set_tdp(15, 20, 25)
+        arm_spl_f.write_text("30\n")
+        self.eng._last_guard_ts = 0.0
+        self.eng.check_tdp_conflict()
+        self.assertEqual(arm_spl_f.read_text().strip(), "15")
+        self.assertFalse(self.eng.conflict_detected)
+
+        # 6. Idle GPU (<25%) must NOT cause AutoTDP to spike watts on Steam UI frametimes
+        self.eng.set_tdp(12, 16, 20)
+        self.eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=25)
+        (self.sys_root / "class/drm/card1/device/gpu_busy_percent").write_text("4\n")
+        for _ in range(10):
+            self.eng.frametimes.ingest_line("frametime_ms=25.0", source="gamescope")  # 40 FPS Steam UI
+        self.eng.tick_auto_tdp()
+        self.assertLessEqual(self.eng._read_current_spl(), 12)
+        self.eng.set_auto_tdp(False)
+
+        # 7. Resume debounce prevents double-apply within 4s
+        self.eng._last_resume_ts = 0.0
+        before_cnt = self.eng.resume_count
+        self.eng.on_resume()
+        self.eng.on_resume()
+        self.assertEqual(self.eng.resume_count, before_cnt + 1)
+
+        # 6. CPU max cap slider upper bound stays strictly < hw_max - 50MHz
+        self.assertLess(self.eng.cpu_max_mhz * 1000, 5000000 - 40000)
+
+        # 7. 600-operation randomized chaos fuzz across EVERY v1.6 control + 2 concurrent reader threads
+        rng = random.Random(2026)
+        errors = []
+        stop_flag = False
+
+        def bg_reader() -> None:
+            while not stop_flag:
+                try:
+                    s = self.eng.get_state()
+                    assert s["splMinW"] <= s["splW"] <= s["splMaxW"]
+                    assert len(s["fanCurvePoints"]) == 8
+                except Exception as exc:
+                    errors.append(exc)
+
+        t = threading.Thread(target=bg_reader)
+        t.start()
+        try:
+            for i in range(600):
+                op = rng.randint(0, 14)
+                if op == 0:
+                    self.eng.set_tdp(rng.randint(-100, 200), rng.randint(-50, 200), rng.randint(-50, 250))
+                elif op == 1:
+                    self.eng.apply_preset(rng.choice(["silent", "balanced", "performance", "turbo", "bogus"]))
+                elif op == 2:
+                    self.eng.set_smt(bool(rng.randint(0, 1)))
+                elif op == 3:
+                    self.eng.set_cpu_max_clock(rng.choice([0, -500, 1200, 2800, 4900, 9999]))
+                elif op == 4:
+                    self.eng.set_cpu_governor(rng.choice(["powersave", "performance", "nonexistent", ""]))
+                elif op == 5:
+                    self.eng.set_gpu_clock(rng.choice([0, 600, 1400, 2200]), rng.choice([0, 1400, 2400, 9999]))
+                elif op == 6:
+                    self.eng.set_rgb(
+                        rng.choice(["system", "off", "static", "thermal", "profile", "battery", "invalid"]),
+                        rng.choice(["#22D3EE", "FF00AA", "badhex", None]),
+                        rng.choice([-10, 0, 50, 100, 250, None]),
+                        rng.choice([True, False, None]),
+                    )
+                elif op == 7:
+                    self.eng.tick_rgb()
+                elif op == 8:
+                    self.eng.set_auto_tdp(bool(rng.randint(0, 1)), rng.randint(10, 200), rng.randint(1, 40), rng.randint(1, 50))
+                    self.eng.tick_auto_tdp()
+                elif op == 9:
+                    gid = rng.choice([None, "1091500", "1145360", "730"])
+                    self.eng.set_active_game(gid, f"Game {gid}" if gid else "")
+                elif op == 10:
+                    self.eng.set_per_game_enabled(rng.choice(["1091500", "1145360"]), "Test", bool(rng.randint(0, 1)))
+                elif op == 11:
+                    self.eng.copy_slot_profile(rng.choice(["bat_to_ac", "ac_to_bat", "bad"]))
+                elif op == 12:
+                    self.eng.apply_mangohud_preset(rng.choice(["off", "minimal", "compact", "full", "weird"]))
+                elif op == 13:
+                    self.eng.set_charge_limit(rng.choice([10, 60, 80, 90, 100, 150]))
+                else:
+                    self.eng.set_fan_preset(rng.choice(["auto", "whisper", "balanced", "cool", "max"]))
+        finally:
+            stop_flag = True
+            t.join(timeout=5)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

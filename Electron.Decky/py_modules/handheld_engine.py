@@ -5,12 +5,16 @@ Mirrors Electron.Linux's LinuxHandheldService and shares ~/.config/electron/hand
 so Desktop Mode and Steam Gaming Mode stay 100% synchronized.
 
 Supports:
-  - ROG Ally / Ally X / ROG Xbox Ally X (asus-armoury + asus-nb-wmi + asus_custom_fan_curve)
+  - ROG Ally / Ally X / ROG Xbox Ally X (asus-armoury + asus-nb-wmi + asus_custom_fan_curve + joystick RGB)
   - Steam Deck (amdgpu power1_cap)
   - Legion Go / generic AMD handhelds (ryzenadj fallback)
-  - AMD P-State EPP & CPU Boost, AMD GPU Clock Pinning (pp_od_clk_voltage)
-  - Per-Game AC vs. Battery auto-profiles + Live A/B Battery-Life Efficiency Diff
-  - MangoHud handheld presets
+  - CPU Boost, SMT (Hyperthreading), CPU Max Clock Cap, Scaling Governor, AMD P-State EPP
+  - AMD GPU Clock Pinning / Range (pp_od_clk_voltage)
+  - Per-Game AC vs. Battery auto-profiles + Per-Game AutoTDP
+  - Suspend / Resume automatic re-apply guard
+  - Telemetry-reactive Joystick Ring RGB (Off / Static / Thermal / Profile / Battery)
+  - Live A/B FPS-per-Watt & Battery-Life Efficiency Diff
+  - MangoHud handheld presets (Off / Minimal / Compact / Full)
 """
 
 from __future__ import annotations
@@ -74,45 +78,73 @@ FAN_CURVE_PRESETS: Dict[str, List[Dict[str, int]]] = {
     ],
 }
 
+PROFILE_RGB_COLORS: Dict[str, str] = {
+    "silent": "#38BDF8",
+    "balanced": "#34D399",
+    "performance": "#A78BFA",
+    "turbo": "#F59E0B",
+    "custom": "#22D3EE",
+}
 
-def default_settings() -> Dict[str, Any]:
-    return {
-        "schemaVersion": 1,
-        "acAutoSwitch": True,
-        "tdpGuard": False,
-        "chargeLimitPct": 80,
-        "bootSound": True,
-        "mcuPowersave": True,
-        "autoTdp": {
-            "enabled": False,
-            "targetFps": 60,
-            "minW": 8,
-            "maxW": 25,
-        },
-        "batteryProfile": {
-            "presetId": "balanced",
-            "splW": 17,
-            "spptW": 22,
-            "fpptW": 25,
-            "thermalProfile": "balanced",
-            "cpuBoost": True,
-            "cpuEpp": "balance_power",
-            "gpuClockMinMhz": 0,
-            "gpuClockMaxMhz": 0,
-            "fanPreset": "auto",
-        },
-        "acProfile": {
+
+def default_profile(ac: bool = False) -> Dict[str, Any]:
+    if ac:
+        return {
             "presetId": "performance",
             "splW": 25,
             "spptW": 35,
             "fpptW": 45,
             "thermalProfile": "performance",
             "cpuBoost": True,
+            "cpuSmt": True,
+            "cpuMaxClockMhz": 0,
+            "cpuGovernor": "",
             "cpuEpp": "balance_performance",
             "gpuClockMinMhz": 0,
             "gpuClockMaxMhz": 0,
             "fanPreset": "auto",
+        }
+    return {
+        "presetId": "balanced",
+        "splW": 17,
+        "spptW": 22,
+        "fpptW": 25,
+        "thermalProfile": "balanced",
+        "cpuBoost": True,
+        "cpuSmt": True,
+        "cpuMaxClockMhz": 0,
+        "cpuGovernor": "",
+        "cpuEpp": "balance_power",
+        "gpuClockMinMhz": 0,
+        "gpuClockMaxMhz": 0,
+        "fanPreset": "auto",
+    }
+
+
+def default_settings() -> Dict[str, Any]:
+    return {
+        "schemaVersion": 2,
+        "acAutoSwitch": True,
+        "tdpGuard": False,
+        "resumeReapply": True,
+        "chargeLimitPct": 80,
+        "bootSound": True,
+        "mcuPowersave": True,
+        "mangoPreset": "minimal",
+        "autoTdp": {
+            "enabled": False,
+            "targetFps": 60,
+            "minW": 8,
+            "maxW": 25,
         },
+        "rgb": {
+            "mode": "system",  # system | off | static | thermal | profile | battery
+            "colorHex": "#22D3EE",
+            "brightnessPct": 50,
+            "sleepAnimation": False,
+        },
+        "batteryProfile": default_profile(ac=False),
+        "acProfile": default_profile(ac=True),
         "fanCurve": {
             "enabled": False,
             "preset": "auto",
@@ -146,6 +178,37 @@ def sanitize_8pt_curve(points: Optional[List[Dict[str, int]]]) -> List[Dict[str,
         prev_t = t
         prev_p = pct
     return pts
+
+
+def _parse_hex_rgb(hex_str: str) -> Tuple[int, int, int]:
+    s = (hex_str or "#22D3EE").strip().lstrip("#")
+    if len(s) != 6:
+        return (34, 211, 238)
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return (34, 211, 238)
+
+
+def _lerp_rgb(c1: Tuple[int, int, int], c2: Tuple[int, int, int], t: float) -> Tuple[int, int, int]:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+    )
+
+
+def _temp_to_rgb(temp_c: int) -> Tuple[int, int, int]:
+    if temp_c <= 50:
+        return (56, 189, 248)  # Sky blue
+    if temp_c <= 65:
+        return _lerp_rgb((56, 189, 248), (52, 211, 153), (temp_c - 50) / 15.0)
+    if temp_c <= 76:
+        return _lerp_rgb((52, 211, 153), (245, 158, 11), (temp_c - 65) / 11.0)
+    if temp_c <= 86:
+        return _lerp_rgb((245, 158, 11), (239, 68, 68), (temp_c - 76) / 10.0)
+    return (239, 68, 68)  # Hot crimson
 
 
 class HandheldEngine:
@@ -190,6 +253,11 @@ class HandheldEngine:
         self.drm_hwmon: Optional[Path] = None
         self.platform_profile_file: Optional[Path] = None
         self.platform_profile_choices: Optional[Path] = None
+        self.rgb_led_dir: Optional[Path] = None
+        self._rgb_packed_24bit: bool = False
+        self._rgb_zone_count: int = 4
+        self._rgb_max_brightness: int = 255
+        self._last_rgb_state: Optional[Tuple[int, str]] = None
 
         self.device_name: str = ""
         self.backend: str = "None"
@@ -202,11 +270,16 @@ class HandheldEngine:
         self.gpu_min_mhz, self.gpu_max_mhz = 600, 2900
         self._gpu_locked_min = 0
         self._gpu_locked_max = 0
+        self.cpu_min_mhz, self.cpu_max_mhz = 600, 5100
+        self.cpu_threads_total: int = 0
+        self.available_governors: List[str] = []
 
         self.active_game_id: Optional[str] = None
         self.active_game_name: str = ""
         self._applied_per_game_profile: bool = False
         self._last_ac_state: Optional[bool] = None
+        self._last_resume_ts: float = 0.0
+        self.resume_count: int = 0
 
         # Conflict monitor & TDP Guard state
         self._expected_spl: Optional[int] = None
@@ -218,6 +291,7 @@ class HandheldEngine:
         self.conflict_count: int = 0
         self.guard_enforcements: int = 0
         self._last_guard_ts: float = 0.0
+        self._conflict_dismissed: bool = False
 
         # AutoTDP hysteresis state
         self._autotdp_low_streak: int = 0
@@ -300,6 +374,46 @@ class HandheldEngine:
                 if ch.exists():
                     self.platform_profile_choices = ch
 
+        # CPU frequency bounds, thread count, governors
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        if cpu_root.is_dir():
+            cpu_dirs = [d for d in cpu_root.glob("cpu*") if d.name[3:].isdigit()]
+            self.cpu_threads_total = len(cpu_dirs)
+            c0 = cpu_root / "cpu0" / "cpufreq"
+            lo_khz = self._read_int(c0 / "cpuinfo_min_freq", 0)
+            hi_khz = self._read_int(c0 / "cpuinfo_max_freq", 0)
+            if lo_khz > 0 and hi_khz > lo_khz:
+                self.cpu_min_mhz = max(400, (lo_khz // 100000) * 100)
+                # Keep slider max strictly below hw_max (minus 50MHz margin) so every cap value is a real cap
+                self.cpu_max_mhz = max(self.cpu_min_mhz + 200, ((hi_khz - 50000) // 100000) * 100)
+            govs = self._read_str(c0 / "scaling_available_governors").split()
+            if govs:
+                self.available_governors = govs
+
+        # Joystick / handheld RGB LED scan
+        leds_root = self.sys_root / "class" / "leds"
+        if leds_root.is_dir():
+            preferred = leds_root / "ally:rgb:joystick_rings"
+            if preferred.is_dir():
+                self.rgb_led_dir = preferred
+            else:
+                for d in sorted(leds_root.iterdir()):
+                    low_n = d.name.lower()
+                    if ("rgb" in low_n and ("joystick" in low_n or "ally" in low_n or "legion" in low_n)) and (d / "multi_intensity").exists():
+                        self.rgb_led_dir = d
+                        break
+            if self.rgb_led_dir is not None:
+                self._rgb_max_brightness = max(1, self._read_int(self.rgb_led_dir / "max_brightness", 255))
+                max_int_tokens = self._read_str(self.rgb_led_dir / "multi_max_intensity").split()
+                if max_int_tokens:
+                    try:
+                        vals = [int(t) for t in max_int_tokens]
+                        self._rgb_packed_24bit = any(v > 255 for v in vals)
+                        self._rgb_zone_count = len(vals)
+                    except ValueError:
+                        self._rgb_packed_24bit = False
+                        self._rgb_zone_count = 3
+
         # AMD DRM scan
         drm_root = self.sys_root / "class" / "drm"
         if drm_root.is_dir():
@@ -362,6 +476,31 @@ class HandheldEngine:
             lo, hi = int(m.group(1)), int(m.group(2))
             if hi > lo:
                 self.gpu_min_mhz, self.gpu_max_mhz = lo, hi
+
+    def _parse_od_current_sclk(self) -> Tuple[int, int]:
+        if not self.drm_dev:
+            return (0, 0)
+        text = self._read_str(self.drm_dev / "pp_od_clk_voltage")
+        m0 = re.search(r"^\s*0:\s*(\d+)\s*Mhz", text, re.IGNORECASE | re.MULTILINE)
+        m1 = re.search(r"^\s*1:\s*(\d+)\s*Mhz", text, re.IGNORECASE | re.MULTILINE)
+        if m0 and m1:
+            return (int(m0.group(1)), int(m1.group(1)))
+        return (0, 0)
+
+    def _read_hw_fan_curve(self, idx: int = 1) -> List[Dict[str, int]]:
+        if not self.asus_curve_hwmon:
+            return copy.deepcopy(FAN_CURVE_PRESETS["balanced"])
+        pts: List[Dict[str, int]] = []
+        for pt_i in range(1, 9):
+            tf = self.asus_curve_hwmon / f"pwm{idx}_auto_point{pt_i}_temp"
+            pf = self.asus_curve_hwmon / f"pwm{idx}_auto_point{pt_i}_pwm"
+            if not tf.exists() or not pf.exists():
+                break
+            temp_c = self._read_int(tf, 50)
+            pwm = self._read_int(pf, 0)
+            pct = max(0, min(100, round(pwm * 100 / 255)))
+            pts.append({"tempC": temp_c, "pct": pct})
+        return pts if len(pts) == 8 else copy.deepcopy(FAN_CURVE_PRESETS["balanced"])
 
     # ==================== TELEMETRY & STATE ====================
 
@@ -434,7 +573,7 @@ class HandheldEngine:
 
         on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
 
-        bat_pct, bat_status, bat_draw_w = 0, "Unknown", 0.0
+        bat_pct, bat_status, bat_draw_w, bat_cycles = 0, "Unknown", 0.0, 0
         e_now_wh, e_full_wh, e_des_wh, bat_health = 0.0, 0.0, 0.0, 100.0
         charge_lim, supports_charge_lim = 100, False
         if self.battery_dir:
@@ -443,6 +582,7 @@ class HandheldEngine:
             p_now = self._read_int(self.battery_dir / "power_now", 0)
             if p_now > 0:
                 bat_draw_w = round(p_now / 1_000_000.0, 1)
+            bat_cycles = self._read_int(self.battery_dir / "cycle_count", 0)
             e_now_wh = round(self._read_int(self.battery_dir / "energy_now", 0) / 1_000_000.0, 2)
             e_full_wh = round(self._read_int(self.battery_dir / "energy_full", 0) / 1_000_000.0, 2)
             e_des_wh = round(self._read_int(self.battery_dir / "energy_full_design", 0) / 1_000_000.0, 2)
@@ -453,7 +593,10 @@ class HandheldEngine:
                 supports_charge_lim = True
                 charge_lim = self._read_int(t_file, 100)
 
+        battery_bypass = on_ac and bat_status.lower() in ("not charging", "full")
+
         apu_w, gpu_temp, gpu_busy, gpu_clk = 0.0, 0, 0, 0
+        vram_used_mb, vram_total_mb = 0, 0
         if self.drm_hwmon:
             p_avg = self._read_int(self.drm_hwmon / "power1_average", 0) or self._read_int(self.drm_hwmon / "power1_input", 0)
             if p_avg > 0:
@@ -466,6 +609,11 @@ class HandheldEngine:
                 gpu_clk = round(f_raw / 1_000_000.0)
         if self.drm_dev:
             gpu_busy = self._read_int(self.drm_dev / "gpu_busy_percent", 0)
+            vu = self._read_int(self.drm_dev / "mem_info_vram_used", 0)
+            vt = self._read_int(self.drm_dev / "mem_info_vram_total", 0)
+            if vt > 0:
+                vram_used_mb = round(vu / (1024 * 1024))
+                vram_total_mb = round(vt / (1024 * 1024))
 
         cpu_temp = 0
         if self.k10temp_hwmon:
@@ -481,11 +629,38 @@ class HandheldEngine:
         cpu_root = self.sys_root / "devices" / "system" / "cpu"
         cpu_boost = self._read_int(cpu_root / "cpufreq" / "boost", 1) == 1
         cpu_epp = self._read_str(cpu_root / "cpu0" / "cpufreq" / "energy_performance_preference") or "balance_performance"
+        cpu_gov = self._read_str(cpu_root / "cpu0" / "cpufreq" / "scaling_governor") or "powersave"
+        smt_ctrl = cpu_root / "smt" / "control"
+        smt_supported = smt_ctrl.exists()
+        smt_enabled = (self._read_str(smt_ctrl).lower() != "off") if smt_supported else True
+        threads_online = self._count_online_cpus()
+
+        cur_max_khz = self._read_int(cpu_root / "cpu0" / "cpufreq" / "scaling_max_freq", 0)
+        hw_max_khz = self._read_int(cpu_root / "cpu0" / "cpufreq" / "cpuinfo_max_freq", 0)
+        if cur_max_khz > 0 and hw_max_khz > 0 and cur_max_khz < (hw_max_khz - 50000):
+            cpu_max_cap_mhz = int(round(cur_max_khz / 1000.0 / 100.0) * 100)
+        else:
+            cpu_max_cap_mhz = 0
+
         gpu_mode = self._read_str(self.drm_dev / "power_dpm_force_performance_level") if self.drm_dev else "auto"
+        if gpu_mode == "manual" and self._gpu_locked_max == 0:
+            od_lo, od_hi = self._parse_od_current_sclk()
+            if od_hi > 0:
+                self._gpu_locked_min = od_lo
+                self._gpu_locked_max = od_hi
+        elif gpu_mode == "auto":
+            self._gpu_locked_min = 0
+            self._gpu_locked_max = 0
 
         f1_rpm = self._read_int(self.asus_fan_hwmon / "fan1_input", 0) if self.asus_fan_hwmon else 0
         f2_rpm = self._read_int(self.asus_fan_hwmon / "fan2_input", 0) if self.asus_fan_hwmon else 0
         ec_curve_on = bool(self.asus_curve_hwmon and self._read_int(self.asus_curve_hwmon / "pwm1_enable", 2) == 1)
+        fan_preset_name = self.settings["fanCurve"]["preset"] if ec_curve_on else "auto"
+        fan_curve_pts = (
+            self._read_hw_fan_curve(1)
+            if ec_curve_on
+            else copy.deepcopy(FAN_CURVE_PRESETS.get(fan_preset_name, FAN_CURVE_PRESETS["balanced"]))
+        )
 
         supports_boot = bool(self.armoury_dir and (self.armoury_dir / "boot_sound" / "current_value").exists())
         boot_sound = self._read_int(self.armoury_dir / "boot_sound" / "current_value", 1) == 1 if supports_boot and self.armoury_dir else True
@@ -496,6 +671,9 @@ class HandheldEngine:
         if self.active_game_id:
             gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
             per_game_enabled = bool(gp and gp.get("enabled"))
+
+        power_src_tag = "AC" if on_ac else "BAT"
+        scope_label = f"{self.active_game_name or 'Game'} • {power_src_tag}" if per_game_enabled else f"Global • {power_src_tag}"
 
         # Poll real frametimes (zero-injection Gamescope stats.pipe / MangoHud CSV)
         ft = self.frametimes.poll()
@@ -518,10 +696,30 @@ class HandheldEngine:
                 float(ft["low1Fps"]) if ft["available"] else 0.0,
             )
 
-        auto_cfg = self.settings.get("autoTdp", {})
+        auto_cfg = self._get_active_autotdp_cfg()
         auto_en = bool(auto_cfg.get("enabled", False))
         auto_max = int(auto_cfg.get("maxW", self.spl_max))
         saved_w = max(0, auto_max - spl) if auto_en else 0
+
+        saved_games: List[Dict[str, Any]] = []
+        for gid, gdata in sorted(self.settings.get("perGameProfiles", {}).items(), key=lambda kv: str(kv[1].get("name", kv[0])).lower()):
+            if not isinstance(gdata, dict):
+                continue
+            saved_games.append({
+                "appId": str(gid),
+                "name": str(gdata.get("name") or f"App {gid}"),
+                "enabled": bool(gdata.get("enabled", False)),
+                "batSplW": int(gdata.get("batteryProfile", {}).get("splW", 17)),
+                "acSplW": int(gdata.get("acProfile", {}).get("splW", 25)),
+            })
+
+        rgb_cfg = self.settings.get("rgb", {"mode": "system", "colorHex": "#22D3EE", "brightnessPct": 50, "sleepAnimation": False})
+        supports_sleep_anim = bool(self.rgb_led_dir and (self.rgb_led_dir / "sleep_animation").exists())
+        live_sleep_anim = (
+            self._read_int(self.rgb_led_dir / "sleep_animation", 0) == 1
+            if supports_sleep_anim and self.rgb_led_dir
+            else bool(rgb_cfg.get("sleepAnimation", False))
+        )
 
         return {
             "isHandheld": self.is_handheld,
@@ -543,6 +741,10 @@ class HandheldEngine:
             "batteryStatus": bat_status,
             "batteryDrawW": bat_draw_w,
             "batteryHealthPct": bat_health,
+            "batteryCycles": bat_cycles,
+            "batteryBypass": battery_bypass,
+            "energyNowWh": e_now_wh,
+            "energyFullWh": e_full_wh,
             "estimatedMinutes": est_minutes,
             "apuPowerW": apu_w,
             "cpuTempC": cpu_temp,
@@ -552,25 +754,51 @@ class HandheldEngine:
             "gpuMinRangeMhz": self.gpu_min_mhz,
             "gpuMaxRangeMhz": self.gpu_max_mhz,
             "gpuClockMode": gpu_mode or "auto",
+            "gpuLockedMinMhz": self._gpu_locked_min,
             "gpuLockedMaxMhz": self._gpu_locked_max,
+            "vramUsedMb": vram_used_mb,
+            "vramTotalMb": vram_total_mb,
             "cpuBoost": cpu_boost,
             "cpuEpp": cpu_epp,
+            "cpuGovernor": cpu_gov,
+            "availableGovernors": list(self.available_governors),
+            "smtSupported": smt_supported,
+            "smtEnabled": smt_enabled,
+            "cpuThreadsTotal": self.cpu_threads_total,
+            "cpuThreadsOnline": threads_online,
+            "cpuMinRangeMhz": self.cpu_min_mhz,
+            "cpuMaxRangeMhz": self.cpu_max_mhz,
+            "cpuMaxClockMhz": cpu_max_cap_mhz,
             "fan1Rpm": f1_rpm,
             "fan2Rpm": f2_rpm,
             "supportsEcFans": self.asus_curve_hwmon is not None,
             "ecFansEnabled": ec_curve_on,
-            "fanPreset": self.settings["fanCurve"]["preset"] if ec_curve_on else "auto",
+            "fanPreset": fan_preset_name,
+            "fanCurvePoints": fan_curve_pts,
             "supportsChargeLimit": supports_charge_lim,
             "chargeLimitPct": charge_lim,
             "supportsBootSound": supports_boot,
             "bootSound": boot_sound,
             "supportsMcuPowersave": supports_mcu,
             "mcuPowersave": mcu_save,
+            "supportsRgb": self.rgb_led_dir is not None,
+            "supportsRgbSleepAnim": supports_sleep_anim,
+            "rgb": {
+                "mode": str(rgb_cfg.get("mode", "system")),
+                "colorHex": str(rgb_cfg.get("colorHex", "#22D3EE")),
+                "brightnessPct": int(rgb_cfg.get("brightnessPct", 50)),
+                "sleepAnimation": live_sleep_anim,
+            },
             "acAutoSwitch": bool(self.settings.get("acAutoSwitch", True)),
             "tdpGuard": bool(self.settings.get("tdpGuard", False)),
+            "resumeReapply": bool(self.settings.get("resumeReapply", True)),
+            "resumeCount": self.resume_count,
+            "mangoPreset": str(self.settings.get("mangoPreset", "minimal")),
             "activeGameId": self.active_game_id,
             "activeGameName": self.active_game_name,
             "perGameEnabled": per_game_enabled,
+            "activeScopeLabel": scope_label,
+            "savedPerGameProfiles": saved_games,
             "presets": self.get_presets(),
             "frametime": {
                 "available": bool(ft["available"]),
@@ -585,6 +813,7 @@ class HandheldEngine:
                 "targetFps": int(auto_cfg.get("targetFps", 60)),
                 "minW": int(auto_cfg.get("minW", 8)),
                 "maxW": auto_max,
+                "perGame": per_game_enabled,
                 "mode": self._autotdp_mode if auto_en else "off",
                 "status": self._autotdp_status if auto_en else "Off",
                 "savedWatts": saved_w,
@@ -604,12 +833,26 @@ class HandheldEngine:
             },
         }
 
+    def _count_online_cpus(self) -> int:
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        if not cpu_root.is_dir():
+            return 0
+        online = 0
+        for d in cpu_root.glob("cpu*"):
+            if not d.name[3:].isdigit():
+                continue
+            on_f = d / "online"
+            if not on_f.exists() or self._read_int(on_f, 1) == 1:
+                online += 1
+        return online
+
     # ==================== WRITE CONTROLS ====================
 
     def apply_preset(self, preset_id: str) -> Dict[str, Any]:
         preset = next((p for p in self.get_presets() if p["id"] == preset_id), None)
         if not preset:
             return {"ok": False, "message": f"Unknown preset '{preset_id}'"}
+        cur = self._get_active_profile_slot()
         prof = {
             "presetId": preset["id"],
             "splW": preset["splW"],
@@ -617,20 +860,46 @@ class HandheldEngine:
             "fpptW": preset["fpptW"],
             "thermalProfile": preset["thermalProfile"],
             "cpuBoost": preset["cpuBoost"],
+            "cpuSmt": bool(cur.get("cpuSmt", True)),
+            "cpuMaxClockMhz": int(cur.get("cpuMaxClockMhz", 0)),
+            "cpuGovernor": str(cur.get("cpuGovernor", "")),
             "cpuEpp": preset["cpuEpp"],
             "gpuClockMinMhz": 0,
             "gpuClockMaxMhz": 0,
             "fanPreset": preset["fanPreset"],
         }
-        return self.apply_profile(prof, save=True)
+        # Manual preset explicitly overrides AutoTDP so AutoTDP does not clobber it 1.5s later
+        auto_cfg = self._get_active_autotdp_cfg()
+        if auto_cfg.get("enabled"):
+            auto_cfg["enabled"] = False
+            self._autotdp_mode = "off"
+            self._autotdp_status = "Off"
+        res = self.apply_profile(prof, save=True)
+        self.tick_rgb(force=True)
+        return res
 
     def apply_profile(self, prof: Dict[str, Any], save: bool = True) -> Dict[str, Any]:
         if prof.get("thermalProfile"):
-            self.set_thermal_profile(str(prof["thermalProfile"]))
-        tdp_res = self.set_tdp(int(prof["splW"]), int(prof.get("spptW", prof["splW"] + 5)), int(prof.get("fpptW", prof["splW"] + 10)), save=False)
+            prev_tp = self._read_str(self.platform_profile_file) if self.platform_profile_file else ""
+            tp_res = self.set_thermal_profile(str(prof["thermalProfile"]))
+            # ASUS EC firmware resets PPT ~100-150ms asynchronously after platform_profile changes
+            if tp_res.get("ok") and str(self.sys_root) == "/sys" and prev_tp != str(prof["thermalProfile"]).strip().lower():
+                time.sleep(0.18)
+        tdp_res = self.set_tdp(
+            int(prof["splW"]),
+            int(prof.get("spptW", prof["splW"] + 5)),
+            int(prof.get("fpptW", prof["splW"] + 10)),
+            save=False,
+        )
         if not tdp_res["ok"]:
             return tdp_res
+        if "cpuSmt" in prof:
+            self.set_smt(bool(prof["cpuSmt"]), save=False)
         self.set_cpu_boost(bool(prof.get("cpuBoost", True)), save=False)
+        if "cpuMaxClockMhz" in prof:
+            self.set_cpu_max_clock(int(prof.get("cpuMaxClockMhz", 0)), save=False)
+        if prof.get("cpuGovernor"):
+            self.set_cpu_governor(str(prof["cpuGovernor"]), save=False)
         if prof.get("cpuEpp"):
             self.set_cpu_epp(str(prof["cpuEpp"]), save=False)
         self.set_gpu_clock(int(prof.get("gpuClockMinMhz", 0)), int(prof.get("gpuClockMaxMhz", 0)), save=False)
@@ -707,6 +976,12 @@ class HandheldEngine:
             self.conflict_detail = ""
 
             if save:
+                # User manual TDP drag disables AutoTDP so AutoTDP does not fight the slider
+                auto_cfg = self._get_active_autotdp_cfg()
+                if auto_cfg.get("enabled"):
+                    auto_cfg["enabled"] = False
+                    self._autotdp_mode = "off"
+                    self._autotdp_status = "Off"
                 slot = self._get_active_profile_slot()
                 slot["presetId"] = "custom"
                 slot["splW"] = c_spl
@@ -785,14 +1060,103 @@ class HandheldEngine:
                         continue
                     bf = d / "cpufreq" / "boost"
                     if bf.exists():
-                        self._write_str(bf, val)
-                        updated += 1
+                        try:
+                            self._write_str(bf, val)
+                            updated += 1
+                        except OSError:
+                            pass
                 if updated == 0:
                     return {"ok": False, "message": "CPU boost control unavailable."}
             if save:
                 self._get_active_profile_slot()["cpuBoost"] = bool(enabled)
                 self._save_settings()
             return {"ok": True, "message": f"CPU Boost {'ON' if enabled else 'OFF'}"}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_smt(self, enabled: bool, save: bool = True) -> Dict[str, Any]:
+        smt_ctrl = self.sys_root / "devices" / "system" / "cpu" / "smt" / "control"
+        if not smt_ctrl.exists():
+            return {"ok": False, "message": "SMT control unavailable on this kernel."}
+        was_off = self._read_str(smt_ctrl).lower() == "off"
+        val = "on" if enabled else "off"
+        try:
+            self._write_str(smt_ctrl, val)
+            if was_off and enabled and str(self.sys_root) == "/sys":
+                time.sleep(0.05)
+            if save:
+                self._get_active_profile_slot()["cpuSmt"] = bool(enabled)
+                self._save_settings()
+            return {"ok": True, "message": f"SMT {'ON (all threads)' if enabled else 'OFF (physical cores only)'}"}
+        except Exception as exc:
+            return {"ok": False, "message": f"SMT change failed: {exc}"}
+
+    def set_cpu_max_clock(self, max_mhz: int, save: bool = True) -> Dict[str, Any]:
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        if not cpu_root.is_dir():
+            return {"ok": False, "message": "CPU sysfs unavailable."}
+        updated = 0
+        applied_mhz = 0
+        try:
+            for d in sorted(cpu_root.glob("cpu*")):
+                if not d.name[3:].isdigit():
+                    continue
+                on_f = d / "online"
+                if on_f.exists() and self._read_int(on_f, 1) == 0:
+                    continue
+                cf = d / "cpufreq"
+                sf = cf / "scaling_max_freq"
+                if not sf.exists():
+                    continue
+                hw_min = self._read_int(cf / "cpuinfo_min_freq", self.cpu_min_mhz * 1000)
+                hw_max = self._read_int(cf / "cpuinfo_max_freq", self.cpu_max_mhz * 1000)
+                if max_mhz <= 0:
+                    target_khz = hw_max
+                    applied_mhz = 0
+                else:
+                    target_khz = max(hw_min, min(hw_max, int(max_mhz) * 1000))
+                    applied_mhz = int(round(target_khz / 1000.0))
+                try:
+                    self._write_str(sf, str(target_khz))
+                    updated += 1
+                except OSError:
+                    pass
+            if updated == 0:
+                return {"ok": False, "message": "CPU scaling_max_freq unavailable."}
+            if save:
+                self._get_active_profile_slot()["cpuMaxClockMhz"] = applied_mhz
+                self._save_settings()
+            msg = f"CPU Max Clock → {applied_mhz} MHz" if applied_mhz > 0 else "CPU Max Clock → Uncapped"
+            return {"ok": True, "message": msg}
+        except Exception as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def set_cpu_governor(self, governor: str, save: bool = True) -> Dict[str, Any]:
+        gov = governor.strip()
+        if not gov:
+            return {"ok": False, "message": "Governor name required."}
+        if self.available_governors and gov not in self.available_governors:
+            return {"ok": False, "message": f"Governor '{gov}' unsupported."}
+        cpu_root = self.sys_root / "devices" / "system" / "cpu"
+        updated = 0
+        try:
+            for d in cpu_root.glob("cpu*"):
+                if not d.name[3:].isdigit():
+                    continue
+                on_f = d / "online"
+                if on_f.exists() and self._read_int(on_f, 1) == 0:
+                    continue
+                gf = d / "cpufreq" / "scaling_governor"
+                if gf.exists():
+                    try:
+                        self._write_str(gf, gov)
+                        updated += 1
+                    except OSError:
+                        pass
+            if save and updated > 0:
+                self._get_active_profile_slot()["cpuGovernor"] = gov
+                self._save_settings()
+            return {"ok": updated > 0, "message": f"CPU Governor → {gov} ({updated} threads)"}
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
@@ -803,10 +1167,16 @@ class HandheldEngine:
             for d in cpu_root.glob("cpu*"):
                 if not d.name[3:].isdigit():
                     continue
+                on_f = d / "online"
+                if on_f.exists() and self._read_int(on_f, 1) == 0:
+                    continue
                 ef = d / "cpufreq" / "energy_performance_preference"
                 if ef.exists():
-                    self._write_str(ef, epp.strip())
-                    updated += 1
+                    try:
+                        self._write_str(ef, epp.strip())
+                        updated += 1
+                    except OSError:
+                        pass
             if save and updated > 0:
                 self._get_active_profile_slot()["cpuEpp"] = epp.strip()
                 self._save_settings()
@@ -887,7 +1257,144 @@ class HandheldEngine:
         self._save_settings()
         return {"ok": True, "message": f"AC/Battery Auto-Switch {'ON' if enabled else 'OFF'}"}
 
-    # ==================== AUTOTDP (TARGET-FPS POWER GOVERNOR) ====================
+    def set_resume_reapply(self, enabled: bool) -> Dict[str, Any]:
+        self.settings["resumeReapply"] = bool(enabled)
+        self._save_settings()
+        return {"ok": True, "message": f"Resume Re-Apply Guard {'ON' if enabled else 'OFF'}"}
+
+    # ==================== TELEMETRY-REACTIVE JOYSTICK RGB ====================
+
+    def set_rgb(
+        self,
+        mode: Optional[str] = None,
+        color_hex: Optional[str] = None,
+        brightness_pct: Optional[int] = None,
+        sleep_animation: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        if self.rgb_led_dir is None:
+            return {"ok": False, "message": "Joystick RGB LED interface not detected."}
+        cfg = self.settings.setdefault("rgb", {"mode": "system", "colorHex": "#22D3EE", "brightnessPct": 50, "sleepAnimation": False})
+        if mode is not None:
+            m = mode.strip().lower()
+            if m in ("system", "off", "static", "thermal", "profile", "battery"):
+                cfg["mode"] = m
+        if color_hex is not None and re.match(r"^#?[0-9a-fA-F]{6}$", color_hex.strip()):
+            hx = color_hex.strip()
+            cfg["colorHex"] = hx if hx.startswith("#") else f"#{hx}"
+        if brightness_pct is not None:
+            cfg["brightnessPct"] = max(0, min(100, int(brightness_pct)))
+        if sleep_animation is not None:
+            cfg["sleepAnimation"] = bool(sleep_animation)
+            sa = self.rgb_led_dir / "sleep_animation"
+            if sa.exists():
+                try:
+                    self._write_str(sa, "1" if cfg["sleepAnimation"] else "0")
+                except Exception:
+                    pass
+        self._save_settings()
+        if cfg["mode"] == "system":
+            self._last_rgb_state = None
+            return {"ok": True, "message": "RGB → System (untouched by Electron)"}
+        self.tick_rgb(force=True)
+        return {"ok": True, "message": f"RGB → {cfg['mode'].title()} ({cfg['brightnessPct']}%)"}
+
+    def tick_rgb(self, force: bool = False) -> None:
+        if self.rgb_led_dir is None:
+            return
+        cfg = self.settings.get("rgb", {})
+        mode = str(cfg.get("mode", "system")).lower()
+        if mode == "system":
+            return
+        bright_pct = max(0, min(100, int(cfg.get("brightnessPct", 50))))
+
+        if mode == "off" or bright_pct <= 0:
+            payload = (0, "")
+            if force or payload != self._last_rgb_state:
+                try:
+                    self._write_str(self.rgb_led_dir / "brightness", "0")
+                    self._last_rgb_state = payload
+                except Exception:
+                    pass
+            return
+
+        if mode == "thermal":
+            ct = self._read_int(self.k10temp_hwmon / "temp1_input", 0) // 1000 if self.k10temp_hwmon else 0
+            gt = self._read_int(self.drm_hwmon / "temp1_input", 0) // 1000 if self.drm_hwmon else 0
+            r, g, b = _temp_to_rgb(max(ct, gt, 45))
+        elif mode == "profile":
+            slot = self._get_active_profile_slot()
+            pid = str(slot.get("presetId", "custom")).lower()
+            r, g, b = _parse_hex_rgb(PROFILE_RGB_COLORS.get(pid, "#22D3EE"))
+        elif mode == "battery":
+            pct = self._read_int(self.battery_dir / "capacity", 80) if self.battery_dir else 80
+            if pct > 60:
+                r, g, b = (52, 211, 153)
+            elif pct >= 30:
+                r, g, b = (245, 158, 11)
+            else:
+                r, g, b = (239, 68, 68)
+        else:
+            r, g, b = _parse_hex_rgb(str(cfg.get("colorHex", "#22D3EE")))
+
+        b_val = max(1, min(self._rgb_max_brightness, int(round(bright_pct * self._rgb_max_brightness / 100.0))))
+        if self._rgb_packed_24bit:
+            packed = (r << 16) | (g << 8) | b
+            multi_str = " ".join(str(packed) for _ in range(max(1, self._rgb_zone_count)))
+        else:
+            multi_str = f"{r} {g} {b}"
+
+        payload = (b_val, multi_str)
+        if not force and payload == self._last_rgb_state:
+            return
+        try:
+            mi = self.rgb_led_dir / "multi_intensity"
+            if mi.exists():
+                self._write_str(mi, multi_str)
+            self._write_str(self.rgb_led_dir / "brightness", str(b_val))
+            self._last_rgb_state = payload
+        except Exception:
+            pass
+
+    # ==================== SUSPEND / RESUME RE-APPLY ====================
+
+    def on_resume(self) -> Dict[str, Any]:
+        if not self.settings.get("resumeReapply", True):
+            return {"ok": True, "message": "Resume re-apply disabled."}
+        now = time.monotonic()
+        if self._last_resume_ts > 0 and (now - self._last_resume_ts) < 4.0:
+            return {"ok": True, "message": "Resume already applied."}
+        self._last_resume_ts = now
+
+        slot = self._get_active_profile_slot()
+        res = self.apply_profile(slot, save=False)
+
+        if self.battery_dir and (self.battery_dir / "charge_control_end_threshold").exists():
+            try:
+                self._write_str(self.battery_dir / "charge_control_end_threshold", str(int(self.settings.get("chargeLimitPct", 80))))
+            except Exception:
+                pass
+        if self.armoury_dir:
+            for attr, key in (("mcu_powersave", "mcuPowersave"), ("boot_sound", "bootSound")):
+                f = self.armoury_dir / attr / "current_value"
+                if f.exists():
+                    try:
+                        self._write_str(f, "1" if self.settings.get(key, True) else "0")
+                    except Exception:
+                        pass
+        self.tick_rgb(force=True)
+        self.resume_count += 1
+        return {"ok": res["ok"], "message": f"Restored {slot['splW']}W & curves after wake"}
+
+    # ==================== AUTOTDP (PER-GAME & GLOBAL TARGET-FPS GOVERNOR) ====================
+
+    def _get_active_autotdp_cfg(self) -> Dict[str, Any]:
+        if self.active_game_id:
+            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
+            if isinstance(gp, dict) and gp.get("enabled"):
+                if not isinstance(gp.get("autoTdp"), dict):
+                    gp["autoTdp"] = copy.deepcopy(self.settings.get("autoTdp", {"enabled": False, "targetFps": 60, "minW": 8, "maxW": 25}))
+                return gp["autoTdp"]
+        return self.settings.setdefault("autoTdp", {"enabled": False, "targetFps": 60, "minW": 8, "maxW": 25})
 
     def set_auto_tdp(
         self,
@@ -896,7 +1403,7 @@ class HandheldEngine:
         min_w: Optional[int] = None,
         max_w: Optional[int] = None,
     ) -> Dict[str, Any]:
-        cfg = self.settings.setdefault("autoTdp", {"enabled": False, "targetFps": 60, "minW": 8, "maxW": 25})
+        cfg = self._get_active_autotdp_cfg()
         cfg["enabled"] = bool(enabled)
         if target_fps is not None:
             cfg["targetFps"] = max(24, min(144, int(target_fps)))
@@ -929,7 +1436,7 @@ class HandheldEngine:
           - Falls back cleanly to amdgpu GPU-busy + APU-headroom governor when no FPS pipe is active
           - Ramps UP rapidly (+2..4W) on drops, ramps DOWN gently (-1W after 3 calm ticks) for battery life
         """
-        cfg = self.settings.get("autoTdp", {})
+        cfg = self._get_active_autotdp_cfg()
         if not cfg.get("enabled") or not self.supports_tdp:
             self._autotdp_mode = "off"
             self._autotdp_status = "Off"
@@ -955,25 +1462,26 @@ class HandheldEngine:
             self._autotdp_mode = f"{src}-fps"
 
             deficit = target_fps - fps
-            low_stutter = low1 > 0 and low1 < (target_fps * 0.85)
-            if deficit > 1.5 or low_stutter:
+            # Never ramp up in idle/Steam UI menus (gpu_busy < 25%) or when avg FPS is already well above target
+            gpu_active = gpu_busy >= 25
+            low_stutter = gpu_active and low1 > 0 and low1 < (target_fps * 0.85) and fps < (target_fps * 1.1)
+            if (deficit > 1.5 and gpu_active) or low_stutter:
                 self._autotdp_low_streak = 0
                 step_up = 4 if deficit >= 10.0 else (3 if deficit >= 5.0 else 2)
                 new_spl = min(max_w, cur_spl + step_up)
-                self._autotdp_status = f"{fps:.0f}/{target_fps} FPS (1% {low1:.0f}) → +{new_spl - cur_spl}W ({src})"
-            elif fps >= (target_fps - 0.5) and (low1 == 0 or low1 >= target_fps * 0.92) and gpu_busy < 82:
+                self._autotdp_status = f"{fps:.0f}/{target_fps} FPS (1% {low1:.0f}) → +{new_spl - cur_spl}W"
+            elif (not gpu_active) or (fps >= (target_fps - 0.5) and (low1 == 0 or low1 >= target_fps * 0.92 or fps >= target_fps * 1.1) and gpu_busy < 82):
                 self._autotdp_low_streak += 1
                 if self._autotdp_low_streak >= 3 and cur_spl > min_w:
                     self._autotdp_low_streak = 0
                     new_spl = max(min_w, cur_spl - 1)
-                    self._autotdp_status = f"Locked {fps:.0f} FPS • Saving power → {new_spl}W ({src})"
+                    self._autotdp_status = f"{'Idle' if not gpu_active else f'Locked {fps:.0f} FPS'} • Saving → {new_spl}W"
                 else:
-                    self._autotdp_status = f"Locked {fps:.0f} FPS • Holding {cur_spl}W ({src})"
+                    self._autotdp_status = f"{'Idle' if not gpu_active else f'Locked {fps:.0f} FPS'} • Holding {cur_spl}W"
             else:
                 self._autotdp_low_streak = 0
-                self._autotdp_status = f"Steady {fps:.0f}/{target_fps} FPS • {cur_spl}W ({src})"
+                self._autotdp_status = f"Steady {fps:.0f}/{target_fps} FPS • {cur_spl}W"
         else:
-            # GPU-load adaptive fallback (works even in Desktop Mode without Gamescope stats pipe)
             self._autotdp_mode = "gpu-load"
             power_limited = gpu_busy >= 93 and (apu_w <= 0.1 or apu_w >= cur_spl - 1.8)
             if power_limited and cur_spl < max_w:
@@ -992,7 +1500,6 @@ class HandheldEngine:
                 self._autotdp_low_streak = 0
                 self._autotdp_status = f"GPU {gpu_busy}% • Steady {cur_spl}W"
 
-        # Clamp if user lowered maxW or raised minW below/above current SPL
         new_spl = max(min_w, min(max_w, new_spl))
         if new_spl != cur_spl:
             sppt = min(self.sppt_max, max(self.sppt_min, new_spl + 4))
@@ -1029,6 +1536,10 @@ class HandheldEngine:
 
     def set_tdp_guard(self, enabled: bool) -> Dict[str, Any]:
         self.settings["tdpGuard"] = bool(enabled)
+        self._conflict_dismissed = False
+        if enabled:
+            self.conflict_detected = False
+            self.conflict_detail = ""
         self._save_settings()
         return {
             "ok": True,
@@ -1038,6 +1549,7 @@ class HandheldEngine:
     def dismiss_tdp_conflict(self) -> Dict[str, Any]:
         self.conflict_detected = False
         self.conflict_detail = ""
+        self._conflict_dismissed = True
         self._expected_spl = self._read_current_spl()
         return {"ok": True, "message": "Conflict warning dismissed"}
 
@@ -1045,16 +1557,21 @@ class HandheldEngine:
         if self._expected_spl is None or not self.supports_tdp:
             return None
         actual = current_spl_override if current_spl_override is not None else self._read_current_spl()
-        if actual == self._expected_spl:
+        # Allow ±2W tolerance for ASUS EC/Armoury firmware rounding (e.g. 25W read back as 24W)
+        if abs(actual - self._expected_spl) <= 2:
+            if self.conflict_detected:
+                self.conflict_detected = False
+                self.conflict_detail = ""
             return None
 
-        # External daemon (PowerStation / Steam TDP slider / HHD) overwrote SPL!
         culprit = self.detected_power_daemons[0] if self.detected_power_daemons else "Steam TDP / External Daemon"
-        self.conflict_detected = True
         self.conflict_count += 1
-        self.conflict_detail = f"{culprit} overwrote {self._expected_spl}W → {actual}W"
+        detail = f"{culprit} overwrote {self._expected_spl}W → {actual}W"
 
         if self.settings.get("tdpGuard", False):
+            # Enforce quietly in the background — never flash the yellow banner when Guard is handling it!
+            self.conflict_detected = False
+            self.conflict_detail = ""
             now = time.monotonic()
             if (now - self._last_guard_ts) >= 2.0:
                 self._last_guard_ts = now
@@ -1062,9 +1579,13 @@ class HandheldEngine:
                 res = self.set_tdp(target_spl, self._expected_sppt, self._expected_fppt, save=False)
                 if res["ok"]:
                     self.guard_enforcements += 1
-                    self.conflict_detail = f"TDP Guard blocked {culprit} ({actual}W → restored {target_spl}W)"
-                    return self.conflict_detail
-        return self.conflict_detail
+                    return f"TDP Guard blocked {culprit} ({actual}W → restored {target_spl}W)"
+            return detail
+
+        if not self._conflict_dismissed:
+            self.conflict_detected = True
+            self.conflict_detail = detail
+        return detail
 
     # ==================== PER-GAME & AC AUTO-SWITCH ====================
 
@@ -1082,12 +1603,13 @@ class HandheldEngine:
                 prof = gp["acProfile"] if on_ac else gp["batteryProfile"]
                 r = self.apply_profile(prof, save=False)
                 self._applied_per_game_profile = True
+                self.tick_rgb(force=True)
                 return {"ok": r["ok"], "switched": True, "message": f"{self.active_game_name}: {r['message']}"}
-        # Only restore global profile if we previously applied a per-game override!
         if self._applied_per_game_profile:
             self._applied_per_game_profile = False
             global_prof = self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
             r = self.apply_profile(global_prof, save=False)
+            self.tick_rgb(force=True)
             return {"ok": r["ok"], "switched": True, "message": f"Default profile: {r['message']}"}
         return {"ok": True, "switched": False}
 
@@ -1103,6 +1625,7 @@ class HandheldEngine:
                 "enabled": bool(enabled),
                 "batteryProfile": copy.deepcopy(self.settings["batteryProfile"]),
                 "acProfile": copy.deepcopy(self.settings["acProfile"]),
+                "autoTdp": copy.deepcopy(self.settings["autoTdp"]),
             }
         else:
             pg[aid]["enabled"] = bool(enabled)
@@ -1116,12 +1639,47 @@ class HandheldEngine:
             prof = pg[aid]["acProfile"] if on_ac else pg[aid]["batteryProfile"]
             self.apply_profile(prof, save=False)
             self._applied_per_game_profile = True
-            return {"ok": True, "message": f"Per-game profile enabled for {pg[aid]['name']}"}
+            self.tick_rgb(force=True)
+            return {"ok": True, "message": f"Per-game profile ON for {pg[aid]['name']}"}
         else:
             self._applied_per_game_profile = False
             on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
             self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+            self.tick_rgb(force=True)
             return {"ok": True, "message": f"Using global profile for {pg[aid]['name']}"}
+
+    def copy_slot_profile(self, direction: str) -> Dict[str, Any]:
+        """Copy active Battery profile to AC profile or vice-versa (for active game or global)."""
+        target_container: Dict[str, Any] = self.settings
+        scope = "Global"
+        if self.active_game_id:
+            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
+            if isinstance(gp, dict) and gp.get("enabled"):
+                target_container = gp
+                scope = gp.get("name", "Game")
+        if direction == "bat_to_ac":
+            target_container["acProfile"] = copy.deepcopy(target_container["batteryProfile"])
+            self._save_settings()
+            return {"ok": True, "message": f"{scope}: Copied Battery → AC"}
+        elif direction == "ac_to_bat":
+            target_container["batteryProfile"] = copy.deepcopy(target_container["acProfile"])
+            self._save_settings()
+            return {"ok": True, "message": f"{scope}: Copied AC → Battery"}
+        return {"ok": False, "message": "Invalid copy direction."}
+
+    def delete_per_game_profile(self, app_id: str) -> Dict[str, Any]:
+        aid = str(app_id).strip()
+        pg = self.settings.get("perGameProfiles", {})
+        if aid not in pg:
+            return {"ok": False, "message": "Profile not found."}
+        removed_name = pg[aid].get("name", aid)
+        del pg[aid]
+        self._save_settings()
+        if self.active_game_id == aid and self._applied_per_game_profile:
+            self._applied_per_game_profile = False
+            on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+        return {"ok": True, "message": f"Deleted profile for {removed_name}"}
 
     def tick_ac_watcher(self) -> Optional[str]:
         if not self.ac_dir:
@@ -1138,6 +1696,7 @@ class HandheldEngine:
 
         prof = self._get_active_profile_slot(on_ac_override=on_ac)
         res = self.apply_profile(prof, save=False)
+        self.tick_rgb(force=True)
         if res["ok"]:
             return f"{'AC Plugged In' if on_ac else 'On Battery'} → {prof['splW']}W"
         return None
@@ -1172,6 +1731,12 @@ class HandheldEngine:
     def stop_efficiency_slot(self) -> Dict[str, Any]:
         self.recording_slot = None
         return {"ok": True, "message": "Efficiency recording stopped"}
+
+    def clear_efficiency_slots(self) -> Dict[str, Any]:
+        self.recording_slot = None
+        self.slot_a = None
+        self.slot_b = None
+        return {"ok": True, "message": "A/B slots cleared"}
 
     def _record_eff_sample(
         self,
@@ -1228,7 +1793,12 @@ class HandheldEngine:
             if self.mangohud_conf.exists() and not backup.exists():
                 shutil.copy2(self.mangohud_conf, backup)
 
-            if key == "minimal":
+            if key == "off":
+                lines = [
+                    "# Generated by Electron Handheld (Overlay Hidden)",
+                    "no_display",
+                ]
+            elif key == "minimal":
                 lines = [
                     "# Generated by Electron Handheld (Minimal Bar)",
                     "legacy_layout=0",
@@ -1264,6 +1834,7 @@ class HandheldEngine:
                     "fan",
                 ]
             else:
+                key = "full"
                 lines = [
                     "# Generated by Electron Handheld (Full Frametime)",
                     "legacy_layout=0",
@@ -1287,12 +1858,17 @@ class HandheldEngine:
                     "battery_time",
                     "fan",
                 ]
-            self.mangohud_conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp = self.mangohud_conf.with_suffix(".conf.tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self._chown_to_user(tmp)
+            os.replace(tmp, self.mangohud_conf)
             self._chown_to_user(self.mangohud_conf.parent)
             self._chown_to_user(self.mangohud_conf)
             if backup.exists():
                 self._chown_to_user(backup)
-            return {"ok": True, "message": f"MangoHud preset '{key}' applied"}
+            self.settings["mangoPreset"] = key
+            self._save_settings()
+            return {"ok": True, "message": f"MangoHud → {key.title()}"}
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
@@ -1316,7 +1892,7 @@ class HandheldEngine:
         base = default_settings()
         if not isinstance(raw, dict):
             return base
-        for k in ("schemaVersion", "acAutoSwitch", "tdpGuard", "chargeLimitPct", "bootSound", "mcuPowersave"):
+        for k in ("schemaVersion", "acAutoSwitch", "tdpGuard", "resumeReapply", "chargeLimitPct", "bootSound", "mcuPowersave", "mangoPreset"):
             if k in raw and raw[k] is not None:
                 base[k] = raw[k]
         if isinstance(raw.get("autoTdp"), dict):
@@ -1325,6 +1901,12 @@ class HandheldEngine:
                 if av is not None:
                     at[ak] = av
             base["autoTdp"] = at
+        if isinstance(raw.get("rgb"), dict):
+            rc = copy.deepcopy(base["rgb"])
+            for rk, rv in raw["rgb"].items():
+                if rv is not None:
+                    rc[rk] = rv
+            base["rgb"] = rc
         for pk in ("batteryProfile", "acProfile"):
             if isinstance(raw.get(pk), dict):
                 merged = copy.deepcopy(base[pk])
@@ -1347,16 +1929,20 @@ class HandheldEngine:
                     continue
                 bp = copy.deepcopy(base["batteryProfile"])
                 ap = copy.deepcopy(base["acProfile"])
+                gat = copy.deepcopy(base["autoTdp"])
                 if isinstance(gval.get("batteryProfile"), dict):
                     bp.update({k: v for k, v in gval["batteryProfile"].items() if v is not None})
                 if isinstance(gval.get("acProfile"), dict):
                     ap.update({k: v for k, v in gval["acProfile"].items() if v is not None})
+                if isinstance(gval.get("autoTdp"), dict):
+                    gat.update({k: v for k, v in gval["autoTdp"].items() if v is not None})
                 pg[str(gid)] = {
                     "appId": str(gval.get("appId") or gid),
                     "name": str(gval.get("name") or f"App {gid}"),
                     "enabled": bool(gval.get("enabled", False)),
                     "batteryProfile": bp,
                     "acProfile": ap,
+                    "autoTdp": gat,
                 }
             base["perGameProfiles"] = pg
         return base
@@ -1389,6 +1975,10 @@ class HandheldEngine:
                 self._last_mtime = mt
                 data = json.loads(self.config_path.read_text(encoding="utf-8"))
                 self.settings = self._merge_settings(data)
+                # External Electron Desktop update: resync expected TDP so TDP Guard doesn't false-alarm
+                self._expected_spl = self._read_current_spl()
+                self.conflict_detected = False
+                self.conflict_detail = ""
         except Exception:
             pass
 

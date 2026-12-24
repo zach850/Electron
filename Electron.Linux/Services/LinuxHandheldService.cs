@@ -509,10 +509,18 @@ public sealed class LinuxHandheldService : IDisposable
         bool supportsMcu = !string.IsNullOrEmpty(_armouryDir) && File.Exists(Path.Combine(_armouryDir, "mcu_powersave", "current_value"));
         bool mcuSave = !supportsMcu || ReadInt(Path.Combine(_armouryDir!, "mcu_powersave", "current_value"), 1) == 1;
 
-        // CPU boost & EPP
+        // CPU boost, SMT & EPP
         string cpuRoot = Path.Combine(_sysRoot, "devices", "system", "cpu");
         string cpuDriver = ReadTrim(Path.Combine(cpuRoot, "cpu0", "cpufreq", "scaling_driver"));
         bool cpuBoost = ReadInt(Path.Combine(cpuRoot, "cpufreq", "boost"), 1) == 1;
+        string smtCtrl = Path.Combine(cpuRoot, "smt", "control");
+        bool smtSupported = File.Exists(smtCtrl);
+        bool smtEnabled = !smtSupported || !ReadTrim(smtCtrl).Equals("off", StringComparison.OrdinalIgnoreCase);
+        int curMaxKhz = ReadInt(Path.Combine(cpuRoot, "cpu0", "cpufreq", "scaling_max_freq"), 0);
+        int hwMaxKhz = ReadInt(Path.Combine(cpuRoot, "cpu0", "cpufreq", "cpuinfo_max_freq"), 0);
+        int cpuMaxCapMhz = (curMaxKhz > 0 && hwMaxKhz > 0 && curMaxKhz < hwMaxKhz - 50000)
+            ? (int)(Math.Round(curMaxKhz / 100000.0) * 100)
+            : 0;
         string cpuEpp = ReadTrim(Path.Combine(cpuRoot, "cpu0", "cpufreq", "energy_performance_preference"));
         var availEpps = ReadTrim(Path.Combine(cpuRoot, "cpu0", "cpufreq", "energy_performance_available_preferences"))
             .Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -590,6 +598,9 @@ public sealed class LinuxHandheldService : IDisposable
             McuPowersave = mcuSave,
             CpuDriver = cpuDriver,
             CpuBoostEnabled = cpuBoost,
+            SmtSupported = smtSupported,
+            SmtEnabled = smtEnabled,
+            CpuMaxClockMhz = cpuMaxCapMhz,
             CpuEpp = cpuEpp,
             AvailableCpuEpps = availEpps,
             GpuClockMinRangeMhz = GpuClockMinRangeMhz,
@@ -1015,6 +1026,21 @@ public sealed class LinuxHandheldService : IDisposable
         catch (Exception ex) { return (false, ex.Message); }
     }
 
+    public (bool Ok, string Message) SetCpuSmt(bool enabled)
+    {
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_smt", new { enabled });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to toggle SMT.");
+        string smtCtrl = Path.Combine(_sysRoot, "devices", "system", "cpu", "smt", "control");
+        if (!File.Exists(smtCtrl)) return (false, "SMT control not available on this kernel.");
+        try
+        {
+            WriteText(smtCtrl, enabled ? "on" : "off");
+            return (true, enabled ? "SMT ON (all logical threads)" : "SMT OFF (physical cores only)");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public (bool Ok, string Message) SetCpuEpp(string epp)
     {
         if (ShouldUseDaemon())
@@ -1187,10 +1213,16 @@ public sealed class LinuxHandheldService : IDisposable
     public void CheckTdpConflict(int actualSplW)
     {
         if (_expectedSplW == null || !SupportsTdpControl) return;
-        if (actualSplW == _expectedSplW.Value) return;
+        // Allow ±2W tolerance for ASUS EC/Armoury firmware rounding (e.g. 25W read back as 24W)
+        if (Math.Abs(actualSplW - _expectedSplW.Value) <= 2)
+        {
+            TdpConflictDetected = false;
+            TdpConflictDetail = "";
+            return;
+        }
 
         string culprit = DetectedPowerDaemons.Count > 0 ? DetectedPowerDaemons[0] : "Steam TDP / External Daemon";
-        TdpConflictDetected = true;
+        TdpConflictDetected = !Settings.TdpGuard;
         TdpConflictDetail = $"{culprit} overwrote {_expectedSplW.Value}W → {actualSplW}W";
 
         if (Settings.TdpGuard && HasWritePrivilege() && (DateTime.UtcNow - _lastGuardUtc).TotalSeconds >= 2.0)
@@ -1335,6 +1367,7 @@ public sealed class LinuxHandheldService : IDisposable
     {
         var s = loaded ?? new HandheldSettings();
         s.AutoTdp ??= new HandheldAutoTdpConfig();
+        s.Rgb ??= new HandheldRgbConfig();
         s.BatteryProfile ??= new HandheldPowerProfile();
         s.AcProfile ??= new HandheldPowerProfile { PresetId = "performance", SplW = 25, SpptW = 35, FpptW = 45, ThermalProfile = "performance" };
         s.FanCurve ??= new HandheldFanCurveConfig();
@@ -1406,6 +1439,9 @@ public sealed class LinuxHandheldService : IDisposable
         FpptW = p.FpptW,
         ThermalProfile = p.ThermalProfile,
         CpuBoost = p.CpuBoost,
+        CpuSmt = p.CpuSmt,
+        CpuMaxClockMhz = p.CpuMaxClockMhz,
+        CpuGovernor = p.CpuGovernor,
         CpuEpp = p.CpuEpp,
         GpuClockMinMhz = p.GpuClockMinMhz,
         GpuClockMaxMhz = p.GpuClockMaxMhz,

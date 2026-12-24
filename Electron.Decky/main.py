@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -32,13 +32,14 @@ class Plugin:
     async def _main(self) -> None:
         self.engine = HandheldEngine()
         logger.info(
-            "Electron Handheld loaded: device=%s backend=%s tdp=%s ec_fans=%s",
+            "Electron Handheld loaded: device=%s backend=%s tdp=%s ec_fans=%s rgb=%s",
             self.engine.device_name,
             self.engine.backend,
             self.engine.supports_tdp,
             self.engine.asus_curve_hwmon is not None,
+            self.engine.rgb_led_dir is not None,
         )
-        self._watcher_task = asyncio.create_task(self._ac_watcher_loop())
+        self._watcher_task = asyncio.create_task(self._watcher_loop())
 
     async def _unload(self) -> None:
         if self._watcher_task:
@@ -48,9 +49,23 @@ class Plugin:
             self.engine.frametimes.close()
         logger.info("Electron Handheld unloaded cleanly.")
 
-    async def _ac_watcher_loop(self) -> None:
+    async def _watcher_loop(self) -> None:
+        last_wall = time.time()
+        last_mono = time.monotonic()
         while True:
             try:
+                now_wall = time.time()
+                now_mono = time.monotonic()
+                wall_dt = now_wall - last_wall
+                mono_dt = now_mono - last_mono
+                last_wall, last_mono = now_wall, now_mono
+
+                # Detect sleep/wake (S0ix or S3): wall clock jumps >10s past monotonic OR tick >12s
+                if (wall_dt - mono_dt) > 10.0 or mono_dt > 12.0:
+                    await asyncio.sleep(1.5)
+                    res = self.engine.on_resume()
+                    logger.info("Electron Wake Resume Guard: %s", res.get("message", ""))
+
                 msg = self.engine.tick_ac_watcher()
                 if msg:
                     logger.info("Electron AC Auto-Switch: %s", msg)
@@ -60,6 +75,7 @@ class Plugin:
                 cf_msg = self.engine.check_tdp_conflict()
                 if cf_msg and self.engine.settings.get("tdpGuard"):
                     logger.warning("Electron Conflict Guard: %s", cf_msg)
+                self.engine.tick_rgb()
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -86,6 +102,15 @@ class Plugin:
     async def set_cpu_boost(self, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_cpu_boost(enabled)
 
+    async def set_smt(self, enabled: bool) -> Dict[str, Any]:
+        return self._ensure_engine().set_smt(enabled)
+
+    async def set_cpu_max_clock(self, max_mhz: int) -> Dict[str, Any]:
+        return self._ensure_engine().set_cpu_max_clock(max_mhz)
+
+    async def set_cpu_governor(self, governor: str) -> Dict[str, Any]:
+        return self._ensure_engine().set_cpu_governor(governor)
+
     async def set_cpu_epp(self, epp: str) -> Dict[str, Any]:
         return self._ensure_engine().set_cpu_epp(epp)
 
@@ -101,17 +126,42 @@ class Plugin:
     async def set_ac_auto_switch(self, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_ac_auto_switch(enabled)
 
+    async def set_resume_reapply(self, enabled: bool) -> Dict[str, Any]:
+        return self._ensure_engine().set_resume_reapply(enabled)
+
+    async def on_resume(self) -> Dict[str, Any]:
+        await asyncio.sleep(1.2)
+        return self._ensure_engine().on_resume()
+
+    async def set_rgb(
+        self,
+        mode: Optional[str] = None,
+        color_hex: Optional[str] = None,
+        brightness_pct: Optional[int] = None,
+        sleep_animation: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        return self._ensure_engine().set_rgb(mode, color_hex, brightness_pct, sleep_animation)
+
     async def set_active_game(self, app_id: Optional[str], name: str = "") -> Dict[str, Any]:
         return self._ensure_engine().set_active_game(app_id, name)
 
     async def set_per_game_enabled(self, app_id: str, name: str, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_per_game_enabled(app_id, name, enabled)
 
+    async def copy_slot_profile(self, direction: str) -> Dict[str, Any]:
+        return self._ensure_engine().copy_slot_profile(direction)
+
+    async def delete_per_game_profile(self, app_id: str) -> Dict[str, Any]:
+        return self._ensure_engine().delete_per_game_profile(app_id)
+
     async def start_efficiency_slot(self, slot: str, label: str = "") -> Dict[str, Any]:
         return self._ensure_engine().start_efficiency_slot(slot, label)
 
     async def stop_efficiency_slot(self) -> Dict[str, Any]:
         return self._ensure_engine().stop_efficiency_slot()
+
+    async def clear_efficiency_slots(self) -> Dict[str, Any]:
+        return self._ensure_engine().clear_efficiency_slots()
 
     async def apply_mangohud_preset(self, preset: str) -> Dict[str, Any]:
         return self._ensure_engine().apply_mangohud_preset(preset)

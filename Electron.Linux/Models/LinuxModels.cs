@@ -362,6 +362,14 @@ public sealed class HandheldFanCurveConfig
     [JsonPropertyName("fan2Points")] public List<HandheldFanPoint> Fan2Points { get; set; } = new();
 }
 
+public sealed class HandheldRgbConfig
+{
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "system"; // system | off | static | thermal | profile | battery
+    [JsonPropertyName("colorHex")] public string ColorHex { get; set; } = "#22D3EE";
+    [JsonPropertyName("brightnessPct")] public int BrightnessPct { get; set; } = 50;
+    [JsonPropertyName("sleepAnimation")] public bool SleepAnimation { get; set; }
+}
+
 public sealed class HandheldPowerProfile
 {
     [JsonPropertyName("presetId")] public string PresetId { get; set; } = "balanced";
@@ -370,6 +378,9 @@ public sealed class HandheldPowerProfile
     [JsonPropertyName("fpptW")] public int FpptW { get; set; } = 25;
     [JsonPropertyName("thermalProfile")] public string ThermalProfile { get; set; } = "balanced"; // quiet | balanced | performance
     [JsonPropertyName("cpuBoost")] public bool CpuBoost { get; set; } = true;
+    [JsonPropertyName("cpuSmt")] public bool CpuSmt { get; set; } = true;
+    [JsonPropertyName("cpuMaxClockMhz")] public int CpuMaxClockMhz { get; set; } // 0 = uncapped
+    [JsonPropertyName("cpuGovernor")] public string CpuGovernor { get; set; } = "";
     [JsonPropertyName("cpuEpp")] public string CpuEpp { get; set; } = "balance_performance";
     [JsonPropertyName("gpuClockMinMhz")] public int GpuClockMinMhz { get; set; } // 0 = auto
     [JsonPropertyName("gpuClockMaxMhz")] public int GpuClockMaxMhz { get; set; } // 0 = auto
@@ -390,9 +401,11 @@ public sealed class HandheldGameProfile
         FpptW = 35,
         ThermalProfile = "performance",
         CpuBoost = true,
+        CpuSmt = true,
         CpuEpp = "performance",
         FanPreset = "balanced"
     };
+    [JsonPropertyName("autoTdp")] public HandheldAutoTdpConfig? AutoTdp { get; set; }
 }
 
 public sealed class HandheldAutoTdpConfig
@@ -405,13 +418,16 @@ public sealed class HandheldAutoTdpConfig
 
 public sealed class HandheldSettings
 {
-    [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 1;
+    [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 2;
     [JsonPropertyName("acAutoSwitch")] public bool AcAutoSwitch { get; set; } = true;
     [JsonPropertyName("tdpGuard")] public bool TdpGuard { get; set; }
+    [JsonPropertyName("resumeReapply")] public bool ResumeReapply { get; set; } = true;
     [JsonPropertyName("chargeLimitPct")] public int ChargeLimitPct { get; set; } = 80;
     [JsonPropertyName("bootSound")] public bool BootSound { get; set; } = true;
     [JsonPropertyName("mcuPowersave")] public bool McuPowersave { get; set; } = true;
+    [JsonPropertyName("mangoPreset")] public string MangoPreset { get; set; } = "minimal";
     [JsonPropertyName("autoTdp")] public HandheldAutoTdpConfig AutoTdp { get; set; } = new();
+    [JsonPropertyName("rgb")] public HandheldRgbConfig Rgb { get; set; } = new();
     [JsonPropertyName("batteryProfile")] public HandheldPowerProfile BatteryProfile { get; set; } = new()
     {
         PresetId = "balanced",
@@ -420,6 +436,7 @@ public sealed class HandheldSettings
         FpptW = 25,
         ThermalProfile = "balanced",
         CpuBoost = true,
+        CpuSmt = true,
         CpuEpp = "balance_power",
         FanPreset = "auto"
     };
@@ -431,6 +448,7 @@ public sealed class HandheldSettings
         FpptW = 45,
         ThermalProfile = "performance",
         CpuBoost = true,
+        CpuSmt = true,
         CpuEpp = "balance_performance",
         FanPreset = "auto"
     };
@@ -510,6 +528,9 @@ public sealed class HandheldTelemetrySnapshot
 
     public string CpuDriver { get; init; } = "";
     public bool CpuBoostEnabled { get; init; } = true;
+    public bool SmtSupported { get; init; }
+    public bool SmtEnabled { get; init; } = true;
+    public int CpuMaxClockMhz { get; init; }
     public string CpuEpp { get; init; } = "";
     public List<string> AvailableCpuEpps { get; init; } = new();
 
