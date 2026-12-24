@@ -929,6 +929,63 @@ class TestHandheldEngine(unittest.TestCase):
         parsed_v2_off = tomllib.loads(tools2.lsfg_conf.read_text(encoding="utf-8"))
         self.assertNotIn("1091500", parsed_v2_off["profile"][0].get("active_in", []))
 
+    def test_fps_overlay_mangoapp_discovery_inode_and_presets(self) -> None:
+        """Verify 1-tap FPS overlay discovers mangoapp via /proc, preserves inode/Steam keys, and toggles cleanly."""
+        import os
+        from handheld_tools import HandheldTools
+
+        # 1. No mangoapp running -> supported=False
+        empty_proc = self.base / "proc-no-mango"
+        empty_proc.mkdir()
+        tools_none = HandheldTools(user_home=self.base, proc_root=str(empty_proc))
+        self.assertEqual(tools_none.get_fps_overlay_state(), {"supported": False, "level": "off"})
+        self.assertFalse(tools_none.set_fps_overlay("fps")["ok"])
+
+        # 2. Mock Gaming Mode mangoapp process in /proc + /tmp-like config file
+        proc_dir = self.base / "proc-mango"
+        pid_dir = proc_dir / "4242"
+        pid_dir.mkdir(parents=True)
+        cfg = self.base / "mangohud.TEST1234"
+        cfg.write_text("control=mangohud\nfsr_steam_sharpness=5\nnis_steam_sharpness=10\nno_display\n", encoding="utf-8")
+        os.chmod(cfg, 0o600)
+        orig_ino = cfg.stat().st_ino
+        (pid_dir / "comm").write_text("mangoapp\n", encoding="utf-8")
+        (pid_dir / "environ").write_bytes(f"DISPLAY=:0\x00MANGOHUD_CONFIGFILE={cfg}\x00HOME={self.base}\x00".encode())
+
+        tools = HandheldTools(user_home=self.base, proc_root=str(proc_dir))
+        self.assertEqual(tools.get_fps_overlay_state(), {"supported": True, "level": "off"})
+
+        # 3. Cycle fps -> bar -> full -> off while verifying inode, mode, and Steam sharpness keys stay intact!
+        for lv, expected_key in [("fps", "fps_only"), ("bar", "horizontal"), ("full", "frame_timing"), ("off", "no_display")]:
+            res = tools.set_fps_overlay(lv)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(cfg.stat().st_ino, orig_ino, "In-place write must preserve inode for mangoapp inotify!")
+            self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
+            txt = cfg.read_text(encoding="utf-8")
+            self.assertIn("control=mangohud", txt)
+            self.assertIn("fsr_steam_sharpness=5", txt)
+            self.assertIn("nis_steam_sharpness=10", txt)
+            self.assertIn(expected_key, txt)
+            self.assertEqual(tools.get_fps_overlay_state()["level"], lv)
+
+        # 4. External Steam slider change (without electron_overlay comment) detected accurately
+        cfg.write_text("control=mangohud\nfps_only\n", encoding="utf-8")
+        self.assertEqual(tools.get_fps_overlay_state()["level"], "fps")
+        cfg.write_text("control=mangohud\nhorizontal\nfps\n", encoding="utf-8")
+        self.assertEqual(tools.get_fps_overlay_state()["level"], "bar")
+        cfg.write_text("control=mangohud\nframe_timing\ngpu_stats\n", encoding="utf-8")
+        self.assertEqual(tools.get_fps_overlay_state()["level"], "full")
+
+        # 5. Invalid preset rejected safely
+        self.assertFalse(tools.set_fps_overlay("bogus")["ok"])
+
+        # 6. Symlink target refused cleanly
+        sym_cfg = self.base / "mangohud.SYMLINK"
+        sym_cfg.symlink_to(cfg)
+        tools_sym = HandheldTools(user_home=self.base, mangoapp_config_override=str(sym_cfg))
+        self.assertFalse(tools_sym.get_fps_overlay_state()["supported"])
+        self.assertFalse(tools_sym.set_fps_overlay("fps")["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

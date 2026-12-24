@@ -245,3 +245,6 @@ class Plugin:
 
     async def install_plugin_update(self) -> Dict[str, Any]:
         return await asyncio.to_thread(self._ensure_engine().tools.install_plugin_update)
+
+    async def set_fps_overlay(self, level: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.set_fps_overlay, level)

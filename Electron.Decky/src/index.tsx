@@ -88,6 +88,11 @@ interface LsfgState {
   performanceMode: boolean;
 }
 
+interface FpsOverlayState {
+  supported: boolean;
+  level: string;
+}
+
 interface PrepareLsfgResult {
   ok: boolean;
   wrapperToken?: string;
@@ -216,6 +221,7 @@ interface HandheldState {
   activeGameName: string;
   gamePaused: boolean;
   lsfg: LsfgState;
+  fpsOverlay?: FpsOverlayState;
   perGameEnabled: boolean;
   activeScopeLabel: string;
   savedPerGameProfiles: SavedGameSummary[];
@@ -274,9 +280,16 @@ const getWifiPowersave = callable<[], WifiPsState>("get_wifi_powersave");
 const setWifiPowersave = callable<[enabled: boolean], ActionResult>("set_wifi_powersave");
 const checkPluginUpdate = callable<[], UpdateCheckResult>("check_plugin_update");
 const installPluginUpdate = callable<[], ActionResult>("install_plugin_update");
+const setFpsOverlay = callable<[level: string], ActionResult>("set_fps_overlay");
 
 const TARGET_FPS_PILLS = [30, 40, 45, 60, 90, 120];
 const CHARGE_LIMIT_PILLS = [60, 80, 90, 100];
+const FPS_OVERLAY_PILLS = [
+  { id: "off", label: "Off" },
+  { id: "fps", label: "FPS" },
+  { id: "bar", label: "Bar" },
+  { id: "full", label: "Full" },
+];
 
 const EPP_PILLS = [
   { id: "power", label: "Power" },
@@ -1176,6 +1189,25 @@ function Content() {
                       {lsfgSnap?.enabled ? "ON" : "Enable"}
                     </span>
                   </TileBtn>
+                </TileGrid>
+              </PanelSectionRow>
+            </PanelSection>
+          )}
+
+          {st.fpsOverlay?.supported && (
+            <PanelSection title="In-Game FPS Overlay">
+              <PanelSectionRow>
+                <TileGrid cols={4}>
+                  {FPS_OVERLAY_PILLS.map((ov) => (
+                    <TileBtn
+                      key={ov.id}
+                      active={(st.fpsOverlay?.level || "off") === ov.id}
+                      accentColor={ov.id === "off" ? "#64748B" : "#34D399"}
+                      onClick={async () => notify(await setFpsOverlay(ov.id))}
+                    >
+                      {ov.label}
+                    </TileBtn>
+                  ))}
                 </TileGrid>
               </PanelSectionRow>
             </PanelSection>

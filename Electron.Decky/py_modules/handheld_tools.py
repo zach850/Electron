@@ -89,6 +89,7 @@ class HandheldTools:
         sys_root: str = "/sys",
         plugin_dir_override: Optional[str] = None,
         lsfg_lib_dirs: Optional[List[Path]] = None,
+        mangoapp_config_override: Optional[str] = None,
     ) -> None:
         self.user_home = user_home
         self._chown = chown_fn or (lambda _p: None)
@@ -117,6 +118,11 @@ class HandheldTools:
         self._saved_brightness: Optional[int] = None
         self._screen_off: bool = False
         self._cached_update: Optional[Dict[str, Any]] = None
+        self._mangoapp_config_override: Optional[Path] = (
+            Path(mangoapp_config_override) if mangoapp_config_override else None
+        )
+        self._cached_mangoapp_pid: Optional[int] = None
+        self._cached_mangoapp_cfg: Optional[Path] = None
 
     def _user_uid_gid(self) -> Tuple[int, int]:
         try:
@@ -1152,3 +1158,187 @@ class HandheldTools:
                 env=self._clean_env(for_user=False),
             )
         return {"ok": True, "restarting": restart_decky, "message": f"Updated to v{new_ver} — reloading Decky..."}
+
+    # ==================== 9. 1-TAP IN-GAME FPS OVERLAY (GAMESCOPE / MANGOAPP) ====================
+
+    _FPS_OVERLAY_PRESETS: Dict[str, List[str]] = {
+        "off": [
+            "# electron_overlay=off",
+            "no_display",
+        ],
+        "fps": [
+            "# electron_overlay=fps",
+            "legacy_layout=0",
+            "fps_only",
+            "position=top-left",
+            "font_size=22",
+            "background_alpha=0.35",
+            "round_corners=6",
+            "text_outline",
+            "hud_compact",
+        ],
+        "bar": [
+            "# electron_overlay=bar",
+            "legacy_layout=0",
+            "horizontal",
+            "horizontal_stretch=0",
+            "hud_no_margin",
+            "hud_compact",
+            "position=top-left",
+            "font_size=18",
+            "background_alpha=0.45",
+            "round_corners=6",
+            "fps",
+            "fps_metrics=avg,0.01",
+            "frametime",
+            "gpu_stats",
+            "gpu_temp",
+            "gpu_power",
+            "cpu_stats",
+            "cpu_temp",
+            "battery",
+            "battery_watt",
+        ],
+        "full": [
+            "# electron_overlay=full",
+            "legacy_layout=0",
+            "hud_compact",
+            "position=top-left",
+            "font_size=19",
+            "background_alpha=0.50",
+            "round_corners=8",
+            "fps",
+            "fps_metrics=avg,0.01",
+            "frametime",
+            "frame_timing",
+            "gpu_stats",
+            "gpu_temp",
+            "gpu_power",
+            "gpu_core_clock",
+            "vram",
+            "cpu_stats",
+            "cpu_temp",
+            "cpu_power",
+            "ram",
+            "fan",
+            "battery",
+            "battery_watt",
+            "battery_time",
+        ],
+    }
+
+    def _find_mangoapp_config(self) -> Optional[Path]:
+        if self._mangoapp_config_override is not None:
+            p = self._mangoapp_config_override
+            return p if (p.is_file() and not p.is_symlink()) else None
+
+        # Fast-path cached PID check (avoids scanning /proc every get_state() tick!)
+        if self._cached_mangoapp_pid is not None and self._cached_mangoapp_cfg is not None:
+            comm_p = self.proc_root / str(self._cached_mangoapp_pid) / "comm"
+            try:
+                if (
+                    comm_p.exists()
+                    and comm_p.read_text(encoding="utf-8", errors="ignore").strip() == "mangoapp"
+                    and self._cached_mangoapp_cfg.is_file()
+                    and not self._cached_mangoapp_cfg.is_symlink()
+                ):
+                    return self._cached_mangoapp_cfg
+            except OSError:
+                pass
+            self._cached_mangoapp_pid = None
+            self._cached_mangoapp_cfg = None
+
+        if not self.proc_root.is_dir():
+            return None
+
+        try:
+            for entry in self.proc_root.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+                    if comm != "mangoapp":
+                        continue
+                    env_raw = (entry / "environ").read_bytes()
+                    for item in env_raw.split(b"\x00"):
+                        if item.startswith(b"MANGOHUD_CONFIGFILE="):
+                            cfg_str = item.split(b"=", 1)[1].decode("utf-8", errors="ignore").strip()
+                            if cfg_str:
+                                cfg_p = Path(cfg_str)
+                                if cfg_p.is_file() and not cfg_p.is_symlink():
+                                    self._cached_mangoapp_pid = int(entry.name)
+                                    self._cached_mangoapp_cfg = cfg_p
+                                    return cfg_p
+                except OSError:
+                    continue
+        except OSError:
+            return None
+        return None
+
+    def get_fps_overlay_state(self) -> Dict[str, Any]:
+        cfg = self._find_mangoapp_config()
+        if cfg is None:
+            return {"supported": False, "level": "off"}
+        try:
+            txt = cfg.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return {"supported": True, "level": "off"}
+
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        if any(ln == "no_display" or ln == "no_display=1" for ln in lines):
+            return {"supported": True, "level": "off"}
+        for ln in lines:
+            if ln.startswith("# electron_overlay="):
+                lv = ln.split("=", 1)[1].strip().lower()
+                if lv in self._FPS_OVERLAY_PRESETS:
+                    return {"supported": True, "level": lv}
+        # Fallback detection if user toggled Steam's native Performance Overlay slider
+        if any(ln == "fps_only" or ln == "fps_only=1" for ln in lines):
+            return {"supported": True, "level": "fps"}
+        if any(ln == "horizontal" or ln == "horizontal=1" for ln in lines):
+            return {"supported": True, "level": "bar"}
+        return {"supported": True, "level": "full"}
+
+    def set_fps_overlay(self, level: str) -> Dict[str, Any]:
+        lv = str(level or "off").strip().lower()
+        if lv not in self._FPS_OVERLAY_PRESETS:
+            return {"ok": False, "message": f"Unknown FPS overlay level: {lv}"}
+        cfg = self._find_mangoapp_config()
+        if cfg is None:
+            return {"ok": False, "message": "Gamescope mangoapp overlay not running."}
+
+        # Preserve Steam's control/FSR/NIS lines from existing MANGOHUD_CONFIGFILE
+        preserved: List[str] = []
+        has_control = False
+        try:
+            existing = cfg.read_text(encoding="utf-8", errors="ignore")
+            for raw in existing.splitlines():
+                ln = raw.strip()
+                if ln.startswith(("control=", "fsr_steam_sharpness=", "nis_steam_sharpness=")):
+                    preserved.append(ln)
+                    if ln.startswith("control="):
+                        has_control = True
+        except OSError:
+            pass
+        if not has_control:
+            preserved.insert(0, "control=mangohud")
+
+        payload = "\n".join(preserved + self._FPS_OVERLAY_PRESETS[lv]) + "\n"
+        try:
+            # IMPORTANT: write in-place (never os.replace) so mangoapp's inotify_add_watch
+            # inode, owner (deck/user), and 0600 permissions stay intact!
+            with open(cfg, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+        except OSError as exc:
+            return {"ok": False, "message": f"Failed to update FPS overlay: {exc}"}
+
+        # Best-effort reload nudge via mangohudctl (if running in Gaming Mode)
+        if shutil.which("mangohudctl"):
+            try:
+                self._run_as_user(["mangohudctl", "reload-cfg"], timeout=1.0)
+            except Exception:
+                pass
+
+        labels = {"off": "FPS Overlay OFF", "fps": "FPS Counter ON", "bar": "FPS Bar ON", "full": "Full HUD ON"}
+        return {"ok": True, "level": lv, "message": labels[lv]}

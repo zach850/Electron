@@ -2,6 +2,15 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.3] — 2026-12-23
+### Added (`Electron.Decky`)
+- **1-Tap In-Game FPS Overlay (`Off | FPS | Bar | Full`):** Live, 0% extra CPU, anti-cheat-safe Gamescope / `mangoapp` FPS overlay right on the `Power` tab — discovers the active `mangoapp` `MANGOHUD_CONFIGFILE` via `/proc` (with PID caching & symlink guard), writes in-place to preserve the `inotify` inode, permissions, and Steam `control`/`fsr_steam_sharpness`/`nis_steam_sharpness` settings, and stays in sync with Steam's native Performance Overlay slider.
+- **4 Handheld-Tuned Overlay Presets:** `Off`, crisp corner `FPS` counter (`fps_only`), Electron 1-line horizontal handheld `Bar` (`FPS · 1% Low · Frametime · GPU% · Temp · APU W · CPU% · Bat% · Bat W`), and `Full` telemetry card + frametime graph.
+- Expanded automated tests to **13 Python Decky suites** + **12 TypeScript launch-option E2E tests**.
+
+### Changed (`Electron.Windows`)
+- Renamed `ElectronNative.csproj` → `Electron.Windows.csproj` (preserving `Electron.exe` output, `ElectronNative` root namespace, and `%LocalAppData%\ElectronNative\` user config compatibility).
+
 ## [v1.9.2] — 2026-12-23
 ### Upgraded & Bug-Tested — 1-Tap Lossless Scaling (`Electron.Decky`)
 - **Non-Destructive Steam Launch-Option Merger (`src/lsfgLaunch.ts`):** Quote-aware tokenizer preserves all existing env vars (`MANGOHUD=1`, `PROTON_*`), outer wrappers (`gamemoderun`), and game flags (`-dx12`) when enabling or disabling `~/lsfg %command%`, eliminates duplicate/legacy wrappers (`~/.lsfg`, absolute paths), and restores the exact original options on disable.

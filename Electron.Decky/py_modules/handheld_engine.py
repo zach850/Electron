@@ -864,6 +864,7 @@ class HandheldEngine:
             "activeGameName": self.active_game_name,
             "gamePaused": self.tools.is_game_paused(self.active_game_id),
             "lsfg": self.tools.get_lsfg_state(),
+            "fpsOverlay": self.tools.get_fps_overlay_state(),
             "perGameEnabled": per_game_enabled,
             "activeScopeLabel": scope_label,
             "savedPerGameProfiles": saved_games,
