@@ -46,6 +46,7 @@ class Plugin:
             self._watcher_task.cancel()
             self._watcher_task = None
         if hasattr(self, "engine") and self.engine is not None:
+            self.engine.tools.resume_all_paused()
             self.engine.frametimes.close()
         logger.info("Electron Handheld unloaded cleanly.")
 
@@ -174,3 +175,38 @@ class Plugin:
 
     async def dismiss_tdp_conflict(self) -> Dict[str, Any]:
         return self._ensure_engine().dismiss_tdp_conflict()
+
+    async def toggle_pause_game(self, app_id: str, pause: Optional[bool] = None) -> Dict[str, Any]:
+        return self._ensure_engine().tools.toggle_pause_game(app_id, pause)
+
+    async def set_lsfg(
+        self,
+        multiplier: Optional[int] = None,
+        flow_scale_pct: Optional[int] = None,
+        performance_mode: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        return self._ensure_engine().tools.set_lsfg(multiplier, flow_scale_pct, performance_mode)
+
+    async def scan_storage(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.scan_storage)
+
+    async def clean_storage(self, mode: str = "orphans") -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.clean_storage, mode)
+
+    async def get_audio_bluetooth(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.get_audio_bluetooth)
+
+    async def set_audio_sink(self, sink_id: int) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.set_audio_sink, sink_id)
+
+    async def set_audio_volume(self, pct: int) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.set_audio_volume, pct)
+
+    async def toggle_bluetooth_device(self, mac: str, connect: bool) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.toggle_bluetooth_device, mac, connect)
+
+    async def check_flatpak_updates(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.check_flatpak_updates)
+
+    async def run_flatpak_updates(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().tools.run_flatpak_updates)

@@ -32,8 +32,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from .frametime_monitor import FrametimeMonitor
+    from .handheld_tools import HandheldTools
 except ImportError:
     from frametime_monitor import FrametimeMonitor
+    from handheld_tools import HandheldTools
 
 
 FAN_CURVE_PRESETS: Dict[str, List[Dict[str, int]]] = {
@@ -224,11 +226,19 @@ class HandheldEngine:
         etc_systemd_wants_dir: Optional[str] = None,
         decky_plugins_dir: Optional[str] = None,
         daemon_socket_override: Optional[str] = None,
+        proc_root: str = "/proc",
+        lsfg_conf_override: Optional[str] = None,
     ) -> None:
         self.sys_root = Path(sys_root)
         self.user_home = self._resolve_user_home()
         self.config_dir = Path(config_dir) if config_dir else (self.user_home / ".config" / "electron")
         self.config_path = self.config_dir / "handheld.json"
+        self.tools = HandheldTools(
+            user_home=self.user_home,
+            chown_fn=self._chown_to_user,
+            proc_root=proc_root,
+            lsfg_conf_override=lsfg_conf_override,
+        )
         self._daemon_socket = (
             daemon_socket_override
             if daemon_socket_override is not None
@@ -843,6 +853,8 @@ class HandheldEngine:
             "mangoPreset": str(self.settings.get("mangoPreset", "minimal")),
             "activeGameId": self.active_game_id,
             "activeGameName": self.active_game_name,
+            "gamePaused": self.tools.is_game_paused(self.active_game_id),
+            "lsfg": self.tools.get_lsfg_state(),
             "perGameEnabled": per_game_enabled,
             "activeScopeLabel": scope_label,
             "savedPerGameProfiles": saved_games,

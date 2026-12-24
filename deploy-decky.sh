@@ -35,7 +35,7 @@ install_plugin() {
   install -d "$TARGET_DIR/dist" "$TARGET_DIR/py_modules"
   install -m 644 "$PLUGIN_DIR/plugin.json" "$PLUGIN_DIR/package.json" "$PLUGIN_DIR/main.py" "$TARGET_DIR/"
   install -m 644 "$PLUGIN_DIR/dist/index.js" "$TARGET_DIR/dist/"
-  install -m 644 "$PLUGIN_DIR/py_modules/__init__.py" "$PLUGIN_DIR/py_modules/handheld_engine.py" "$PLUGIN_DIR/py_modules/frametime_monitor.py" "$TARGET_DIR/py_modules/"
+  install -m 644 "$PLUGIN_DIR/py_modules/__init__.py" "$PLUGIN_DIR/py_modules/handheld_engine.py" "$PLUGIN_DIR/py_modules/frametime_monitor.py" "$PLUGIN_DIR/py_modules/handheld_tools.py" "$TARGET_DIR/py_modules/"
   echo "==> Restarting Decky Loader..."
   systemctl restart plugin_loader || echo "⚠ Could not restart plugin_loader — reboot or restart Decky manually."
   echo "✔ Electron deployed. Open the Quick Access Menu (...) → Decky (plug icon) → Electron."

@@ -484,6 +484,112 @@ class TestHandheldEngine(unittest.TestCase):
             dt.join(timeout=3)
             srv.close()
 
+    def test_handheld_tools_pause_lsfg_storage_audio_flatpak(self) -> None:
+        """Test all 5 integrated lightweight handheld tools: Pause Games, lsfg-vk v2, Storage Cleaner, Audio/BT, Flatpak."""
+        import os
+        import subprocess
+        from handheld_tools import HandheldTools
+
+        fake_home = self.base / "tool-home"
+        fake_home.mkdir()
+        lsfg_conf = fake_home / ".config" / "lsfg-vk" / "conf.toml"
+        lsfg_conf.parent.mkdir(parents=True)
+        lsfg_conf.write_text(
+            'version = 2\n\n[global]\ndll = "/path/Lossless.dll"\nallow_fp16 = true\n\n'
+            '[[profile]]\nname = "decky-lsfg-vk"\npacing_mode = "vsync"\nmultiplier = 2\nflow_scale = 0.8\nperformance_mode = false\n'
+            'override_present_mode = true\npreserve_swapchain_image_count = false\n\n'
+            '[[profile]]\nname = "custom-other"\nactive_in = [ "game.exe" ]\npacing_mode = "vsync"\nmultiplier = 3\nflow_scale = 0.75\nperformance_mode = true\n'
+            'override_present_mode = true\npreserve_swapchain_image_count = false\n',
+            encoding="utf-8",
+        )
+
+        tools = HandheldTools(user_home=fake_home, lsfg_conf_override=str(lsfg_conf))
+
+        # 1. lsfg-vk v2 lossless read/write preserving global & other profiles
+        lst = tools.get_lsfg_state()
+        self.assertTrue(lst["installed"])
+        self.assertEqual(lst["multiplier"], 2)
+        self.assertEqual(lst["flowScalePct"], 80)
+        r_ls = tools.set_lsfg(multiplier=3, flow_scale_pct=65, performance_mode=True)
+        self.assertTrue(r_ls["ok"])
+        lst2 = tools.get_lsfg_state()
+        self.assertEqual(lst2["multiplier"], 3)
+        self.assertEqual(lst2["flowScalePct"], 65)
+        self.assertTrue(lst2["performanceMode"])
+        saved_toml = lsfg_conf.read_text(encoding="utf-8")
+        self.assertIn("/path/Lossless.dll", saved_toml)
+        self.assertIn("custom-other", saved_toml)
+
+        # 2. Orphaned Storage Cleaner (protects installed, non-Steam shortcuts >= 2e9 & Proton runtimes)
+        sa = fake_home / ".local" / "share" / "Steam" / "steamapps"
+        (sa / "shadercache" / "1091500").mkdir(parents=True)
+        (sa / "compatdata" / "1091500").mkdir(parents=True)
+        (sa / "shadercache" / "99999").mkdir(parents=True)
+        (sa / "compatdata" / "99999").mkdir(parents=True)
+        (sa / "compatdata" / "2500000001").mkdir(parents=True)  # Non-Steam shortcut
+        (sa / "compatdata" / "2805730").mkdir(parents=True)     # Proton 9.0 runtime
+        (sa / "appmanifest_1091500.acf").write_text('"AppState" { "appid" "1091500" }\n')
+        (sa / "shadercache" / "1091500" / "s.bin").write_bytes(b"a" * 4096)
+        (sa / "compatdata" / "1091500" / "save.dat").write_bytes(b"b" * 4096)
+        (sa / "shadercache" / "99999" / "old.bin").write_bytes(b"x" * 8192)
+        (sa / "compatdata" / "99999" / "old_pfx.bin").write_bytes(b"y" * 8192)
+        (sa / "compatdata" / "2500000001" / "shortcut.bin").write_bytes(b"z" * 4096)
+
+        scan = tools.scan_storage()
+        self.assertEqual(scan["orphanCount"], 2)  # 99999 shadercache + 99999 compatdata
+        self.assertEqual(scan["orphanBytes"], 16384)
+        self.assertEqual(scan["activeShaderBytes"], 4096)
+
+        clean = tools.clean_storage("orphans")
+        self.assertTrue(clean["ok"])
+        self.assertEqual(clean["removedCount"], 2)
+        self.assertFalse((sa / "shadercache" / "99999").exists())
+        self.assertFalse((sa / "compatdata" / "99999").exists())
+        self.assertTrue((sa / "compatdata" / "1091500" / "save.dat").exists())
+        self.assertTrue((sa / "compatdata" / "2500000001" / "shortcut.bin").exists())
+        self.assertTrue((sa / "compatdata" / "2805730").exists())
+
+        clean_sh = tools.clean_storage("shaders")
+        self.assertTrue(clean_sh["ok"])
+        self.assertFalse((sa / "shadercache" / "1091500").exists())
+        self.assertTrue((sa / "compatdata" / "1091500" / "save.dat").exists())
+
+        # 3. Pause Games real SIGSTOP / SIGCONT test on isolated child process
+        child_env = dict(os.environ)
+        child_env["SteamAppId"] = "777777"
+        child = subprocess.Popen(["sleep", "30"], env=child_env)
+        try:
+            res_p = tools.toggle_pause_game("777777", pause=True)
+            self.assertTrue(res_p["ok"])
+            self.assertTrue(tools.is_game_paused("777777"))
+            res_r = tools.toggle_pause_game("777777", pause=False)
+            self.assertTrue(res_r["ok"])
+            self.assertFalse(tools.is_game_paused("777777"))
+        finally:
+            child.terminate()
+            child.wait(timeout=3)
+
+        # 4. Bluetooth MAC input validation rejects injection + wpctl status parser test
+        bad_bt = tools.toggle_bluetooth_device("bad;rm -rf /", True)
+        self.assertFalse(bad_bt["ok"])
+
+        sample_wpctl = (
+            "Audio\n"
+            " ├─ Sinks:\n"
+            " │  *   52. Family 17h/19h/1ah HD Audio Controller Analog Stereo [vol: 0.65]\n"
+            " │      58. HDMI / DisplayPort Output                           [vol: 1.00 MUTED]\n"
+            " ├─ Sources:\n"
+            " │  *   60. Internal Microphone                                 [vol: 0.80]\n"
+        )
+        sinks, vol_pct, muted = HandheldTools.parse_wpctl_sinks(sample_wpctl)
+        self.assertEqual(len(sinks), 2)
+        self.assertTrue(sinks[0]["active"])
+        self.assertEqual(sinks[0]["id"], 52)
+        self.assertEqual(vol_pct, 65)
+        self.assertFalse(muted)
+        self.assertFalse(sinks[1]["active"])
+
+
     def test_stress_chaos_and_regression_guards(self) -> None:
         """Stress test for all regression bugs: RGB system mode, AutoTDP manual override, OD_SCLK resume, desktop sync & 600-op chaos fuzz."""
         import os

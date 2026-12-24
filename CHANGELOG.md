@@ -2,6 +2,16 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.0] — 2026-12-23
+### Added — One-Stop Handheld Gaming & System Hub (`Electron.Decky`)
+All 5 new integrations live in a single zero-dependency stdlib Python module ([handheld_tools.py](Electron.Decky/py_modules/handheld_tools.py)) with **0 extra background threads**, **0% idle CPU**, and a **77 KB** zero-bleed 3-tab QAM bundle:
+- **Instant Game Freeze / Pause (`SIGSTOP` / `SIGCONT`):** 1-tap `⏸ Freeze` / `▶ Resume` on running games in `Power` — drops APU draw to ~0W while keeping the game in RAM and auto-resumes cleanly on plugin unload.
+- **Lossless Scaling (`lsfg-vk` v2) + AutoTDP Sync:** Auto-detects `lsfg-vk`, reads/writes `~/.config/lsfg-vk/conf.toml` losslessly via stdlib `tomllib`, exposes `Off | 2× | 3× | 4×` multiplier pills, Flow Scale (`25–100%`), Performance Mode, and live `AutoTDP × LSFG` output FPS readout.
+- **Orphaned Storage Cleaner (`Gear → System Tools`):** On-demand Steam library scan (`shadercache` + `compatdata`) that safely protects installed games, non-Steam shortcuts (`AppId >= 2,000,000,000`), and Proton runtimes, with 1-tap `Orphans` or `Shaders` cleanup.
+- **Quick Audio Output & Bluetooth Switcher (`Gear → System Tools`):** On-demand PipeWire `wpctl` volume/output switcher and `bluetoothctl` paired device Connect/Disconnect with zero-bleed row truncation.
+- **On-Demand Flatpak Updater (`Gear → System Tools`):** Check & apply Flatpak updates asynchronously (`asyncio.to_thread`) without leaving Gaming Mode, with busy-state double-tap protection.
+- Updated `deploy-decky.sh`, `.github/workflows/release.yml`, and expanded automated tests to **11 Python Decky suites** + **76 Linux C# `--selftest` checks**.
+
 ## [v1.8.2] — 2026-12-23
 ### Simplified & Streamlined (Handheld, Linux & Shared Core)
 - **Lean 3-Tab Decky Loader QAM (`Power | Tune | Gear`):** Removed the separate `Lab` tab and redundant Gaming-Mode MangoHud preset switcher (Gamescope's native overlay covers Gaming Mode), folded A/B FPS/Watt Diff into a collapsed-by-default toggle in `Gear`, dropped redundant CPU Governor pills (AMD P-State EPP covers all tiers), and simplified GPU Clock control to `Dynamic Auto | Fixed MHz`.

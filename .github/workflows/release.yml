@@ -108,7 +108,7 @@ jobs:
           mkdir -p ../dist/decky/Electron/dist ../dist/decky/Electron/py_modules
           cp plugin.json package.json main.py ../dist/decky/Electron/
           cp dist/index.js ../dist/decky/Electron/dist/
-          cp py_modules/__init__.py py_modules/handheld_engine.py py_modules/frametime_monitor.py ../dist/decky/Electron/py_modules/
+          cp py_modules/__init__.py py_modules/handheld_engine.py py_modules/frametime_monitor.py py_modules/handheld_tools.py ../dist/decky/Electron/py_modules/
           cd ../dist/decky
           zip -r ../Electron-Decky-Plugin.zip Electron
 

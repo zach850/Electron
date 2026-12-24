@@ -81,6 +81,43 @@ interface SavedGameSummary {
   acSplW: number;
 }
 
+interface LsfgState {
+  installed: boolean;
+  profileName: string;
+  multiplier: number;
+  flowScalePct: number;
+  performanceMode: boolean;
+}
+
+interface StorageScanResult {
+  ok: boolean;
+  orphanCount: number;
+  orphanShaderCount: number;
+  orphanCompatCount: number;
+  orphanBytes: number;
+  orphanReadable: string;
+  orphanShaderReadable: string;
+  orphanCompatReadable: string;
+  activeShaderBytes: number;
+  activeShaderReadable: string;
+}
+
+interface AudioBtState {
+  ok: boolean;
+  sinks: { id: number; name: string; active: boolean }[];
+  volumePct: number;
+  muted: boolean;
+  bluetooth: { mac: string; name: string; connected: boolean }[];
+}
+
+interface FlatpakCheckResult {
+  ok: boolean;
+  supported: boolean;
+  count: number;
+  apps: string[];
+  message?: string;
+}
+
 interface HandheldState {
   isHandheld: boolean;
   deviceName: string;
@@ -148,6 +185,8 @@ interface HandheldState {
   resumeCount: number;
   activeGameId: string | null;
   activeGameName: string;
+  gamePaused: boolean;
+  lsfg: LsfgState;
   perGameEnabled: boolean;
   activeScopeLabel: string;
   savedPerGameProfiles: SavedGameSummary[];
@@ -199,6 +238,16 @@ const clearEffSlots = callable<[], ActionResult>("clear_efficiency_slots");
 const setAutoTdp = callable<[enabled: boolean, target_fps?: number, min_w?: number, max_w?: number], ActionResult>("set_auto_tdp");
 const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
 const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
+const togglePauseGame = callable<[app_id: string, pause?: boolean | null], ActionResult>("toggle_pause_game");
+const setLsfg = callable<[multiplier?: number | null, flow_scale_pct?: number | null, performance_mode?: boolean | null], ActionResult>("set_lsfg");
+const scanStorage = callable<[], StorageScanResult>("scan_storage");
+const cleanStorage = callable<[mode: string], ActionResult>("clean_storage");
+const getAudioBluetooth = callable<[], AudioBtState>("get_audio_bluetooth");
+const setAudioSink = callable<[sink_id: number], ActionResult>("set_audio_sink");
+const setAudioVolume = callable<[pct: number], ActionResult>("set_audio_volume");
+const toggleBluetoothDevice = callable<[mac: string, connect: boolean], ActionResult>("toggle_bluetooth_device");
+const checkFlatpakUpdates = callable<[], FlatpakCheckResult>("check_flatpak_updates");
+const runFlatpakUpdates = callable<[], ActionResult>("run_flatpak_updates");
 
 const TARGET_FPS_PILLS = [30, 40, 45, 60, 90, 120];
 const CHARGE_LIMIT_PILLS = [60, 80, 90, 100];
@@ -308,19 +357,23 @@ function TileGrid({ cols, gap = 5, children }: { cols: number; gap?: number; chi
 
 function TileBtn({
   active = false,
+  disabled = false,
   variant = "default",
   accentColor,
   compact = false,
   tall = false,
+  row = false,
   onClick,
   style,
   children,
 }: {
   active?: boolean;
+  disabled?: boolean;
   variant?: "default" | "warn" | "danger";
   accentColor?: string;
   compact?: boolean;
   tall?: boolean;
+  row?: boolean;
   onClick: () => void;
   style?: CSSProperties;
   children: ReactNode;
@@ -346,13 +399,16 @@ function TileBtn({
   return (
     <DialogButton
       className="el-btn"
-      onClick={onClick}
+      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
       style={{
         minWidth: 0,
         width: "100%",
         maxWidth: "100%",
         margin: 0,
-        padding: compact ? "5px 4px" : tall ? "5px 4px" : "6px 4px",
+        padding: row ? "6px 8px" : compact ? "5px 4px" : tall ? "5px 4px" : "6px 4px",
         minHeight: tall ? "40px" : compact ? "32px" : "28px",
         lineHeight: 1.18,
         fontSize: compact ? "10.5px" : "11px",
@@ -364,11 +420,12 @@ function TileBtn({
         border: `1px solid ${border}`,
         background: bg,
         color: fg,
+        opacity: disabled ? 0.5 : 1,
         display: "flex",
-        flexDirection: compact ? "row" : "column",
+        flexDirection: row || compact ? "row" : "column",
         alignItems: "center",
-        justifyContent: "center",
-        gap: compact ? "4px" : "1px",
+        justifyContent: row ? "space-between" : "center",
+        gap: row ? "6px" : compact ? "4px" : "1px",
         boxSizing: "border-box",
         ...style,
       }}
@@ -478,6 +535,9 @@ function Content() {
   const [tab, setTab] = useState<TabId>("power");
   const [showAdvancedTdp, setShowAdvancedTdp] = useState(false);
   const [showAbLab, setShowAbLab] = useState(false);
+  const [showAudioBt, setShowAudioBt] = useState(false);
+  const [showStorage, setShowStorage] = useState(false);
+  const [showFlatpak, setShowFlatpak] = useState(false);
 
   const [splDraft, setSplDraft] = useState<number>(17);
   const [spptDraft, setSpptDraft] = useState<number>(22);
@@ -486,7 +546,14 @@ function Content() {
   const [autoMaxDraft, setAutoMaxDraft] = useState<number>(25);
   const [cpuCapDraft, setCpuCapDraft] = useState<number>(3200);
   const [gpuPinDraft, setGpuPinDraft] = useState<number>(1600);
+  const [lsfgFlowDraft, setLsfgFlowDraft] = useState<number>(80);
   const [rgbBrightDraft, setRgbBrightDraft] = useState<number>(50);
+  const [volDraft, setVolDraft] = useState<number>(50);
+  const [audioBt, setAudioBt] = useState<AudioBtState | null>(null);
+  const [storageScan, setStorageScan] = useState<StorageScanResult | null>(null);
+  const [storageBusy, setStorageBusy] = useState<boolean>(false);
+  const [flatpakState, setFlatpakState] = useState<FlatpakCheckResult | null>(null);
+  const [flatpakBusy, setFlatpakBusy] = useState<boolean>(false);
   const [statusFlash, setStatusFlash] = useState<string>("");
 
   const mountedRef = useRef<boolean>(true);
@@ -497,6 +564,8 @@ function Content() {
   const autoTdpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gpuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cpuCapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lsfgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const volTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rgbTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(async (forceSyncSliders = false) => {
@@ -516,6 +585,7 @@ function Content() {
         if (next.gpuClockMode === "manual" && next.gpuLockedMaxMhz > 0) {
           setGpuPinDraft(next.gpuLockedMaxMhz);
         }
+        if (next.lsfg?.installed) setLsfgFlowDraft(next.lsfg.flowScalePct);
         if (next.rgb) setRgbBrightDraft(next.rgb.brightnessPct);
       }
     } catch {
@@ -536,6 +606,8 @@ function Content() {
       if (autoTdpTimerRef.current) clearTimeout(autoTdpTimerRef.current);
       if (gpuTimerRef.current) clearTimeout(gpuTimerRef.current);
       if (cpuCapTimerRef.current) clearTimeout(cpuCapTimerRef.current);
+      if (lsfgTimerRef.current) clearTimeout(lsfgTimerRef.current);
+      if (volTimerRef.current) clearTimeout(volTimerRef.current);
       if (rgbTimerRef.current) clearTimeout(rgbTimerRef.current);
       if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     };
@@ -598,6 +670,37 @@ function Content() {
       refresh(true);
     }, 180);
   };
+
+  const scheduleLsfgFlow = (pct: number) => {
+    if (pct === lsfgFlowDraft) return;
+    slidingUntilRef.current = Date.now() + 900;
+    setLsfgFlowDraft(pct);
+    if (lsfgTimerRef.current) clearTimeout(lsfgTimerRef.current);
+    lsfgTimerRef.current = setTimeout(async () => {
+      await setLsfg(null, pct, null);
+      refresh(true);
+    }, 220);
+  };
+
+  const scheduleAudioVol = (pct: number) => {
+    if (pct === volDraft) return;
+    setVolDraft(pct);
+    if (volTimerRef.current) clearTimeout(volTimerRef.current);
+    volTimerRef.current = setTimeout(async () => {
+      await setAudioVolume(pct);
+    }, 140);
+  };
+
+  const refreshAudioBt = useCallback(async () => {
+    try {
+      const ab = await getAudioBluetooth();
+      if (!mountedRef.current) return;
+      setAudioBt(ab);
+      setVolDraft(ab.volumePct);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const notify = (res: ActionResult) => {
     if (res?.message) {
@@ -822,18 +925,26 @@ function Content() {
                   }}
                 />
               </PanelSectionRow>
-              {st.perGameEnabled && (
-                <PanelSectionRow>
-                  <TileGrid cols={2}>
-                    <TileBtn onClick={async () => notify(await copySlotProfile("bat_to_ac"))}>
-                      Copy BAT → AC
-                    </TileBtn>
-                    <TileBtn onClick={async () => notify(await copySlotProfile("ac_to_bat"))}>
-                      Copy AC → BAT
-                    </TileBtn>
-                  </TileGrid>
-                </PanelSectionRow>
-              )}
+              <PanelSectionRow>
+                <TileGrid cols={st.perGameEnabled ? 3 : 1}>
+                  <TileBtn
+                    variant={st.gamePaused ? "warn" : "default"}
+                    onClick={async () => notify(await togglePauseGame(running.appId!, !st.gamePaused))}
+                  >
+                    {st.gamePaused ? "▶ Resume" : "⏸ Freeze"}
+                  </TileBtn>
+                  {st.perGameEnabled && (
+                    <>
+                      <TileBtn onClick={async () => notify(await copySlotProfile("bat_to_ac"))}>
+                        BAT → AC
+                      </TileBtn>
+                      <TileBtn onClick={async () => notify(await copySlotProfile("ac_to_bat"))}>
+                        AC → BAT
+                      </TileBtn>
+                    </>
+                  )}
+                </TileGrid>
+              </PanelSectionRow>
             </PanelSection>
           )}
 
@@ -924,7 +1035,13 @@ function Content() {
                 label="Dynamic AutoTDP"
                 description={
                   st.autoTdp?.enabled
-                    ? `${st.autoTdp.status}${st.autoTdp.savedWatts > 0 ? ` • -${st.autoTdp.savedWatts}W` : ""}`
+                    ? `${st.autoTdp.status}${
+                        st.lsfg?.installed && st.lsfg.multiplier >= 2
+                          ? ` • ${st.autoTdp.targetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps * st.lsfg.multiplier} FPS`
+                          : st.autoTdp.savedWatts > 0
+                          ? ` • -${st.autoTdp.savedWatts}W`
+                          : ""
+                      }`
                     : "Auto-scales watts to hit target FPS with min battery drain"
                 }
                 checked={Boolean(st.autoTdp?.enabled)}
@@ -1150,6 +1267,62 @@ function Content() {
               </PanelSectionRow>
             )}
           </PanelSection>
+
+          {st.lsfg?.installed && (
+            <PanelSection title="Lossless Scaling (lsfg-vk)">
+              <PanelSectionRow>
+                <div style={{ width: "100%" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Frame Gen Multiplier</span>
+                    <strong style={{ color: st.lsfg.multiplier >= 2 ? "#34D399" : "#64748B", flexShrink: 0, whiteSpace: "nowrap" }}>
+                      {st.lsfg.multiplier <= 1
+                        ? "OFF (1×)"
+                        : `${st.lsfg.multiplier}×${st.autoTdp?.enabled ? ` (${st.autoTdp.targetFps * st.lsfg.multiplier} FPS)` : ""}`}
+                    </strong>
+                  </div>
+                  <TileGrid cols={4}>
+                    {[1, 2, 3, 4].map((m) => (
+                      <TileBtn
+                        key={m}
+                        active={st.lsfg.multiplier === m}
+                        accentColor="#34D399"
+                        onClick={async () => notify(await setLsfg(m, null, null))}
+                      >
+                        {m === 1 ? "Off" : `${m}×`}
+                      </TileBtn>
+                    ))}
+                  </TileGrid>
+                </div>
+              </PanelSectionRow>
+
+              {st.lsfg.multiplier >= 2 && (
+                <>
+                  <PanelSectionRow>
+                    <SliderField
+                      label={`Flow Scale: ${lsfgFlowDraft}%`}
+                      value={clampVal(lsfgFlowDraft, 25, 100)}
+                      min={25}
+                      max={100}
+                      step={5}
+                      showValue={false}
+                      onChange={(v) => scheduleLsfgFlow(v)}
+                    />
+                  </PanelSectionRow>
+                  <PanelSectionRow>
+                    <ToggleField
+                      label="LSFG Performance Mode"
+                      description="Lower GPU overhead for handheld APUs"
+                      checked={st.lsfg.performanceMode}
+                      onChange={async (v) => {
+                        if (v === st.lsfg.performanceMode) return;
+                        notify(await setLsfg(null, null, v));
+                      }}
+                    />
+                  </PanelSectionRow>
+                </>
+              )}
+            </PanelSection>
+          )}
         </>
       )}
 
@@ -1344,6 +1517,263 @@ function Content() {
                   }}
                 />
               </PanelSectionRow>
+            )}
+          </PanelSection>
+
+          <PanelSection title="System Tools">
+            <PanelSectionRow>
+              <ToggleField
+                label="Audio & Bluetooth"
+                description="Switch output, volume & BT devices"
+                checked={showAudioBt}
+                onChange={(v) => {
+                  setShowAudioBt(v);
+                  if (v) refreshAudioBt();
+                }}
+              />
+            </PanelSectionRow>
+
+            {showAudioBt && (
+              <>
+                <PanelSectionRow>
+                  <SliderField
+                    label={`Volume: ${volDraft}%`}
+                    value={clampVal(volDraft, 0, 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    showValue={false}
+                    onChange={(v) => scheduleAudioVol(v)}
+                  />
+                </PanelSectionRow>
+                {audioBt?.sinks && audioBt.sinks.length > 0 ? (
+                  <PanelSectionRow>
+                    <div style={{ width: "100%" }}>
+                      <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>Audio Output</div>
+                      <TileGrid cols={1}>
+                        {audioBt.sinks.map((sk) => (
+                          <TileBtn
+                            key={sk.id}
+                            row
+                            active={sk.active}
+                            onClick={async () => {
+                              notify(await setAudioSink(sk.id));
+                              refreshAudioBt();
+                            }}
+                          >
+                            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
+                              {sk.name}
+                            </span>
+                            <span style={{ flexShrink: 0, fontSize: "9.5px", color: sk.active ? "#22D3EE" : "#64748B" }}>
+                              {sk.active ? "● Active" : "Use"}
+                            </span>
+                          </TileBtn>
+                        ))}
+                      </TileGrid>
+                    </div>
+                  </PanelSectionRow>
+                ) : (
+                  <PanelSectionRow>
+                    <div style={{ fontSize: "10px", color: "#64748B" }}>
+                      {audioBt ? "No PipeWire audio outputs detected" : "Loading audio outputs..."}
+                    </div>
+                  </PanelSectionRow>
+                )}
+                {audioBt?.bluetooth && audioBt.bluetooth.length > 0 && (
+                  <PanelSectionRow>
+                    <div style={{ width: "100%" }}>
+                      <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>Paired Bluetooth</div>
+                      <TileGrid cols={1}>
+                        {audioBt.bluetooth.map((bt) => (
+                          <TileBtn
+                            key={bt.mac}
+                            row
+                            active={bt.connected}
+                            accentColor="#38BDF8"
+                            onClick={async () => {
+                              notify(await toggleBluetoothDevice(bt.mac, !bt.connected));
+                              refreshAudioBt();
+                            }}
+                          >
+                            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "left" }}>
+                              {bt.name}
+                            </span>
+                            <span style={{ flexShrink: 0, fontSize: "9.5px", color: bt.connected ? "#38BDF8" : "#64748B" }}>
+                              {bt.connected ? "● ON" : "Connect"}
+                            </span>
+                          </TileBtn>
+                        ))}
+                      </TileGrid>
+                    </div>
+                  </PanelSectionRow>
+                )}
+              </>
+            )}
+
+            <PanelSectionRow>
+              <ToggleField
+                label="Storage Cleaner"
+                description="Clean orphaned shader & compatdata caches"
+                checked={showStorage}
+                onChange={async (v) => {
+                  setShowStorage(v);
+                  if (v && !storageScan) {
+                    setStorageBusy(true);
+                    try {
+                      const res = await scanStorage();
+                      if (mountedRef.current) setStorageScan(res);
+                    } finally {
+                      if (mountedRef.current) setStorageBusy(false);
+                    }
+                  }
+                }}
+              />
+            </PanelSectionRow>
+
+            {showStorage && (
+              <>
+                <PanelSectionRow>
+                  <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#CBD5E1", lineHeight: 1.5 }}>
+                    {storageBusy ? (
+                      <span>Scanning Steam libraries...</span>
+                    ) : storageScan ? (
+                      <>
+                        <div style={{ display: "flex", justifyContent: "space-between" }}>
+                          <span>Orphaned Data ({storageScan.orphanCount})</span>
+                          <strong style={{ color: storageScan.orphanBytes > 0 ? "#F59E0B" : "#34D399" }}>
+                            {storageScan.orphanReadable}
+                          </strong>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between" }}>
+                          <span>Installed Shaders</span>
+                          <strong>{storageScan.activeShaderReadable}</strong>
+                        </div>
+                      </>
+                    ) : (
+                      <span>Tap Scan to check shader & compatdata caches.</span>
+                    )}
+                  </div>
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <TileGrid cols={3}>
+                    <TileBtn
+                      disabled={storageBusy}
+                      onClick={async () => {
+                        setStorageBusy(true);
+                        try {
+                          const res = await scanStorage();
+                          if (mountedRef.current) setStorageScan(res);
+                        } finally {
+                          if (mountedRef.current) setStorageBusy(false);
+                        }
+                      }}
+                    >
+                      {storageBusy ? "..." : "Rescan"}
+                    </TileBtn>
+                    <TileBtn
+                      disabled={storageBusy}
+                      variant={storageScan && storageScan.orphanBytes > 0 ? "warn" : "default"}
+                      onClick={async () => {
+                        setStorageBusy(true);
+                        try {
+                          notify(await cleanStorage("orphans"));
+                          const res = await scanStorage();
+                          if (mountedRef.current) setStorageScan(res);
+                        } finally {
+                          if (mountedRef.current) setStorageBusy(false);
+                        }
+                      }}
+                    >
+                      Orphans
+                    </TileBtn>
+                    <TileBtn
+                      disabled={storageBusy}
+                      onClick={async () => {
+                        setStorageBusy(true);
+                        try {
+                          notify(await cleanStorage("shaders"));
+                          const res = await scanStorage();
+                          if (mountedRef.current) setStorageScan(res);
+                        } finally {
+                          if (mountedRef.current) setStorageBusy(false);
+                        }
+                      }}
+                    >
+                      Shaders
+                    </TileBtn>
+                  </TileGrid>
+                </PanelSectionRow>
+              </>
+            )}
+
+            <PanelSectionRow>
+              <ToggleField
+                label="Flatpak App Updates"
+                description={flatpakState ? flatpakState.message : "On-demand app updates (0% idle CPU)"}
+                checked={showFlatpak}
+                onChange={async (v) => {
+                  setShowFlatpak(v);
+                  if (v && !flatpakState) {
+                    setFlatpakBusy(true);
+                    try {
+                      const res = await checkFlatpakUpdates();
+                      if (mountedRef.current) setFlatpakState(res);
+                    } finally {
+                      if (mountedRef.current) setFlatpakBusy(false);
+                    }
+                  }
+                }}
+              />
+            </PanelSectionRow>
+
+            {showFlatpak && (
+              <>
+                <PanelSectionRow>
+                  <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#CBD5E1", lineHeight: 1.45, wordBreak: "break-word" }}>
+                    {flatpakBusy
+                      ? "Working with Flatpak..."
+                      : flatpakState
+                      ? flatpakState.count > 0
+                        ? `${flatpakState.count} updates: ${flatpakState.apps.join(", ")}`
+                        : flatpakState.message || "All Flatpaks up to date"
+                      : "Tap Check to query pending Flatpak updates."}
+                  </div>
+                </PanelSectionRow>
+                <PanelSectionRow>
+                  <TileGrid cols={2}>
+                    <TileBtn
+                      disabled={flatpakBusy}
+                      onClick={async () => {
+                        setFlatpakBusy(true);
+                        try {
+                          const res = await checkFlatpakUpdates();
+                          if (mountedRef.current) setFlatpakState(res);
+                        } finally {
+                          if (mountedRef.current) setFlatpakBusy(false);
+                        }
+                      }}
+                    >
+                      {flatpakBusy ? "Busy..." : "Check"}
+                    </TileBtn>
+                    <TileBtn
+                      disabled={flatpakBusy}
+                      active={Boolean(flatpakState && flatpakState.count > 0)}
+                      onClick={async () => {
+                        setFlatpakBusy(true);
+                        try {
+                          notify(await runFlatpakUpdates());
+                          const res = await checkFlatpakUpdates();
+                          if (mountedRef.current) setFlatpakState(res);
+                        } finally {
+                          if (mountedRef.current) setFlatpakBusy(false);
+                        }
+                      }}
+                    >
+                      {flatpakBusy ? "Updating..." : "Update All"}
+                    </TileBtn>
+                  </TileGrid>
+                </PanelSectionRow>
+              </>
             )}
           </PanelSection>
 
