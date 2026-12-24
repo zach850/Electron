@@ -30,9 +30,9 @@ public sealed class LinuxPerGameProfileService
     private readonly Action<string>? _onProfileApplied;
 
     private List<LinuxGameInfo> _games = new();
-    private string? _activeGameKey;
-    private string? _activeGameName;
-    private string? _activeProfileId;
+    private volatile string? _activeGameKey;
+    private volatile string? _activeGameName;
+    private volatile string? _activeProfileId;
     private string _preGameProfileId = "stock";
     private bool _appliedFanPreset;
     private FanCurveConfig? _savedFanCurve;
@@ -48,6 +48,7 @@ public sealed class LinuxPerGameProfileService
     public LinuxSilentCrashPrompt? PendingSilentCrashPrompt { get; private set; }
 
     public event Action<string>? ProfileAutoApplied;
+    public event Action? ActiveGameChanged;
     public event Action? SessionsChanged;
     public event Action<LinuxSilentCrashPrompt?>? SilentCrashPromptChanged;
 
@@ -115,6 +116,23 @@ public sealed class LinuxPerGameProfileService
         if (_sessionSamples.Count > 14400) _sessionSamples.RemoveAt(0);
     }
 
+    private static readonly string[] IgnoredCmdlineTokens =
+    {
+        "CrashReportClient", "UnrealCEFSubProcess", "steamwebhelper", "GameOverlayUI", "wineserver", "xdg-open",
+    };
+
+    /// <summary>
+    /// Returns true if a /proc/[pid]/stat line indicates a Zombie ('Z') or Dead ('X'/'x') process.
+    /// </summary>
+    public static bool IsZombieStat(string? statContent)
+    {
+        if (string.IsNullOrWhiteSpace(statContent)) return false;
+        int closeParen = statContent.LastIndexOf(')');
+        if (closeParen < 0 || closeParen + 2 >= statContent.Length) return false;
+        char state = statContent[closeParen + 2];
+        return state is 'Z' or 'X' or 'x';
+    }
+
     /// <summary>
     /// Matches a running process cmdline (native or Proton/Wine) against configured per-game profiles.
     /// </summary>
@@ -122,6 +140,12 @@ public sealed class LinuxPerGameProfileService
     {
         if (string.IsNullOrWhiteSpace(cmdline) || (_store.Settings.PerGameProfiles.Count == 0 && _store.Settings.PerGameExtras.Count == 0))
             return null;
+
+        foreach (var tok in IgnoredCmdlineTokens)
+        {
+            if (cmdline.Contains(tok, StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
 
         foreach (var g in _games)
         {
@@ -164,6 +188,9 @@ public sealed class LinuxPerGameProfileService
                     var hit = MatchCmdlineToCustomizedGame(raw);
                     if (hit != null)
                     {
+                        string statFile = Path.Combine(dir, "stat");
+                        if (File.Exists(statFile) && IsZombieStat(File.ReadAllText(statFile)))
+                            continue;
                         matched = hit;
                         break;
                     }
@@ -204,6 +231,7 @@ public sealed class LinuxPerGameProfileService
                 _sessionStartedAt = DateTime.Now;
                 _sessionSamples.Clear();
                 CheckQuickRelaunchSilentCrash(matched.Name);
+                ActiveGameChanged?.Invoke();
             }
         }
         else if (IsSessionActive)
@@ -228,6 +256,7 @@ public sealed class LinuxPerGameProfileService
             _activeGameKey = null;
             _activeGameName = null;
             _activeProfileId = null;
+            ActiveGameChanged?.Invoke();
         }
     }
 

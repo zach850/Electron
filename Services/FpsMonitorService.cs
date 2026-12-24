@@ -271,6 +271,9 @@ public sealed class FpsMonitorService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
 
@@ -279,20 +282,29 @@ public sealed class FpsMonitorService : IDisposable
 
     #endregion
 
+    private const uint STILL_ACTIVE = 259;
+
     private static readonly HashSet<string> IgnoredDesktopApps = new(StringComparer.OrdinalIgnoreCase)
     {
         "dwm.exe", "Electron.exe", "explorer.exe", "SearchHost.exe", "ShellExperienceHost.exe",
         "StartMenuExperienceHost.exe", "TextInputHost.exe", "ShellHost.exe", "ApplicationFrameHost.exe",
         "SystemSettings.exe", "Taskmgr.exe", "CrossDeviceResume.exe", "LockApp.exe",
-        "Code.exe", "devenv.exe", "WindowsTerminal.exe", "powershell.exe", "pwsh.exe",
-        "Discord.exe", "Spotify.exe", "Slack.exe", "Teams.exe", "ms-teams.exe",
-        "chrome.exe", "msedge.exe", "msedgewebview2.exe", "brave.exe", "firefox.exe", "opera.exe",
-        "steam.exe", "steamwebhelper.exe", "EpicGamesLauncher.exe", "EALauncher.exe", "EADesktop.exe",
-        "Battle.net.exe", "RiotClientUx.exe", "RiotClientServices.exe", "XboxPcApp.exe",
-        "NVIDIA Overlay.exe", "nvcontainer.exe", "lghub.exe", "lghub_system_tray.exe",
+        "SnippingTool.exe", "ScreenClippingHost.exe",
+        "Code.exe", "devenv.exe", "Antigravity.exe", "Cursor.exe", "WindowsTerminal.exe", "powershell.exe", "pwsh.exe",
+        "Discord.exe", "Spotify.exe", "Slack.exe", "Teams.exe", "ms-teams.exe", "Telegram.exe", "WhatsApp.exe", "Signal.exe",
+        "chrome.exe", "msedge.exe", "msedgewebview2.exe", "brave.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "zen.exe", "waterfox.exe",
+        "steam.exe", "steamwebhelper.exe", "GameOverlayUI.exe", "EpicGamesLauncher.exe", "EpicWebHelper.exe", "EALauncher.exe", "EADesktop.exe",
+        "Battle.net.exe", "RiotClientUx.exe", "RiotClientServices.exe", "XboxPcApp.exe", "UbisoftConnect.exe", "upc.exe", "GalaxyClient.exe", "Playnite.DesktopApp.exe",
+        "NVIDIA Overlay.exe", "NVIDIA App.exe", "NVIDIA Share.exe", "nvcontainer.exe", "GameBar.exe", "GameBarFTServer.exe",
+        "lghub.exe", "lghub_system_tray.exe", "SteelSeriesGG.exe", "iCUE.exe", "ArmouryCrate.exe", "NZXT CAM.exe",
+        "wallpaper32.exe", "wallpaper64.exe", "LosslessScaling.exe", "Overwolf.exe", "OverwolfBrowser.exe", "Medal.exe", "MedalEncoder.exe",
         "obs64.exe", "PDFMonitor.exe", "Widgets.exe", "PhoneExperienceHost.exe",
-        "MSIAfterburner.exe", "RTSS.exe", "EncoderServer.exe", "System", "Idle",
+        "MSIAfterburner.exe", "RTSS.exe", "PresentMon.exe", "EncoderServer.exe",
+        "CrashReportClient.exe", "UnrealCEFSubProcess.exe", "System", "Idle",
     };
+
+    public static bool IsIgnoredDesktopApp(string? exeName) =>
+        string.IsNullOrWhiteSpace(exeName) || IgnoredDesktopApps.Contains(exeName.Trim());
 
     /// <summary>
     /// Lock-free Single-Producer (ETW callback thread) / Single-Consumer (Telemetry timer thread)
@@ -320,6 +332,7 @@ public sealed class FpsMonitorService : IDisposable
         public long FlipWriteSeq;
         public long LastPublishedFrameQpc;
         public long LastPublishedHwFlipQpc;
+        public long LastSeenEventQpc;
 
         // App-Present ring buffers (DXGI / DxgKrnl Present / D3D9)
         public readonly long[] FrameQpcs = new long[RingCapacity];
@@ -354,6 +367,7 @@ public sealed class FpsMonitorService : IDisposable
 
     private volatile bool _running;
     private DateTime _lastStartAttempt = DateTime.MinValue;
+    private long _lastPruneQpc;
     private long _eventsProcessed;
     private long _framesCaptured;
     private int _pendingCpuStutters;
@@ -693,6 +707,7 @@ public sealed class FpsMonitorService : IDisposable
             tracker = new PidTracker(exe, excluded);
             _pids[pid] = tracker;
         }
+        Volatile.Write(ref tracker.LastSeenEventQpc, qpc);
 
         if (tracker.IsExcluded) return;
 
@@ -808,6 +823,22 @@ public sealed class FpsMonitorService : IDisposable
         }
     }
 
+    private static bool IsProcessAlive(uint pid)
+    {
+        if (pid <= 4) return false;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero)
+            return Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED;
+        try
+        {
+            return GetExitCodeProcess(h, out uint code) && code == STILL_ACTIVE;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
     private static string ResolveProcessExeName(uint pid)
     {
         IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
@@ -844,13 +875,14 @@ public sealed class FpsMonitorService : IDisposable
         if (!string.IsNullOrWhiteSpace(preferredExe))
             prefBare = preferredExe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? preferredExe[..^4] : preferredExe;
 
-        // Periodically prune long-dead PIDs
-        if (_pids.Count > 128)
+        // Periodically prune dead/idle PIDs (every 15s regardless of count) to prevent Windows PID-reuse misattribution
+        if ((nowQpc - _lastPruneQpc) > _qpcFreq * 15)
         {
+            _lastPruneQpc = nowQpc;
             foreach (var kv in _pids)
             {
-                long lastQpc = Volatile.Read(ref kv.Value.LastPublishedFrameQpc);
-                if (lastQpc > 0 && (nowQpc - lastQpc) > _qpcFreq * 30)
+                long lastSeen = Volatile.Read(ref kv.Value.LastSeenEventQpc);
+                if (lastSeen > 0 && (nowQpc - lastSeen) > _qpcFreq * 15 && !IsProcessAlive(kv.Key))
                     _pids.TryRemove(kv.Key, out _);
             }
         }
@@ -859,12 +891,21 @@ public sealed class FpsMonitorService : IDisposable
         int chosenRecentCount = 0;
         bool chosenIsPreferred = false;
 
-        foreach (var tr in _pids.Values)
+        foreach (var kv in _pids)
         {
+            uint pid = kv.Key;
+            var tr = kv.Value;
             if (tr.IsExcluded) continue;
             long seq = Volatile.Read(ref tr.WriteSeq);
             if (seq < 3) continue;
             if (Volatile.Read(ref tr.LastPublishedFrameQpc) < cutoff2s) continue;
+
+            // Drop exited processes immediately instead of lingering up to 2s after game quit
+            if (!IsProcessAlive(pid))
+            {
+                _pids.TryRemove(pid, out _);
+                continue;
+            }
 
             int recentCount = 0;
             long minIdx = Math.Max(0, seq - PidTracker.RingCapacity);
@@ -1005,11 +1046,13 @@ public sealed class FpsMonitorService : IDisposable
         long chosenLastQpc = 0;
         bool chosenIsPref = false;
 
-        foreach (var tr in _pids.Values)
+        foreach (var kv in _pids)
         {
+            var tr = kv.Value;
             if (tr.IsExcluded) continue;
             long last = Volatile.Read(ref tr.LastPublishedFrameQpc);
             if (last < cutoff) continue;
+            if (!IsProcessAlive(kv.Key)) continue;
 
             bool isPref = prefBare != null &&
                 (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||

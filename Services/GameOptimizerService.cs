@@ -52,11 +52,60 @@ public sealed class GameOptimizerService
 
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Electron", "explorer", "dwm", "chrome", "msedge", "firefox", "brave", "Discord",
-        "Spotify", "steam", "steamwebhelper", "EpicGamesLauncher", "RiotClientServices",
-        "Code", "devenv", "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost",
-        "Taskmgr", "SystemSettings", "ApplicationFrameHost", "obs64", "NVIDIA Overlay",
+        "Electron", "explorer", "dwm", "chrome", "msedge", "msedgewebview2", "firefox", "brave", "opera", "opera_gx", "vivaldi", "zen", "waterfox",
+        "Discord", "Spotify", "Slack", "Teams", "ms-teams", "Telegram", "WhatsApp", "Signal",
+        "steam", "steamwebhelper", "GameOverlayUI", "EpicGamesLauncher", "EpicWebHelper", "EALauncher", "EADesktop",
+        "Battle.net", "RiotClientServices", "RiotClientUx", "XboxPcApp", "UbisoftConnect", "upc", "GalaxyClient", "Playnite.DesktopApp",
+        "Code", "devenv", "Antigravity", "Cursor", "WindowsTerminal", "powershell", "pwsh",
+        "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "ShellHost", "LockApp", "Widgets", "PhoneExperienceHost", "CrossDeviceResume",
+        "Taskmgr", "SystemSettings", "ApplicationFrameHost", "SnippingTool", "ScreenClippingHost",
+        "obs64", "NVIDIA Overlay", "NVIDIA App", "NVIDIA Share", "nvcontainer", "GameBar", "GameBarFTServer",
+        "wallpaper32", "wallpaper64", "LosslessScaling", "Overwolf", "OverwolfBrowser", "Medal", "MedalEncoder",
+        "lghub", "lghub_system_tray", "SteelSeriesGG", "iCUE", "ArmouryCrate", "NZXT CAM",
+        "MSIAfterburner", "RTSS", "PresentMon", "CrashReportClient", "UnrealCEFSubProcess",
     };
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint STILL_ACTIVE = 259;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// Fast (~1 µs) Win32 liveness check for a known PID (zero Process.GetProcesses() snapshot).
+    /// Returns false as soon as the process has exited, even if another handle keeps its kernel object around.
+    /// </summary>
+    public static bool IsProcessAlive(int pid)
+    {
+        if (pid <= 4) return false;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (h == IntPtr.Zero)
+        {
+            // ERROR_ACCESS_DENIED (5) means a protected anti-cheat process still exists;
+            // ERROR_INVALID_PARAMETER (87) means the PID no longer exists.
+            return System.Runtime.InteropServices.Marshal.GetLastWin32Error() == 5;
+        }
+        try
+        {
+            return GetExitCodeProcess(h, out uint code) && code == STILL_ACTIVE;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    public static bool IsIgnoredProcess(string? rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName)) return true;
+        return IgnoredProcesses.Contains(StripExe(rawName));
+    }
 
     public static string ResolveCanonicalGameTitle(string? rawName)
     {
@@ -116,80 +165,89 @@ public sealed class GameOptimizerService
         }
         var customSet = new HashSet<string>(customExes.Select(StripExe), StringComparer.OrdinalIgnoreCase);
 
+        int? livePresentPid = null;
+        string? presentClean = !string.IsNullOrWhiteSpace(presentMonProcess) ? StripExe(presentMonProcess) : null;
+        if (presentClean != null && IgnoredProcesses.Contains(presentClean))
+            presentClean = null;
+
+        var allProcs = Array.Empty<Process>();
         try
         {
-            foreach (var p in Process.GetProcesses())
+            allProcs = Process.GetProcesses();
+            foreach (var p in allProcs)
             {
-                try
+                string procName = p.ProcessName;
+                if (IgnoredProcesses.Contains(procName)) continue;
+                if (!IsProcessAlive(p.Id)) continue;
+
+                if (presentClean != null && procName.Equals(presentClean, StringComparison.OrdinalIgnoreCase))
+                    livePresentPid ??= p.Id;
+
+                if (libByExe.TryGetValue(procName, out var disc))
                 {
-                    string procName = p.ProcessName;
-                    if (IgnoredProcesses.Contains(procName)) continue;
-
-                    if (libByExe.TryGetValue(procName, out var disc))
+                    var dlss = disc.Upscalers.FirstOrDefault(u => u.Kind == "dlss");
+                    string genre = InferGenre(disc.Name, procName);
+                    return new ActiveGameInfo
                     {
-                        var dlss = disc.Upscalers.FirstOrDefault(u => u.Kind == "dlss");
-                        string genre = InferGenre(disc.Name, procName);
-                        return new ActiveGameInfo
-                        {
-                            Name = disc.Name,
-                            ExeName = procName + ".exe",
-                            ProcessId = p.Id,
-                            Launcher = disc.Launcher,
-                            Genre = genre,
-                            ModSafe = disc.ModSafe,
-                            DlssVersion = dlss?.Version,
-                            HasFsr = disc.Upscalers.Any(u => u.Kind == "fsr"),
-                            HasXess = disc.Upscalers.Any(u => u.Kind == "xess"),
-                        };
-                    }
-
-                    if (KnownGames.TryGetValue(procName, out var known))
-                    {
-                        return new ActiveGameInfo
-                        {
-                            Name = known.Title,
-                            ExeName = procName + ".exe",
-                            ProcessId = p.Id,
-                            Launcher = "pc",
-                            Genre = known.Genre,
-                            ModSafe = known.Genre != "Competitive FPS" && known.Genre != "Battle Royale",
-                        };
-                    }
-
-                    if (customSet.Contains(procName))
-                    {
-                        return new ActiveGameInfo
-                        {
-                            Name = procName,
-                            ExeName = procName + ".exe",
-                            ProcessId = p.Id,
-                            Launcher = "custom",
-                            Genre = "PC Game",
-                        };
-                    }
+                        Name = disc.Name,
+                        ExeName = procName + ".exe",
+                        ProcessId = p.Id,
+                        Launcher = disc.Launcher,
+                        Genre = genre,
+                        ModSafe = disc.ModSafe,
+                        DlssVersion = dlss?.Version,
+                        HasFsr = disc.Upscalers.Any(u => u.Kind == "fsr"),
+                        HasXess = disc.Upscalers.Any(u => u.Kind == "xess"),
+                    };
                 }
-                finally
+
+                if (KnownGames.TryGetValue(procName, out var known))
                 {
-                    p.Dispose();
+                    return new ActiveGameInfo
+                    {
+                        Name = known.Title,
+                        ExeName = procName + ".exe",
+                        ProcessId = p.Id,
+                        Launcher = "pc",
+                        Genre = known.Genre,
+                        ModSafe = known.Genre != "Competitive FPS" && known.Genre != "Battle Royale",
+                    };
+                }
+
+                if (customSet.Contains(procName))
+                {
+                    return new ActiveGameInfo
+                    {
+                        Name = procName,
+                        ExeName = procName + ".exe",
+                        ProcessId = p.Id,
+                        Launcher = "custom",
+                        Genre = "PC Game",
+                    };
                 }
             }
         }
         catch { }
-
-        // Fallback: if PresentMon is capturing a live 3D app not in our lists
-        if (!string.IsNullOrWhiteSpace(presentMonProcess))
+        finally
         {
-            string clean = StripExe(presentMonProcess);
-            if (!IgnoredProcesses.Contains(clean))
+            foreach (var p in allProcs)
             {
-                return new ActiveGameInfo
-                {
-                    Name = clean,
-                    ExeName = clean + ".exe",
-                    Launcher = "3d",
-                    Genre = "PC Game",
-                };
+                try { p.Dispose(); } catch { }
             }
+        }
+
+        // Fallback: if PresentMon is capturing a live 3D app not in our lists,
+        // ONLY report it if a live OS process with that name still exists (never revive an exited game!).
+        if (presentClean != null && livePresentPid.HasValue)
+        {
+            return new ActiveGameInfo
+            {
+                Name = presentClean,
+                ExeName = presentClean + ".exe",
+                ProcessId = livePresentPid.Value,
+                Launcher = "3d",
+                Genre = "PC Game",
+            };
         }
 
         return null;

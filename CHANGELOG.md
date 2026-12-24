@@ -2,6 +2,17 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.5] — 2026-12-23
+### Fixed (Windows & Linux Parity)
+- **Instant Game-Exit Detection & Live `● PLAYING` Refresh:**
+  - Fixed an early return in Windows `MainWindow.OnTelemetryUpdated` that prevented the **Games** tab from clearing `● PLAYING` and active-game cards after quitting a game while staying on the Games tab.
+  - Added fast (~1 µs) Win32 PID liveness checks in `GameOptimizerService`, `FpsMonitorService`, `FocusModeService`, and `App` so exited games clear within ~1s (and immediately when reopening the window), dead PIDs are dropped immediately from ETW FPS reporting, and crash reporters/overlays (`CrashReportClient`, `GameOverlayUI`, `NVIDIA App`, `wallpaper64`, etc.) never falsely keep a session active.
+  - Added Linux parity in `LinuxPerGameProfileService` and `MainWindow` with `/proc/[pid]/stat` zombie/dead process filtering, crash-reporter/helper cmdline exclusion, and an `ActiveGameChanged` event for immediate Games-tab refresh.
+
+### Changed (Zero-Bloat UI Cleanup — Windows & Linux)
+- **Measured-Only Profile Comparison:** Replaced the speculative Smart Profile Advisor (`Physics Est.`, `Whisper / Balanced / Competitive` switcher, and auto-generated `Sweet Spot` / `Max Push` cards) with a clean **Profile Comparison** card that only appears when 2+ profiles have real measured gameplay data in the active game.
+- **Removed Silicon Auto-Calibrator & Hands-Free Auto-A/B:** Removed the `Platinum / Gold / Silver` Silicon Auto-Calibrator strip, V/F curve `Snap to Sweet Spot` marker, and mid-match `Auto-A/B` / `Re-run A/B` switcher (deleting ~2,400 lines across Windows & Linux) to keep Electron lean, honest, and data-only.
+
 ## [v1.9.4] — 2026-12-23
 ### Fixed (`Electron.Decky`)
 - **In-Game FPS Overlay `Errno 13 (Permission denied)` on Bazzite/Fedora:** Switched `set_fps_overlay()` from `open(..., "w")` (which sets `O_CREAT` and is blocked for `root` by Linux `fs.protected_regular=1` on user-owned `/tmp/mangohud.*` files) to `os.open(..., O_WRONLY | O_TRUNC | O_NOFOLLOW)` with an automatic UID-dropped `_run_as_user` fallback — preserving `mangoapp`'s `inotify` inode and `0600` permissions cleanly.

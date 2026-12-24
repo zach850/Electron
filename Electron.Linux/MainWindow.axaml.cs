@@ -42,7 +42,6 @@ public partial class MainWindow : Window
     private LinuxUpdateInfo? _latestUpdate;
     private bool _isUpdating;
     private string? _selectedDiffGame;
-    private string? _selectedAdvisorGoal;
     private DateTime _lastDiffRenderUtc = DateTime.MinValue;
     private string? _selectedCustomProfileScope;
     private string? _expandedGameExtrasKey;
@@ -83,28 +82,22 @@ public partial class MainWindow : Window
             SyncCustomSlidersToProfile(profId);
             RefreshGamesFocusBanner();
         });
+        _app.PerGameProfiles.ActiveGameChanged += () => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshGamesFocusBanner();
+            if (TabGames.IsVisible)
+            {
+                _lastActiveGameKey = _app.PerGameProfiles.ActiveGameName ?? "";
+                RenderGamesList();
+                RenderProfileDiffCard(force: true);
+            }
+        });
         _app.PerGameProfiles.SessionsChanged += () => Dispatcher.UIThread.Post(RenderLinuxRecentMatches);
         _app.PerGameProfiles.SilentCrashPromptChanged += prompt => Dispatcher.UIThread.Post(() =>
         {
             RefreshSilentCrashBanner();
             if (prompt != null)
                 ShowToast($"⚠ {prompt.GameName} exited on {prompt.ProfileLabel} — open Games tab to step back.");
-        });
-        _app.Calibrator.StateChanged += () => Dispatcher.UIThread.Post(RefreshLinuxCalibratorUi);
-        _app.Calibrator.CalibrationCompleted += res => Dispatcher.UIThread.Post(() =>
-        {
-            RefreshLinuxCalibratorUi();
-            RenderProfileDiffCard(force: true);
-            RenderLinuxVfCurveGraph(_latest);
-            ShowToast($"Silicon calibrated: {res.Summary}");
-        });
-        _app.AutoAb.StateChanged += () => Dispatcher.UIThread.Post(RefreshGamesFocusBanner);
-        _app.AutoAb.TestCompleted += msg => Dispatcher.UIThread.Post(() =>
-        {
-            RefreshGamesFocusBanner();
-            RenderGamesList();
-            RenderProfileDiffCard(force: true);
-            ShowToast(msg);
         });
         _app.ProfileDiff.DiffUpdated += () =>
         {
@@ -351,12 +344,9 @@ public partial class MainWindow : Window
             _miniHud.UpdateTelemetry(t, _latestHh);
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
-        _app.Calibrator.Tick(t);
-        _app.AutoAb.Tick(t, _app.PerGameProfiles.ActiveGameName);
         _app.PerGameProfiles.RecordSessionSample(t);
         if (TabTuning.IsVisible && SubTabProfiles.IsVisible)
         {
-            RefreshLinuxCalibratorUi();
             RenderLinuxVfCurveGraph(t);
         }
         // Passive SOTA A/B profile diff recording (zero extra syscalls; menus <35% GPU load filtered inside service)
@@ -478,9 +468,18 @@ public partial class MainWindow : Window
         }
         if (tab == "games")
         {
+            _lastActiveGameKey = _app.PerGameProfiles.ActiveGameName ?? "";
             RenderProfileDiffCard(force: true);
             RenderGamesList();
             RefreshGamesFocusBanner();
+            if (_app.PerGameProfiles.IsSessionActive && System.Threading.Interlocked.CompareExchange(ref _perGamePolling, 1, 0) == 0)
+            {
+                Task.Run(() =>
+                {
+                    try { _app.PerGameProfiles.PollTick(); }
+                    finally { System.Threading.Interlocked.Exchange(ref _perGamePolling, 0); }
+                });
+            }
             if ((DateTime.UtcNow - _lastGamesScanUtc).TotalMinutes >= 2.0)
                 RescanGamesQuiet();
         }
@@ -564,19 +563,6 @@ public partial class MainWindow : Window
 
     private void RefreshGamesFocusBanner()
     {
-        if (_app.AutoAb.IsRunning)
-        {
-            TxtGamesFocusTitle.Text = _app.AutoAb.StatusText;
-            TxtGamesFocusTitle.Foreground = BrushHex("#22D3EE");
-            TxtGamesFocusSub.Text = "Hands-free Welch + Kneedle A/B test running...";
-            if (BtnAutoAb != null) { BtnAutoAb.Content = "Cancel A/B"; BtnAutoAb.IsVisible = true; }
-            return;
-        }
-        if (BtnAutoAb != null)
-        {
-            BtnAutoAb.Content = "Auto-A/B";
-            BtnAutoAb.IsVisible = _app.PerGameProfiles.IsSessionActive && _app.Gpu.IsTuningSupported;
-        }
         if (_app.PerGameProfiles.IsSessionActive)
         {
             TxtGamesFocusTitle.Text = $"Profile Active — {_app.PerGameProfiles.ActiveGameName}";
@@ -592,21 +578,6 @@ public partial class MainWindow : Window
                 ? $"{customCnt} game(s) customized • all others default to Stock"
                 : "All games default to Stock unless customized below.";
         }
-    }
-
-    private void BtnRerunAb_Click(object? s, RoutedEventArgs e)
-    {
-        if (_app.AutoAb.IsRunning)
-        {
-            _app.AutoAb.Cancel();
-            ShowToast("Auto-A/B test cancelled.");
-            RefreshGamesFocusBanner();
-            return;
-        }
-        string? liveGame = _app.PerGameProfiles.ActiveGameName;
-        var res = _app.AutoAb.Start(liveGame ?? "", _selectedAdvisorGoal, forceRetest: true);
-        ShowToast(res.Message);
-        RefreshGamesFocusBanner();
     }
 
     private void RefreshSilentCrashBanner()
@@ -689,20 +660,6 @@ public partial class MainWindow : Window
             ShowToast(res.Message);
         }
         catch (Exception ex) { ShowToast($"Import failed: {ex.Message}"); }
-    }
-
-    private void BtnAutoAb_Click(object? s, RoutedEventArgs e)
-    {
-        if (_app.AutoAb.IsRunning)
-        {
-            _app.AutoAb.Cancel();
-            ShowToast("Auto-A/B test cancelled.");
-            RefreshGamesFocusBanner();
-            return;
-        }
-        var res = _app.AutoAb.Start(_app.PerGameProfiles.ActiveGameName ?? "", _selectedAdvisorGoal);
-        ShowToast(res.Message, !res.Ok);
-        RefreshGamesFocusBanner();
     }
 
     private void OverviewFansCard_Pressed(object? s, PointerPressedEventArgs e)
@@ -2046,7 +2003,6 @@ public partial class MainWindow : Window
             target = _app.ProfileDiff.GetComparison().GameName;
         _app.ProfileDiff.Clear(string.IsNullOrWhiteSpace(target) ? null : target);
         _selectedDiffGame = null;
-        _selectedAdvisorGoal = null;
         RenderProfileDiffCard(force: true);
         ShowToast(string.IsNullOrWhiteSpace(target) ? "Cleared profile comparisons." : $"Cleared profile comparison for {target}.");
     }
@@ -2057,7 +2013,7 @@ public partial class MainWindow : Window
         if (!force && (DateTime.UtcNow - _lastDiffRenderUtc).TotalSeconds < 2.5) return;
         _lastDiffRenderUtc = DateTime.UtcNow;
 
-        // Only show the Smart Profile Advisor while actively playing a game!
+        // Only show measured A/B comparison while actively playing AND once 2+ profiles have real data!
         string? liveGame = _app.PerGameProfiles.ActiveGameName;
         if (string.IsNullOrWhiteSpace(liveGame) && _latest.GpuLoadPercent >= 45)
             liveGame = "Active 3D Session";
@@ -2067,7 +2023,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 1);
+        var trackedGames = _app.ProfileDiff.GetTrackedGameNames(minSecondsPerProfile: 3, minProfiles: 2);
         string normLive = CustomGpuProfile.NormalizeGameToken(liveGame);
         string? trackedMatch = trackedGames.FirstOrDefault(g =>
             CustomGpuProfile.NormalizeGameToken(g).Equals(normLive, StringComparison.OrdinalIgnoreCase));
@@ -2077,14 +2033,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!string.Equals(_selectedDiffGame, trackedMatch, StringComparison.OrdinalIgnoreCase))
-        {
-            _selectedDiffGame = trackedMatch;
-            _selectedAdvisorGoal = null;
-        }
+        _selectedDiffGame = trackedMatch;
 
-        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: trackedMatch, minProfiles: 1);
-        if (rows.Count == 0)
+        var (game, rows) = _app.ProfileDiff.GetComparison(minSecondsPerProfile: 3, gameName: trackedMatch, minProfiles: 2);
+        if (rows.Count < 2)
         {
             ProfileDiffCard.IsVisible = false;
             return;
@@ -2098,32 +2050,52 @@ public partial class MainWindow : Window
             _app.Gpu.MaxClockMhz,
             _app.Gpu.IsTuningSupported,
             _app.Store.Settings.CustomProfiles,
-            game,
-            advisorGoal: _selectedAdvisorGoal);
+            game);
 
         ProfileDiffCard.IsVisible = true;
-        BtnRerunAb.IsVisible = !string.IsNullOrWhiteSpace(_app.PerGameProfiles.ActiveGameName) && !_app.AutoAb.IsRunning;
-        TxtProfileDiffTitle.Text = rows.Count >= 2
-            ? $"In-Game Profile Diff & Advisor — {game}"
-            : $"Smart Profile Advisor — {game}";
+        TxtProfileDiffTitle.Text = $"Profile Comparison — {game}";
         ProfileDiffRowsPanel.Children.Clear();
 
+        var matchedGame = _games.FirstOrDefault(g => g.Name.Equals(game, StringComparison.OrdinalIgnoreCase));
         foreach (var r in rows)
         {
-            bool isWinner = rows.Count >= 2 && rec is { IsReady: true } && r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
+            bool isWinner = rec is { IsReady: true } && r.ProfileId.Equals(rec.WinnerProfileId, StringComparison.OrdinalIgnoreCase);
             var dp = new DockPanel();
             string deltaHex = r.IsBaseline ? "#94A3B8" : (r.WattsDelta <= -10 || r.FpsDeltaPct >= 1.0 ? "#34D399" : "#22D3EE");
-            var right = new TextBlock
+
+            var rightPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0),
+            };
+            rightPanel.Children.Add(new TextBlock
             {
                 Text = r.DeltaSummary,
                 FontSize = 12,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = BrushHex(deltaHex),
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12, 0, 0, 0),
-            };
-            DockPanel.SetDock(right, Dock.Right);
-            dp.Children.Add(right);
+            });
+            if (isWinner && matchedGame != null)
+            {
+                string winId = r.ProfileId;
+                string winLbl = r.ProfileLabel;
+                var assignBtn = new Button { Content = $"Use {winLbl}", Padding = new Thickness(9, 2), FontSize = 10.5 };
+                assignBtn.Classes.Add("primary");
+                ToolTip.SetTip(assignBtn, $"Assign {winLbl} to {game}");
+                assignBtn.Click += (_, _) =>
+                {
+                    _app.PerGameProfiles.SetAssignedProfileId(matchedGame, winId);
+                    RenderGamesList();
+                    RefreshGamesFocusBanner();
+                    ShowToast($"{matchedGame.Name} → {winLbl} (auto-applies on launch).");
+                };
+                rightPanel.Children.Add(assignBtn);
+            }
+            DockPanel.SetDock(rightPanel, Dock.Right);
+            dp.Children.Add(rightPanel);
 
             var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -2131,17 +2103,9 @@ public partial class MainWindow : Window
             head.Children.Add(new TextBlock { Text = $"{r.ProfileLabel}   ({secLabel})", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC") });
             if (isWinner)
             {
-                bool optimal = rec is { ParetoOptimalAchieved: true };
-                var pill = MakePill(optimal ? "OPTIMAL" : "BEST", "#34D399", "#0E2E27");
-                ToolTip.SetTip(pill, optimal
-                    ? "Top custom tune — best speed-to-power efficiency with zero throttling."
-                    : "Best overall profile for your selected goal.");
-                head.Children.Add(pill);
-            }
-            else if (r.IsParetoOptimal && rows.Count >= 3)
-            {
-                var pill = MakePill("EFFICIENT", "#38BDF8", "#0E2638");
-                ToolTip.SetTip(pill, "Best speed-per-watt trade-off — no other tested profile beat it on both clocks and power.");
+                var pill = MakePill("BEST", "#34D399", "#0E2E27");
+                if (!string.IsNullOrWhiteSpace(rec?.StatisticalNote))
+                    ToolTip.SetTip(pill, rec.StatisticalNote);
                 head.Children.Add(pill);
             }
             int provenMins = _app.PerGameProfiles.GetProvenMinutes(game, r.ProfileId);
@@ -2174,228 +2138,6 @@ public partial class MainWindow : Window
                 Child = dp,
             });
         }
-
-        if (rec != null)
-        {
-            var recStack = new StackPanel { Spacing = 4 };
-            if (!rec.IsReady)
-            {
-                recStack.Children.Add(new TextBlock { Text = rec.StatusNote, FontSize = 11.5, Foreground = BrushHex("#94A3B8"), TextWrapping = TextWrapping.Wrap });
-            }
-            else
-            {
-                var headDock = new DockPanel { LastChildFill = true };
-                var goalStrip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-                var goalModes = new (string Id, string Label, string Hex)[]
-                {
-                    ("whisper", "Whisper", "#38BDF8"),
-                    ("balanced", "Balanced", "#34D399"),
-                    ("competitive", "Competitive", "#A78BFA"),
-                };
-                foreach (var gm in goalModes)
-                {
-                    bool activeGoal = rec.ActiveGoal.Equals(gm.Id, StringComparison.OrdinalIgnoreCase);
-                    var gBtn = new Button
-                    {
-                        Content = gm.Label,
-                        Padding = new Thickness(8, 2),
-                        FontSize = 10.5,
-                        BorderBrush = BrushHex(activeGoal ? gm.Hex : "#233047"),
-                        Background = BrushHex(activeGoal ? "#15263B" : "#101828"),
-                        Foreground = BrushHex(activeGoal ? "#F8FAFC" : "#94A3B8"),
-                    };
-                    gBtn.Classes.Add("ghost");
-                    string capGoal = gm.Id;
-                    gBtn.Click += (_, _) => { _selectedAdvisorGoal = capGoal; RenderProfileDiffCard(force: true); };
-                    goalStrip.Children.Add(gBtn);
-                }
-                DockPanel.SetDock(goalStrip, Dock.Right);
-                headDock.Children.Add(goalStrip);
-
-                var headRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-                headRow.Children.Add(new TextBlock { Text = rec.Headline, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = BrushHex("#F8FAFC"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-
-                var badgePill = MakePill(rec.ConfidenceBadge, rec.ParetoOptimalAchieved ? "#34D399" : "#22D3EE", rec.ParetoOptimalAchieved ? "#0E2E27" : "#0E2A38");
-                var tipParts = new List<string>();
-                if (rec.MeasuredKnee != null)
-                {
-                    var k = rec.MeasuredKnee;
-                    string kLbl = k.VoltageBacked ? $"~{k.KneeVoltageMv} mV ({k.KneeWatts:F0}W)" : $"~{k.KneeWatts:F0}W";
-                    tipParts.Add($"Empirical V/F Knee ({k.PopulatedBins} bins): {kLbl} — {k.PreKneeWattsPer15Mhz:F1}W → {k.PostKneeWattsPer15Mhz:F1}W per +15 MHz");
-                }
-                if (!string.IsNullOrEmpty(rec.StatisticalNote))
-                    tipParts.Add(rec.StatisticalNote);
-                if (tipParts.Count > 0)
-                    ToolTip.SetTip(badgePill, string.Join("\n", tipParts));
-                headRow.Children.Add(badgePill);
-
-                var matchedGame = _games.FirstOrDefault(g => g.Name.Equals(game, StringComparison.OrdinalIgnoreCase));
-                if (matchedGame != null)
-                {
-                    var assignBtn = new Button { Content = $"Use {rec.WinnerProfileLabel}", Padding = new Thickness(9, 2), FontSize = 10.5, Margin = new Thickness(6, 0, 0, 0) };
-                    assignBtn.Classes.Add("primary");
-                    ToolTip.SetTip(assignBtn, $"Assign {rec.WinnerProfileLabel} to {game}");
-                    string winId = rec.WinnerProfileId;
-                    string winLbl = rec.WinnerProfileLabel;
-                    assignBtn.Click += (_, _) =>
-                    {
-                        _app.PerGameProfiles.SetAssignedProfileId(matchedGame, winId);
-                        RenderGamesList();
-                        RefreshGamesFocusBanner();
-                        ShowToast($"{matchedGame.Name} → {winLbl} (auto-applies on launch).");
-                    };
-                    headRow.Children.Add(assignBtn);
-                }
-
-                headDock.Children.Add(headRow);
-                recStack.Children.Add(headDock);
-
-                recStack.Children.Add(new TextBlock { Text = rec.HardwareProof, FontSize = 11.5, Foreground = BrushHex("#BAC8DA"), TextWrapping = TextWrapping.Wrap });
-
-                if (!string.IsNullOrEmpty(rec.StutterRootCause))
-                    recStack.Children.Add(new TextBlock { Text = $"⚡ {rec.StutterRootCause}", FontSize = 11, Foreground = BrushHex("#FBBF24"), TextWrapping = TextWrapping.Wrap });
-
-                if (!string.IsNullOrEmpty(rec.InputLatencyNote))
-                    recStack.Children.Add(new TextBlock { Text = $"🎯 {rec.InputLatencyNote}", FontSize = 11, Foreground = BrushHex("#38BDF8"), TextWrapping = TextWrapping.Wrap });
-
-                if (rec.CustomProposals.Count > 0)
-                {
-                    var propGrid = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-                    int cols = rec.CustomProposals.Count == 1 ? 1 : 2;
-                    for (int c = 0; c < cols; c++)
-                        propGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-
-                    for (int i = 0; i < rec.CustomProposals.Count; i++)
-                    {
-                        var capP = rec.CustomProposals[i];
-                        string hex = capP.Tier is "Aggressive" or "Comp Push" ? "#A78BFA" : (capP.Tier is "Ultra Cool" or "Whisper UV" ? "#38BDF8" : "#34D399");
-
-                        var cardStack = new StackPanel { Spacing = 3 };
-                        var topLine = new DockPanel { LastChildFill = true };
-                        var createBtn = new Button
-                        {
-                            Content = "Create",
-                            Padding = new Thickness(10, 2),
-                            FontSize = 10.5,
-                            BorderBrush = BrushHex(hex),
-                            Foreground = BrushHex(hex),
-                        };
-                        createBtn.Classes.Add("ghost");
-                        ToolTip.SetTip(createBtn, $"Create '{capP.Name}' for {game} only");
-                        createBtn.Click += (_, _) => CreateAndTryLinuxCustomProfile(game, capP);
-                        DockPanel.SetDock(createBtn, Dock.Right);
-                        topLine.Children.Add(createBtn);
-                        topLine.Children.Add(new TextBlock
-                        {
-                            Text = capP.Name,
-                            FontSize = 12,
-                            FontWeight = FontWeight.SemiBold,
-                            Foreground = BrushHex(hex),
-                            VerticalAlignment = VerticalAlignment.Center,
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                            Margin = new Thickness(0, 0, 8, 0),
-                        });
-                        cardStack.Children.Add(topLine);
-                        cardStack.Children.Add(new TextBlock
-                        {
-                            Text = capP.SummaryBadge,
-                            FontSize = 11,
-                            FontWeight = FontWeight.Medium,
-                            Foreground = BrushHex("#E2E8F0"),
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                        });
-                        if (!string.IsNullOrWhiteSpace(capP.PhysicsForecast))
-                        {
-                            cardStack.Children.Add(new TextBlock
-                            {
-                                Text = capP.PhysicsForecast,
-                                FontSize = 10.8,
-                                Foreground = BrushHex("#22D3EE"),
-                                TextTrimming = TextTrimming.CharacterEllipsis,
-                            });
-                        }
-
-                        var tile = new Border
-                        {
-                            Background = BrushHex("#0D1826"),
-                            BorderBrush = BrushHex(hex),
-                            BorderThickness = new Thickness(1),
-                            CornerRadius = new CornerRadius(8),
-                            Padding = new Thickness(11, 8),
-                            Margin = new Thickness(i > 0 ? 8 : 0, 0, 0, 0),
-                            Child = cardStack,
-                        };
-                        ToolTip.SetTip(tile, capP.Reason);
-                        Grid.SetColumn(tile, i % cols);
-                        propGrid.Children.Add(tile);
-                    }
-                    recStack.Children.Add(propGrid);
-                }
-            }
-
-            ProfileDiffRowsPanel.Children.Add(new Border
-            {
-                Background = BrushHex(rec.IsReady ? "#0A1822" : "#0C121E"),
-                BorderBrush = BrushHex(rec.IsReady ? "#1B5E66" : "#1E293B"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(14, 11),
-                Margin = new Thickness(0, 4, 0, 0),
-                Child = recStack,
-            });
-        }
-    }
-
-    private void CreateAndTryLinuxCustomProfile(string gameName, LinuxProfileDiffService.ProposedCustomProfile proposal)
-    {
-        var list = _app.Store.Settings.CustomProfiles;
-        var ex = list.FirstOrDefault(p => p.Name.Equals(proposal.Name, StringComparison.OrdinalIgnoreCase));
-        if (ex != null)
-        {
-            ex.CoreVfOffsetMhz = proposal.CoreVfOffsetMhz;
-            ex.MaxClockMhz = proposal.MaxClockMhz;
-            ex.PowerLimitW = proposal.PowerLimitW;
-            ex.MemVfOffsetMhz = proposal.MemVfOffsetMhz;
-            ex.ScopedGame = gameName;
-        }
-        else
-        {
-            ex = new CustomGpuProfile
-            {
-                Id = "custom-" + Guid.NewGuid().ToString("N")[..8],
-                Name = proposal.Name,
-                CoreVfOffsetMhz = proposal.CoreVfOffsetMhz,
-                MaxClockMhz = proposal.MaxClockMhz,
-                PowerLimitW = proposal.PowerLimitW,
-                MemVfOffsetMhz = proposal.MemVfOffsetMhz,
-                ScopedGame = gameName,
-            };
-            list.Add(ex);
-        }
-
-        _app.Store.Save();
-        RenderSavedCustomProfiles();
-
-        var matched = _games.FirstOrDefault(g => ex.MatchesGame(g.Name));
-        if (matched != null)
-            _app.PerGameProfiles.SetAssignedProfileId(matched, ex.Id);
-
-        bool activeMatch = _app.PerGameProfiles.IsSessionActive && ex.MatchesGame(_app.PerGameProfiles.ActiveGameName);
-        if (activeMatch)
-        {
-            var res = _app.Gpu.ApplyProfile(ex.Id, list);
-            if (res.Ok)
-            {
-                _app.Store.Settings.ActiveProfileId = ex.Id;
-                _app.Store.Save();
-                _app.ProfileDiff.NotifyProfileSwitched(ex.Id);
-                SyncCustomSlidersToProfile(ex.Id);
-            }
-        }
-        RenderProfilesGrid();
-        RenderGamesList();
-        RenderProfileDiffCard(force: true);
-        ShowToast($"Created '{ex.Name}' for {gameName} only ({proposal.SummaryBadge}) — auto-applies on launch!");
     }
 
     private void RenderGamesList()
@@ -2630,73 +2372,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== LINUX SILICON CALIBRATOR & INTERACTIVE V/F CURVE ====================
-    private void RefreshLinuxCalibratorUi()
-    {
-        if (TxtCalibratorStatus == null || BtnAutoCalibrate == null) return;
-        var cal = _app.Calibrator;
-        var saved = _app.Store.Settings.SiliconCalibration;
-        if (cal.IsRunning)
-        {
-            TxtSiliconGrade.Text = "ACTIVE";
-            TxtSiliconGrade.Foreground = BrushHex("#FBBF24");
-            BadgeSiliconGrade.BorderBrush = BrushHex("#FBBF24");
-            TxtCalibratorStatus.Text = cal.StatusText;
-            BtnAutoCalibrate.Content = "Stop & Save";
-            BtnCalibrateCancel.IsVisible = true;
-            BtnCalibrateFromData.IsVisible = false;
-            return;
-        }
-        BtnCalibrateCancel.IsVisible = false;
-        if (saved != null && saved.IsCalibrated)
-        {
-            string hex = saved.SiliconGrade switch { "Platinum" => "#A78BFA", "Gold" => "#34D399", "Silver" => "#38BDF8", _ => "#94A3B8" };
-            TxtSiliconGrade.Text = saved.SiliconGrade.ToUpperInvariant();
-            TxtSiliconGrade.Foreground = BrushHex(hex);
-            BadgeSiliconGrade.BorderBrush = BrushHex(hex);
-            TxtCalibratorStatus.Text = saved.Summary;
-            BtnAutoCalibrate.Content = "Re-Calibrate";
-            BtnCalibrateFromData.IsVisible = false;
-        }
-        else
-        {
-            TxtSiliconGrade.Text = "SILICON";
-            TxtSiliconGrade.Foreground = BrushHex("#22D3EE");
-            BadgeSiliconGrade.BorderBrush = BrushHex("#22D3EE");
-            TxtCalibratorStatus.Text = "Auto-Calibrate maps your GPU's exact safe V/F ceiling during gameplay.";
-            BtnAutoCalibrate.Content = "Auto-Calibrate";
-            BtnCalibrateFromData.IsVisible = _app.ProfileDiff.FindEmpiricalVfKnee() != null;
-        }
-    }
-
-    private void BtnAutoCalibrate_Click(object? s, RoutedEventArgs e)
-    {
-        if (_app.Calibrator.IsRunning)
-        {
-            var r = _app.Calibrator.StopAndSaveEarly();
-            ShowToast(r != null ? $"Saved calibration: {r.Summary}" : "Calibration stopped.");
-            RefreshLinuxCalibratorUi();
-            return;
-        }
-        var res = _app.Calibrator.Start();
-        ShowToast(res.Message, !res.Ok);
-        RefreshLinuxCalibratorUi();
-    }
-
-    private void BtnCalibrateCancel_Click(object? s, RoutedEventArgs e)
-    {
-        _app.Calibrator.Cancel(restoreStock: true);
-        ShowToast("Calibration cancelled — restored Stock.");
-        RefreshLinuxCalibratorUi();
-    }
-
-    private void BtnCalibrateFromData_Click(object? s, RoutedEventArgs e)
-    {
-        var r = _app.Calibrator.TryCalibrateFromExistingTelemetry();
-        if (r != null) { RefreshLinuxCalibratorUi(); RenderLinuxVfCurveGraph(_latest); ShowToast($"Calibrated: {r.Summary}"); }
-        else ShowToast("Play one match first or click Auto-Calibrate.", isError: true);
-    }
-
+    // ==================== INTERACTIVE V/F CURVE ====================
     private void VfCurveCanvas_PointerPressed(object? s, Avalonia.Input.PointerPressedEventArgs e)
     {
         _draggingVfCurve = true;
@@ -2729,25 +2405,6 @@ public partial class MainWindow : Window
         if (VfCurveBox != null) VfCurveBox.Height = _vfCurveExpanded ? 280 : 156;
         if (BtnExpandVfCurve != null) BtnExpandVfCurve.Content = _vfCurveExpanded ? "Compact" : "Expand";
         Dispatcher.UIThread.Post(() => RenderLinuxVfCurveGraph(_latest), DispatcherPriority.Background);
-    }
-
-    private void BtnSnapToKnee_Click(object? s, RoutedEventArgs e)
-    {
-        var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
-        if (knee == null) return;
-        bool isAmd = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
-        int vf = isAmd ? -50 : 105;
-        int cap = (int)Math.Clamp(Math.Round((knee.KneeBaseClockMhz + (isAmd ? 30 : vf)) / 15.0) * 15, 1500, SliderClockCap.Maximum);
-        _syncingCustomInputs = true;
-        try
-        {
-            SliderVfOffset.Value = Math.Clamp(vf, SliderVfOffset.Minimum, SliderVfOffset.Maximum);
-            SliderClockCap.Value = cap;
-            UpdateAllCustomTuningBoxes();
-        }
-        finally { _syncingCustomInputs = false; }
-        RenderLinuxVfCurveGraph(_latest);
-        ShowToast($"Snapped to efficiency sweet spot: {vf:+#;-#;0} · {cap} MHz Cap.");
     }
 
     private void ApplyLinuxVfCurveDrag(Point pos)
@@ -2844,27 +2501,6 @@ public partial class MainWindow : Window
             TxtVfDragHint.Text = vf == 0
                 ? "Factory Stock Curve  •  Drag anywhere to set flat undervolt cap & offset"
                 : $"Uncapped {vf:+#;-#;0} Shift  •  Drag to add a flat voltage/clock cap";
-        }
-
-        var knee = _app.ProfileDiff.FindEmpiricalVfKnee();
-        if (knee != null && knee.VoltageBacked && knee.KneeVoltageMv >= 750 && knee.KneeBaseClockMhz >= minF)
-        {
-            double kx = ToX(knee.KneeVoltageMv);
-            double ky = ToY(knee.KneeBaseClockMhz + Math.Max(0, effectiveShift));
-            VfKneeMarker.IsVisible = true;
-            Canvas.SetLeft(VfKneeMarker, kx - 5);
-            Canvas.SetTop(VfKneeMarker, ky - 5);
-            TxtVfKneeLabel.Text = $"Sweet Spot {knee.KneeVoltageMv}mV";
-            TxtVfKneeLabel.IsVisible = true;
-            Canvas.SetLeft(TxtVfKneeLabel, Math.Clamp(kx - 48, 4, w - 104));
-            Canvas.SetTop(TxtVfKneeLabel, Math.Clamp(ky - 18, 16, h - 28));
-            if (BtnSnapToKnee != null) BtnSnapToKnee.IsVisible = true;
-        }
-        else
-        {
-            VfKneeMarker.IsVisible = false;
-            TxtVfKneeLabel.IsVisible = false;
-            if (BtnSnapToKnee != null) BtnSnapToKnee.IsVisible = false;
         }
 
         if (t.VoltageMv >= minV && t.CoreClockMhz >= minF)

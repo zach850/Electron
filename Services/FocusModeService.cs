@@ -22,11 +22,14 @@ public sealed class FocusModeService : IDisposable
     private readonly Action<bool> _setCornerHud;
     private readonly Action<string>? _onProfileApplied;
     private readonly HashSet<string> _watchedExes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _tickLock = new();
 
     private Timer? _timer;
     private FocusModeConfig _config;
-    private string? _activeGameName;
-    private string? _activeExeName;
+    private volatile string? _activeGameName;
+    private volatile string? _activeExeName;
+    private int _activePid;
+    private int _idleScanTick;
     private string _activeProfileId = "stock";
     private string _activeProfileLabel = "Stock";
     private DateTime _sessionStartedUtc = DateTime.MinValue;
@@ -95,50 +98,97 @@ public sealed class FocusModeService : IDisposable
     public void StartWatcher()
     {
         if (_timer != null) return;
-        _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(6));
+        _timer = new Timer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
     }
 
     public void StopWatcher()
     {
         _timer?.Dispose();
         _timer = null;
-        if (IsSessionActive) RevertSession();
+        lock (_tickLock)
+        {
+            if (IsSessionActive) RevertSession();
+        }
     }
 
     private void Tick()
     {
         if (!_config.Enabled) return;
-
-        List<string> targets;
-        lock (_watchedExes) targets = _watchedExes.ToList();
-        if (targets.Count == 0) return;
-
-        Process? matched = null;
+        if (!Monitor.TryEnter(_tickLock)) return;
         try
         {
-            foreach (var p in Process.GetProcesses())
+            // While a session is active, check the tracked PID every 2s (~1 µs Win32 call, zero snapshot overhead)
+            // so game exit reverts promptly instead of waiting 6 seconds!
+            if (IsSessionActive)
             {
-                if (targets.Contains(p.ProcessName, StringComparer.OrdinalIgnoreCase))
+                if (_activePid > 0 && GameOptimizerService.IsProcessAlive(_activePid))
+                    return;
+            }
+            else
+            {
+                // While idle, only enumerate Process.GetProcesses() every 6s (every 3rd 2s tick)
+                _idleScanTick++;
+                if (_idleScanTick != 1 && _idleScanTick % 3 != 0)
+                    return;
+            }
+
+            List<string> targets;
+            lock (_watchedExes) targets = _watchedExes.ToList();
+            if (targets.Count == 0)
+            {
+                if (IsSessionActive) RevertSession();
+                return;
+            }
+
+            Process? matched = null;
+            var allProcs = Array.Empty<Process>();
+            try
+            {
+                allProcs = Process.GetProcesses();
+                foreach (var p in allProcs)
                 {
-                    matched = p;
-                    break;
+                    if (matched == null &&
+                        targets.Contains(p.ProcessName, StringComparer.OrdinalIgnoreCase) &&
+                        GameOptimizerService.IsProcessAlive(p.Id))
+                    {
+                        matched = p;
+                        continue;
+                    }
+                    try { p.Dispose(); } catch { }
                 }
-                p.Dispose();
+            }
+            catch
+            {
+                foreach (var p in allProcs)
+                {
+                    if (!ReferenceEquals(p, matched))
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+            }
+
+            if (matched != null && !IsSessionActive)
+            {
+                EngageSession(matched);
+            }
+            else if (matched == null && IsSessionActive)
+            {
+                RevertSession();
+            }
+            else if (matched != null && IsSessionActive)
+            {
+                _activePid = matched.Id;
+                matched.Dispose();
+            }
+            else
+            {
+                matched?.Dispose();
             }
         }
-        catch { }
-
-        if (matched != null && !IsSessionActive)
+        finally
         {
-            EngageSession(matched);
-        }
-        else if (matched == null && IsSessionActive)
-        {
-            RevertSession();
-        }
-        else
-        {
-            matched?.Dispose();
+            Monitor.Exit(_tickLock);
         }
     }
 
@@ -146,6 +196,7 @@ public sealed class FocusModeService : IDisposable
     {
         _watchedProcess?.Dispose();
         _watchedProcess = proc;
+        _activePid = proc.Id;
         _sessionStartedUtc = DateTime.UtcNow;
         _activeExeName = proc.ProcessName + ".exe";
         _activeGameName = proc.ProcessName;
@@ -296,6 +347,7 @@ public sealed class FocusModeService : IDisposable
         _sessionLogger.StopSession();
         _activeExeName = null;
         _activeGameName = null;
+        _activePid = 0;
         _lastActions.Clear();
 
         if (!string.IsNullOrWhiteSpace(endedGame) && durSec > 0)

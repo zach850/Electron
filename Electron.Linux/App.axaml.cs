@@ -19,8 +19,6 @@ public partial class App : Application
     public LinuxHardwareSpecsService HardwareSpecs { get; private set; } = null!;
     public LinuxPerGameProfileService PerGameProfiles { get; private set; } = null!;
     public LinuxProfileDiffService ProfileDiff { get; private set; } = null!;
-    public LinuxSiliconCalibratorService Calibrator { get; private set; } = null!;
-    public LinuxAutoAbTesterService AutoAb { get; private set; } = null!;
 
     public override void Initialize()
     {
@@ -39,32 +37,11 @@ public partial class App : Application
         HealthAudit = new LinuxHealthAuditService(Gpu, Handheld);
         HardwareSpecs = new LinuxHardwareSpecsService();
         ProfileDiff = new LinuxProfileDiffService(Store.ConfigDirectory);
-        Calibrator = new LinuxSiliconCalibratorService(Gpu, Store, ProfileDiff);
         PerGameProfiles = new LinuxPerGameProfileService(Gpu, Store, appliedId =>
         {
             Store.Settings.ActiveProfileId = appliedId;
             ProfileDiff.NotifyProfileSwitched(appliedId);
         });
-        AutoAb = new LinuxAutoAbTesterService(
-            ProfileDiff,
-            Store,
-            Gpu,
-            profId =>
-            {
-                var r = Gpu.ApplyProfile(profId, Store.Settings.CustomProfiles);
-                if (r.Ok)
-                {
-                    Store.Settings.ActiveProfileId = profId;
-                    ProfileDiff.NotifyProfileSwitched(profId);
-                }
-                return r;
-            },
-            (gameName, winId, _) =>
-            {
-                if (!winId.Equals("stock", StringComparison.OrdinalIgnoreCase))
-                    Store.Settings.PerGameProfiles[gameName] = winId;
-                Store.Save();
-            });
 
         // Sync saved fan curve points (never force fan takeover until user picks a preset or already enabled)
         var savedGpuFan = Store.Settings.GpuFanCurve;

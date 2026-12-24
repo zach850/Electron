@@ -39,8 +39,6 @@ public partial class App : System.Windows.Application
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
     public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
     public ProfileDiffService ProfileDiff { get; private set; } = null!;
-    public SiliconCalibratorService Calibrator { get; private set; } = null!;
-    public AutoAbTesterService AutoAb { get; private set; } = null!;
 
     public ActiveGameInfo? ActiveGame { get; private set; }
     public string OptimizationGoal { get; set; } = "stock"; // stock | quiet-uv | balanced-uv | max-power
@@ -179,28 +177,6 @@ public partial class App : System.Windows.Application
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         ProfileDiff = new ProfileDiffService(Store.DataDirectory);
-        Calibrator = new SiliconCalibratorService(Nvml, Store, ProfileDiff);
-        AutoAb = new AutoAbTesterService(
-            ProfileDiff,
-            Store,
-            Nvml,
-            profId => ApplyUnifiedProfile(profId),
-            (gameName, winId, _) =>
-            {
-                string? exeKey = GameOptimizerService.ResolveExeForGameTitle(gameName, DiscoveredGames, ActiveGame);
-                string key = !string.IsNullOrWhiteSpace(exeKey) ? exeKey : gameName;
-                var oldKeys = Store.Settings.PerGameProfiles.Keys
-                    .Where(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList();
-                foreach (var k in oldKeys) Store.Settings.PerGameProfiles.Remove(k);
-                if (!winId.Equals("stock", StringComparison.OrdinalIgnoreCase))
-                    Store.Settings.PerGameProfiles[key] = winId;
-                Store.Save();
-            },
-            () =>
-            {
-                var drs = NvidiaDrs.ReadStatus();
-                return (drs.LowLatencyEnabled, drs.FrameRateLimitFps, drs.MonitorMaxHz);
-            });
         CrashGuard = new AdaptiveCrashGuardService(
             Store,
             Nvml,
@@ -237,6 +213,7 @@ public partial class App : System.Windows.Application
         FocusMode.GameSessionStarted += game => CrashGuard.NotifyGameLaunched(game);
         FocusMode.GameSessionEnded += (game, profId, profLabel, durSec, abnormal) =>
             CrashGuard.RecordCompletedGameSession(game, profId, profLabel, durSec, abnormal);
+        FocusMode.StateChanged += () => Dispatcher.BeginInvoke(() => PollTelemetryTick(forceGameDetect: true));
 
         CornerHud = new NativeCornerHud();
         FullOverlay = new InGameOverlayWindow(this);
@@ -362,13 +339,13 @@ public partial class App : System.Windows.Application
         }, token);
     }
 
-    private void PollTelemetryTick()
+    private void PollTelemetryTick(bool forceGameDetect = false)
     {
         bool anyUiVisible = (MainWin.IsVisible && MainWin.WindowState != WindowState.Minimized)
                             || CornerHud.IsVisible
                             || FullOverlay.IsVisible;
 
-        if (!anyUiVisible && !SessionLogger.IsRecording && !Calibrator.IsRunning && !AutoAb.IsRunning)
+        if (!forceGameDetect && !anyUiVisible && !SessionLogger.IsRecording)
         {
             // Zero-waste tray mode: only touch NVML/SuperIO every 3s if a custom GPU or PC fan curve is actively driving fans
             if (!Nvml.FanCurve.Enabled && !PcFans.Config.Enabled) return;
@@ -376,19 +353,21 @@ public partial class App : System.Windows.Application
             if (_idleTickCounter % 3 != 0) return;
         }
 
+        // Fast (~1 µs) exit check on tracked game PID so quitting a game clears PLAYING within 1s instead of waiting up to 6s!
+        if (ActiveGame != null && ActiveGame.ProcessId > 0 && !GameOptimizerService.IsProcessAlive(ActiveGame.ProcessId))
+            forceGameDetect = true;
+
         // Ultra-low-overhead gaming mode: when a game is running and no Overlay is visible,
         // poll NVML/NVAPI/CPU every 3 seconds instead of every 1s (cuts NVIDIA RM driver lock IOCTLs by 67%!).
-        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible && !Calibrator.IsRunning && !AutoAb.IsRunning;
+        bool inGameQuietPoll = ActiveGame != null && !CornerHud.IsVisible && !FullOverlay.IsVisible;
         _gameDetectTick++;
-        if (inGameQuietPoll && _gameDetectTick % 3 != 0)
+        if (!forceGameDetect && inGameQuietPoll && _gameDetectTick % 3 != 0)
             return;
 
         var snap = Nvml.Poll(FpsMonitor, ActiveGame?.ExeName, gameActive: ActiveGame != null, lightMode: !anyUiVisible && !PcFans.Config.Enabled);
         LatestTelemetry = snap;
         PcFans.Tick(snap.TempC, snap.CpuTempC, snap.CpuTempAvailable, uiVisible: MainWin.IsFanDisplayVisible);
         SessionLogger.RecordSample(snap, FpsMonitor);
-        Calibrator.Tick(snap);
-        AutoAb.Tick(snap, ActiveGame?.Name ?? FocusMode.ActiveGameName);
         if (snap.FpsCurrent >= 10)
         {
             string? gName = ActiveGame?.Name;
@@ -399,13 +378,20 @@ public partial class App : System.Windows.Application
         }
         CrashGuard.CheckTelemetryForSilentDriverReset(snap);
 
-        // Detect active running game every 6 ticks (cuts Process.GetProcesses OS snapshots in half!)
-        if (_gameDetectTick == 1 || _gameDetectTick % 6 == 0)
+        // Detect active running game every 6 ticks (or immediately on forced refresh / tracked PID exit / 3D fallback drop)
+        bool fallbackDropped = ActiveGame != null && ActiveGame.ProcessId == 0 &&
+            !string.Equals(ActiveGame.ExeName, snap.ActivePresentProcess, StringComparison.OrdinalIgnoreCase);
+        bool gameStateChanged = false;
+        if (forceGameDetect || fallbackDropped || _gameDetectTick == 1 || _gameDetectTick % 6 == 0)
         {
+            var prevGame = ActiveGame;
             ActiveGame = GameOptimizer.DetectRunningGame(
                 DiscoveredGames,
                 Store.Settings.Focus.CustomExes,
                 snap.ActivePresentProcess);
+            gameStateChanged = !string.Equals(prevGame?.Name, ActiveGame?.Name, StringComparison.OrdinalIgnoreCase) ||
+                               !string.Equals(prevGame?.ExeName, ActiveGame?.ExeName, StringComparison.OrdinalIgnoreCase) ||
+                               (prevGame == null) != (ActiveGame == null);
             SyncPresentMonDemand();
         }
         LatestPlan = GameOptimizer.BuildPlan(ActiveGame, snap, OptimizationGoal);
@@ -416,9 +402,9 @@ public partial class App : System.Windows.Application
         if (anyUiVisible)
         {
             // Zero-FPS-loss rule: when a game is running and MainWindow sits open on a 2nd monitor,
-            // only redraw MainWindow every 3s!
+            // only redraw MainWindow every 3s (but always flush immediately on game launch/exit!).
             bool mainVisible = MainWin.IsVisible && MainWin.WindowState != WindowState.Minimized;
-            if (mainVisible && (ActiveGame == null || _gameDetectTick % 3 == 0))
+            if (mainVisible && (ActiveGame == null || gameStateChanged || forceGameDetect || _gameDetectTick % 3 == 0))
             {
                 TelemetryUpdated?.Invoke(snap);
             }
@@ -706,7 +692,7 @@ public partial class App : System.Windows.Application
         if (MainWin.WindowState == WindowState.Minimized)
             MainWin.WindowState = WindowState.Normal;
         BringMainWindowToFront();
-        PollTelemetryTick();
+        PollTelemetryTick(forceGameDetect: true);
     }
 
     private void BringMainWindowToFront()

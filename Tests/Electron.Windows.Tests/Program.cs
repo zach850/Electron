@@ -482,15 +482,11 @@ try
     Assert(sessSvc.ExportCsv(sessCsv).Ok && File.Exists(sessCsv), "SessionLoggerService CSV export succeeded");
 
     // =========================================================================
-    // 6. SILICON CALIBRATOR, ADAPTIVE CRASH GUARD & AUTO-A/B LIFECYCLE
+    // 6. ADAPTIVE CRASH GUARD LIFECYCLE
     // =========================================================================
     string cfgDir = Path.Combine(tmpRoot, "settings");
     var store = new SettingsStore(cfgDir);
     using var nvml = new NvmlService();
-    var calSvc = new SiliconCalibratorService(nvml, store, diffSvc);
-    var calRes = calSvc.TryCalibrateFromExistingTelemetry();
-    Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz > 0 && calRes.KneeVoltageMv > 0,
-        $"SiliconCalibratorService calibrated from empirical V/F knee ({calRes?.SiliconGrade}, +{calRes?.SafeMaxVfOffsetMhz} MHz, Knee={calRes?.KneeVoltageMv} mV)");
 
     // AdaptiveCrashGuardService lifecycle & ceiling reset
     using (var guard = new AdaptiveCrashGuardService(store, nvml, () => "Battlefield 6", _ => { }))
@@ -502,11 +498,6 @@ try
         Assert(store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz == 0,
             "AdaptiveCrashGuardService ResetLearnedCeiling() cleanly clears learned ceiling");
     }
-
-    var autoAb = new AutoAbTesterService(diffSvc, store, nvml, _ => (true, "ok"), (_, _, _) => { });
-    Assert(!autoAb.Start("").Ok && !autoAb.IsRunning, "AutoAbTesterService rejects empty game name cleanly");
-    autoAb.Cancel();
-    Assert(!autoAb.IsRunning, "AutoAbTesterService Cancel() leaves clean idle state");
 
     // =========================================================================
     // 7. SETTINGS STORE CORRUPTION RECOVERY, PROFILES, HUD & FAN CURVE
@@ -761,6 +752,31 @@ try
            diffGpuStore.Settings.PerGameProfiles.TryGetValue("Overwatch.exe", out var owP) && owP == "quiet-uv" &&
            !diffGpuStore.Settings.PerGameProfiles.ContainsKey("bf6.exe"),
         "SettingsStore GPU-mismatch safety guard skips raw V/F offsets while preserving safe presets & fan curves");
+
+    // =========================================================================
+    // 10. LIVE GAME EXIT DETECTION & OVERLAY / CRASH-REPORTER FILTERING
+    // =========================================================================
+    int myPid = Environment.ProcessId;
+    Assert(GameOptimizerService.IsProcessAlive(myPid) && !GameOptimizerService.IsProcessAlive(0) && !GameOptimizerService.IsProcessAlive(int.MaxValue - 1),
+        "GameOptimizerService.IsProcessAlive accurately distinguishes live vs dead/invalid PIDs");
+    Assert(GameOptimizerService.IsIgnoredProcess("CrashReportClient.exe") &&
+           GameOptimizerService.IsIgnoredProcess("GameOverlayUI.exe") &&
+           GameOptimizerService.IsIgnoredProcess("NVIDIA App.exe") &&
+           GameOptimizerService.IsIgnoredProcess("wallpaper64.exe") &&
+           !GameOptimizerService.IsIgnoredProcess("SHProto-Win64-Shipping.exe"),
+        "GameOptimizerService filters desktop overlays & crash reporters while preserving game EXEs");
+    Assert(FpsMonitorService.IsIgnoredDesktopApp("CrashReportClient.exe") &&
+           FpsMonitorService.IsIgnoredDesktopApp("GameOverlayUI.exe") &&
+           FpsMonitorService.IsIgnoredDesktopApp("wallpaper64.exe") &&
+           !FpsMonitorService.IsIgnoredDesktopApp("SHProto-Win64-Shipping.exe"),
+        "FpsMonitorService ignores desktop overlays & crash reporters while tracking game EXEs");
+    var optSvc = new GameOptimizerService();
+    var ghostPresent = optSvc.DetectRunningGame(
+        Array.Empty<DiscoveredGame>(),
+        Array.Empty<string>(),
+        presentMonProcess: "NonExistentExitedGame_99999.exe");
+    Assert(ghostPresent == null,
+        "DetectRunningGame never revives an exited game from a stale PresentMon process name");
 
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;

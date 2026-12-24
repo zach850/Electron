@@ -361,6 +361,14 @@ internal sealed class Program
             pg.SetAssignedProfileId(cp!, "quiet-uv");
             var matched = pg.MatchCmdlineToCustomizedGame("Z:\\home\\user\\.local\\share\\Steam\\steamapps\\common\\Cyberpunk 2077\\bin\\x64\\Cyberpunk2077.exe");
             Assert(matched != null && matched.Name == "Cyberpunk 2077", "Linux per-game watcher matches Proton/Wine game cmdline accurately");
+            var crashIgnored = pg.MatchCmdlineToCustomizedGame("/home/user/.local/share/Steam/steamapps/common/Cyberpunk 2077/Engine/Binaries/Win64/CrashReportClient.exe");
+            var wineServerIgnored = pg.MatchCmdlineToCustomizedGame("/usr/bin/wineserver Cyberpunk 2077");
+            Assert(crashIgnored == null && wineServerIgnored == null,
+                "Linux per-game watcher ignores CrashReportClient & wineserver helpers after game exit");
+            Assert(LinuxPerGameProfileService.IsZombieStat("12345 (SHProto-Win64) Z 1 12345 12345 0 -1") &&
+                   LinuxPerGameProfileService.IsZombieStat("12345 (game (2)) X 1 12345") &&
+                   !LinuxPerGameProfileService.IsZombieStat("12345 (SHProto-Win64) S 1 12345 12345 0 -1"),
+                "Linux zombie/dead /proc/[pid]/stat detector catches Z/X states and allows active S/R processes");
             pg.SetAssignedProfileId(cp!, "custom-deleted-id");
             Assert(pg.GetAssignedProfileId(cp!) == "stock", "Orphaned deleted custom profile safely falls back to Stock");
             pg.SetAssignedProfileId(cp!, "stock"); // clean up store
@@ -708,19 +716,9 @@ internal sealed class Program
             Assert(bfComp is { IsReady: true, ActiveGoal: "competitive" } && bfComp.CustomProposals.FirstOrDefault()?.Tier == "Comp Push",
                 "Linux SOTA Advisor auto-defaults Battlefield 6 to Competitive goal with Comp Push proposal");
 
-            // 14. v1.6–v1.7.2 Linux Engines (Silicon Auto-Calibrator, Auto-A/B Guard, Per-Game Extras, Modular HUD, Corruption Recovery & Fuzz)
+            // 14. v1.6–v1.8 Linux Engines (Per-Game Extras, Modular HUD, Crash Guard v2, Backup Portability, Corruption Recovery & Fuzz)
             string v17CfgDir = Path.Combine(tmp, "v17_cfg");
             var v17Store = new LinuxSettingsStore(v17CfgDir);
-            var calSvc = new LinuxSiliconCalibratorService(gpu, v17Store, diffSvc);
-            var calRes = calSvc.TryCalibrateFromExistingTelemetry();
-            // Note: gpu in selftest is AMD (negative mV undervolt offset, -85..-15 mV)
-            Assert(calRes != null && calRes.IsCalibrated && calRes.SafeMaxVfOffsetMhz <= -15 && calRes.SafeMaxVfOffsetMhz >= -85 && calRes.KneeVoltageMv > 0,
-                $"LinuxSiliconCalibratorService calibrated AMD GPU from empirical knee ({calRes?.SiliconGrade}, {calRes?.SafeMaxVfOffsetMhz} mV, Knee={calRes?.KneeVoltageMv} mV)");
-
-            var autoAb = new LinuxAutoAbTesterService(diffSvc, v17Store, gpu, _ => (true, "ok"), (_, _, _) => { });
-            var badAb = autoAb.Start("");
-            Assert(!badAb.Ok && !autoAb.IsRunning, "LinuxAutoAbTesterService rejects empty game name cleanly");
-            autoAb.Cancel();
 
             Assert(LinuxProfileDiffService.CanonicalizeGameName("bf6") == "Battlefield 6" &&
                    LinuxProfileDiffService.CanonicalizeGameName("cs2") == "Counter-Strike 2",
