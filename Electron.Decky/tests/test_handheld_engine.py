@@ -204,11 +204,6 @@ class TestHandheldEngine(unittest.TestCase):
         diff = self.eng.get_efficiency_diff()
         self.assertIn("+12.0W", diff)
 
-        # MangoHud handheld preset
-        mh = self.eng.apply_mangohud_preset("minimal")
-        self.assertTrue(mh["ok"])
-        self.assertIn("battery_watt", self.mh_conf.read_text())
-
     def test_boot_mid_game_does_not_clobber_manual_tdp(self) -> None:
         """Opening Decky mid-game without a per-game profile must NOT overwrite manual TDP."""
         arm = self.sys_root / "class/firmware-attributes/asus-armoury/attributes"
@@ -401,12 +396,10 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual((self.sys_root / "devices/system/cpu/smt/control").read_text().strip(), "off")
         self.assertFalse(self.eng.get_state()["smtEnabled"])
 
-        # 2. CPU Max Clock Cap & Governor
+        # 2. CPU Max Clock Cap
         self.assertTrue(self.eng.set_cpu_max_clock(3200)["ok"])
         self.assertEqual((self.sys_root / "devices/system/cpu/cpu0/cpufreq/scaling_max_freq").read_text().strip(), "3200000")
         self.assertEqual(self.eng.get_state()["cpuMaxClockMhz"], 3200)
-        self.assertTrue(self.eng.set_cpu_governor("performance")["ok"])
-        self.assertEqual((self.sys_root / "devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text().strip(), "performance")
 
         # 3. 4-zone packed 24-bit Joystick RGB (Static, Thermal, Off)
         rgb_dir = self.sys_root / "class/leds/ally:rgb:joystick_rings"
@@ -448,14 +441,48 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual((self.sys_root / "class/hwmon/hwmon11/pwm1_enable").read_text().strip(), "1")
         self.assertEqual((self.sys_root / "class/power_supply/BAT0/charge_control_end_threshold").read_text().strip(), "80")
 
-        # 6. MangoHud "off" + savedPerGameProfiles delete + clear efficiency slots
-        self.assertTrue(self.eng.apply_mangohud_preset("off")["ok"])
-        self.assertIn("no_display", self.mh_conf.read_text())
-        self.assertEqual(self.eng.get_state()["mangoPreset"], "off")
+        # 6. savedPerGameProfiles delete + clear efficiency slots
         self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 1)
         self.assertTrue(self.eng.delete_per_game_profile("1091500")["ok"])
         self.assertEqual(len(self.eng.get_state()["savedPerGameProfiles"]), 0)
         self.assertTrue(self.eng.clear_efficiency_slots()["ok"])
+
+        # 7. Single-writer electron-daemon Unix socket bridge test
+        import socket as pysock
+        import threading
+
+        sock_path = str(self.base / "mock-electrond.sock")
+        received_cmds = []
+        srv = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+        srv.settimeout(2.0)
+
+        def mock_daemon() -> None:
+            for _ in range(3):
+                try:
+                    conn, _ = srv.accept()
+                except Exception:
+                    break
+                with conn:
+                    req = json.loads(conn.recv(4096).decode().strip())
+                    received_cmds.append(req["Cmd"])
+                    conn.sendall((json.dumps({"Ok": True, "Message": f"daemon:{req['Cmd']}"}) + "\n").encode())
+
+        dt = threading.Thread(target=mock_daemon)
+        dt.start()
+        try:
+            d_eng = HandheldEngine(sys_root=str(self.sys_root), config_dir=str(self.base / "d-cfg"), daemon_socket_override=sock_path)
+            self.assertTrue(d_eng._is_daemon_available(force=True))
+            r_tdp = d_eng.set_tdp(19, 24, 29)
+            self.assertTrue(r_tdp["ok"])
+            r_smt = d_eng.set_smt(False)
+            self.assertTrue(r_smt["ok"])
+            self.assertIn("hh_set_tdp", received_cmds)
+            self.assertIn("hh_set_smt", received_cmds)
+        finally:
+            dt.join(timeout=3)
+            srv.close()
 
     def test_stress_chaos_and_regression_guards(self) -> None:
         """Stress test for all regression bugs: RGB system mode, AutoTDP manual override, OD_SCLK resume, desktop sync & 600-op chaos fuzz."""
@@ -588,7 +615,7 @@ class TestHandheldEngine(unittest.TestCase):
                 elif op == 3:
                     self.eng.set_cpu_max_clock(rng.choice([0, -500, 1200, 2800, 4900, 9999]))
                 elif op == 4:
-                    self.eng.set_cpu_governor(rng.choice(["powersave", "performance", "nonexistent", ""]))
+                    self.eng.set_cpu_epp(rng.choice(["power", "balance_power", "balance_performance", "performance"]))
                 elif op == 5:
                     self.eng.set_gpu_clock(rng.choice([0, 600, 1400, 2200]), rng.choice([0, 1400, 2400, 9999]))
                 elif op == 6:
@@ -611,7 +638,7 @@ class TestHandheldEngine(unittest.TestCase):
                 elif op == 11:
                     self.eng.copy_slot_profile(rng.choice(["bat_to_ac", "ac_to_bat", "bad"]))
                 elif op == 12:
-                    self.eng.apply_mangohud_preset(rng.choice(["off", "minimal", "compact", "full", "weird"]))
+                    self.eng.clear_efficiency_slots()
                 elif op == 13:
                     self.eng.set_charge_limit(rng.choice([10, 60, 80, 90, 100, 150]))
                 else:

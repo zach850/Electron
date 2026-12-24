@@ -10,7 +10,7 @@ import {
   ToggleField,
   staticClasses,
 } from "@decky/ui";
-import { FaBolt, FaSlidersH, FaChartLine, FaCog } from "react-icons/fa";
+import { FaBolt, FaSlidersH, FaCog } from "react-icons/fa";
 
 interface PresetDef {
   id: string;
@@ -85,6 +85,7 @@ interface HandheldState {
   isHandheld: boolean;
   deviceName: string;
   backend: string;
+  daemonConnected: boolean;
   supportsTdp: boolean;
   splW: number;
   spptW: number;
@@ -114,14 +115,11 @@ interface HandheldState {
   gpuMinRangeMhz: number;
   gpuMaxRangeMhz: number;
   gpuClockMode: string;
-  gpuLockedMinMhz: number;
   gpuLockedMaxMhz: number;
   vramUsedMb: number;
   vramTotalMb: number;
   cpuBoost: boolean;
   cpuEpp: string;
-  cpuGovernor: string;
-  availableGovernors: string[];
   smtSupported: boolean;
   smtEnabled: boolean;
   cpuThreadsTotal: number;
@@ -148,7 +146,6 @@ interface HandheldState {
   tdpGuard: boolean;
   resumeReapply: boolean;
   resumeCount: number;
-  mangoPreset: string;
   activeGameId: string | null;
   activeGameName: string;
   perGameEnabled: boolean;
@@ -172,8 +169,7 @@ interface ActionResult {
   switched?: boolean;
 }
 
-type TabId = "power" | "tune" | "lab" | "gear";
-type GpuMode = "auto" | "fixed" | "range";
+type TabId = "power" | "tune" | "gear";
 
 const getState = callable<[], HandheldState>("get_state");
 const applyPreset = callable<[preset_id: string], ActionResult>("apply_preset");
@@ -182,7 +178,6 @@ const setFanPreset = callable<[preset: string], ActionResult>("set_fan_preset");
 const setCpuBoost = callable<[enabled: boolean], ActionResult>("set_cpu_boost");
 const setSmt = callable<[enabled: boolean], ActionResult>("set_smt");
 const setCpuMaxClock = callable<[max_mhz: number], ActionResult>("set_cpu_max_clock");
-const setCpuGovernor = callable<[governor: string], ActionResult>("set_cpu_governor");
 const setCpuEpp = callable<[epp: string], ActionResult>("set_cpu_epp");
 const setGpuClock = callable<[min_mhz: number, max_mhz: number], ActionResult>("set_gpu_clock");
 const setChargeLimit = callable<[pct: number], ActionResult>("set_charge_limit");
@@ -201,7 +196,6 @@ const deletePerGameProfile = callable<[app_id: string], ActionResult>("delete_pe
 const startEffSlot = callable<[slot: string, label?: string], ActionResult>("start_efficiency_slot");
 const stopEffSlot = callable<[], ActionResult>("stop_efficiency_slot");
 const clearEffSlots = callable<[], ActionResult>("clear_efficiency_slots");
-const applyMangoHudPreset = callable<[preset: string], ActionResult>("apply_mangohud_preset");
 const setAutoTdp = callable<[enabled: boolean, target_fps?: number, min_w?: number, max_w?: number], ActionResult>("set_auto_tdp");
 const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
 const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
@@ -214,13 +208,6 @@ const EPP_PILLS = [
   { id: "balance_power", label: "Bal Pwr" },
   { id: "balance_performance", label: "Bal Perf" },
   { id: "performance", label: "Perf" },
-];
-
-const MANGO_PILLS = [
-  { id: "off", label: "Off" },
-  { id: "minimal", label: "Mini" },
-  { id: "compact", label: "Card" },
-  { id: "full", label: "Full" },
 ];
 
 const RGB_MODES = [
@@ -248,7 +235,6 @@ const PRESET_ACCENTS: Record<string, { color: string; sub: string }> = {
   turbo: { color: "#F59E0B", sub: "Unchained" },
 };
 
-// High-specificity focus & layout guardrails paired with inline styles so Steam CSS modules can never cause tile bleed
 const QAM_STYLES = `
 .el-root {
   width: 100%;
@@ -366,10 +352,10 @@ function TileBtn({
         width: "100%",
         maxWidth: "100%",
         margin: 0,
-        padding: compact ? "4px 2px" : tall ? "5px 4px" : "6px 4px",
+        padding: compact ? "5px 4px" : tall ? "5px 4px" : "6px 4px",
         minHeight: tall ? "40px" : compact ? "32px" : "28px",
         lineHeight: 1.18,
-        fontSize: compact ? "10px" : "11px",
+        fontSize: compact ? "10.5px" : "11px",
         fontWeight: active || variant === "warn" ? 700 : 500,
         overflow: "hidden",
         textOverflow: "ellipsis",
@@ -379,10 +365,10 @@ function TileBtn({
         background: bg,
         color: fg,
         display: "flex",
-        flexDirection: "column",
+        flexDirection: compact ? "row" : "column",
         alignItems: "center",
         justifyContent: "center",
-        gap: "1px",
+        gap: compact ? "4px" : "1px",
         boxSizing: "border-box",
         ...style,
       }}
@@ -491,6 +477,7 @@ function Content() {
   const [st, setSt] = useState<HandheldState | null>(null);
   const [tab, setTab] = useState<TabId>("power");
   const [showAdvancedTdp, setShowAdvancedTdp] = useState(false);
+  const [showAbLab, setShowAbLab] = useState(false);
 
   const [splDraft, setSplDraft] = useState<number>(17);
   const [spptDraft, setSpptDraft] = useState<number>(22);
@@ -498,15 +485,12 @@ function Content() {
   const [autoMinDraft, setAutoMinDraft] = useState<number>(8);
   const [autoMaxDraft, setAutoMaxDraft] = useState<number>(25);
   const [cpuCapDraft, setCpuCapDraft] = useState<number>(3200);
-  const [gpuMode, setGpuMode] = useState<GpuMode>("auto");
-  const [gpuMinDraft, setGpuMinDraft] = useState<number>(1200);
-  const [gpuMaxDraft, setGpuMaxDraft] = useState<number>(1800);
+  const [gpuPinDraft, setGpuPinDraft] = useState<number>(1600);
   const [rgbBrightDraft, setRgbBrightDraft] = useState<number>(50);
   const [statusFlash, setStatusFlash] = useState<string>("");
 
   const mountedRef = useRef<boolean>(true);
   const slidingUntilRef = useRef<number>(0);
-  const gpuModeIntentRef = useRef<GpuMode | null>(null);
   const lastErrToastRef = useRef<{ msg: string; ts: number }>({ msg: "", ts: 0 });
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tdpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -530,16 +514,7 @@ function Content() {
         }
         if (next.cpuMaxClockMhz > 0) setCpuCapDraft(next.cpuMaxClockMhz);
         if (next.gpuClockMode === "manual" && next.gpuLockedMaxMhz > 0) {
-          setGpuMinDraft(next.gpuLockedMinMhz || next.gpuLockedMaxMhz);
-          setGpuMaxDraft(next.gpuLockedMaxMhz);
-          if (gpuModeIntentRef.current === "range") {
-            setGpuMode("range");
-          } else {
-            setGpuMode(next.gpuLockedMinMhz === next.gpuLockedMaxMhz ? "fixed" : "range");
-          }
-        } else {
-          gpuModeIntentRef.current = null;
-          setGpuMode("auto");
+          setGpuPinDraft(next.gpuLockedMaxMhz);
         }
         if (next.rgb) setRgbBrightDraft(next.rgb.brightnessPct);
       }
@@ -591,14 +566,13 @@ function Content() {
     }, 220);
   };
 
-  const scheduleGpuWrite = (lo: number, hi: number) => {
-    if (lo === gpuMinDraft && hi === gpuMaxDraft) return;
+  const scheduleGpuPin = (mhz: number) => {
+    if (mhz === gpuPinDraft) return;
     slidingUntilRef.current = Date.now() + 900;
-    setGpuMinDraft(lo);
-    setGpuMaxDraft(hi);
+    setGpuPinDraft(mhz);
     if (gpuTimerRef.current) clearTimeout(gpuTimerRef.current);
     gpuTimerRef.current = setTimeout(async () => {
-      await setGpuClock(lo, hi);
+      await setGpuClock(mhz, mhz);
       refresh(true);
     }, 220);
   };
@@ -628,17 +602,12 @@ function Content() {
   const notify = (res: ActionResult) => {
     if (res?.message) {
       if (!res.ok) {
-        // Only pop a Steam toast on real errors, rate-limited so it can never spam
         const now = Date.now();
         if (lastErrToastRef.current.msg !== res.message || now - lastErrToastRef.current.ts > 10000) {
           lastErrToastRef.current = { msg: res.message, ts: now };
-          toaster.toast({
-            title: "Electron Error",
-            body: res.message,
-          });
+          toaster.toast({ title: "Electron Error", body: res.message });
         }
       } else {
-        // Silent inline confirmation in the HUD card — zero Steam popup/sound spam
         setStatusFlash(res.message);
         if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
         statusTimerRef.current = setTimeout(() => {
@@ -677,12 +646,13 @@ function Content() {
   const cpuSliderMax = Math.max(cpuSliderMin + 100, st.cpuMaxRangeMhz);
   const gpuSliderMin = st.gpuMinRangeMhz;
   const gpuSliderMax = Math.max(gpuSliderMin + 100, st.gpuMaxRangeMhz);
+  const gpuPinned = st.gpuClockMode === "manual" && st.gpuLockedMaxMhz > 0;
 
   return (
     <div className="el-root">
       <style>{QAM_STYLES}</style>
 
-      {/* Pinned Compact Telemetry Header + 4-Tab Bar */}
+      {/* Pinned Compact Telemetry Header + 3-Tab Bar */}
       <PanelSection>
         <PanelSectionRow>
           <div style={CARD_STYLE}>
@@ -718,14 +688,7 @@ function Content() {
               </span>
             </div>
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-                gap: "4px",
-                width: "100%",
-              }}
-            >
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "4px", width: "100%" }}>
               <div style={KPI_STYLE}>
                 <div style={{ fontSize: "8.5px", color: "#64748B", textTransform: "uppercase" }}>APU</div>
                 <div style={{ fontSize: "11px", fontWeight: 700, color: "#22D3EE", whiteSpace: "nowrap" }}>{st.apuPowerW.toFixed(1)}W</div>
@@ -824,9 +787,9 @@ function Content() {
           </PanelSectionRow>
         )}
 
-        {/* 4-Tab Segmented Navigation */}
+        {/* 3-Tab Segmented Navigation */}
         <PanelSectionRow>
-          <TileGrid cols={4}>
+          <TileGrid cols={3}>
             <TileBtn compact active={tab === "power"} onClick={() => setTab("power")}>
               <FaBolt size={10} />
               <span>Power</span>
@@ -834,10 +797,6 @@ function Content() {
             <TileBtn compact active={tab === "tune"} onClick={() => setTab("tune")}>
               <FaSlidersH size={10} />
               <span>Tune</span>
-            </TileBtn>
-            <TileBtn compact active={tab === "lab"} onClick={() => setTab("lab")}>
-              <FaChartLine size={10} />
-              <span>Lab</span>
             </TileBtn>
             <TileBtn compact active={tab === "gear"} onClick={() => setTab("gear")}>
               <FaCog size={10} />
@@ -1019,7 +978,7 @@ function Content() {
         </>
       )}
 
-      {/* ==================== TAB 2: TUNE (FANS, CPU, SMT, GPU) ==================== */}
+      {/* ==================== TAB 2: TUNE (EC FANS, CPU, SMT, GPU) ==================== */}
       {tab === "tune" && (
         <>
           {st.supportsEcFans && (
@@ -1149,29 +1108,9 @@ function Content() {
                 </TileGrid>
               </div>
             </PanelSectionRow>
-
-            {st.availableGovernors?.length > 1 && (
-              <PanelSectionRow>
-                <div style={{ width: "100%" }}>
-                  <div style={{ fontSize: "10.5px", color: "#94A3B8", marginBottom: "4px" }}>CPU Governor</div>
-                  <TileGrid cols={2}>
-                    {st.availableGovernors.slice(0, 4).map((gov) => (
-                      <TileBtn
-                        key={gov}
-                        active={st.cpuGovernor === gov}
-                        accentColor="#34D399"
-                        onClick={async () => notify(await setCpuGovernor(gov))}
-                      >
-                        {gov}
-                      </TileBtn>
-                    ))}
-                  </TileGrid>
-                </div>
-              </PanelSectionRow>
-            )}
           </PanelSection>
 
-          <PanelSection title="GPU Clock Control">
+          <PanelSection title="GPU Clock">
             <PanelSectionRow>
               <div style={{ width: "100%" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>
@@ -1180,222 +1119,52 @@ function Content() {
                     <span>VRAM {(st.vramUsedMb / 1024).toFixed(1)}/{(st.vramTotalMb / 1024).toFixed(0)}G</span>
                   )}
                 </div>
-                <TileGrid cols={3}>
-                  {(["auto", "fixed", "range"] as GpuMode[]).map((m) => (
-                    <TileBtn
-                      key={m}
-                      active={gpuMode === m}
-                      onClick={async () => {
-                        setGpuMode(m);
-                        if (m === "auto") {
-                          gpuModeIntentRef.current = null;
-                          notify(await setGpuClock(0, 0));
-                        } else if (m === "fixed") {
-                          gpuModeIntentRef.current = "fixed";
-                          const clk = clampVal(gpuMaxDraft, gpuSliderMin, gpuSliderMax);
-                          notify(await setGpuClock(clk, clk));
-                        } else {
-                          gpuModeIntentRef.current = "range";
-                          const hi = clampVal(Math.max(gpuMaxDraft, gpuSliderMin + 200), gpuSliderMin + 100, gpuSliderMax);
-                          const lo = clampVal(Math.min(gpuMinDraft, hi - 200), gpuSliderMin, hi - 100);
-                          setGpuMinDraft(lo);
-                          setGpuMaxDraft(hi);
-                          notify(await setGpuClock(lo, hi));
-                        }
-                      }}
-                    >
-                      {m === "auto" ? "Auto" : m === "fixed" ? "Fixed" : "Range"}
-                    </TileBtn>
-                  ))}
+                <TileGrid cols={2}>
+                  <TileBtn active={!gpuPinned} onClick={async () => notify(await setGpuClock(0, 0))}>
+                    Dynamic Auto
+                  </TileBtn>
+                  <TileBtn
+                    active={gpuPinned}
+                    onClick={async () => {
+                      const clk = clampVal(gpuPinDraft, gpuSliderMin, gpuSliderMax);
+                      notify(await setGpuClock(clk, clk));
+                    }}
+                  >
+                    Fixed ({gpuPinDraft} MHz)
+                  </TileBtn>
                 </TileGrid>
               </div>
             </PanelSectionRow>
 
-            {gpuMode === "fixed" && (
+            {gpuPinned && (
               <PanelSectionRow>
                 <SliderField
-                  label={`Fixed GPU Clock: ${gpuMaxDraft} MHz`}
-                  value={clampVal(gpuMaxDraft, gpuSliderMin, gpuSliderMax)}
+                  label={`GPU Clock Pin: ${gpuPinDraft} MHz`}
+                  value={clampVal(gpuPinDraft, gpuSliderMin, gpuSliderMax)}
                   min={gpuSliderMin}
                   max={gpuSliderMax}
                   step={100}
                   showValue={false}
-                  onChange={(v) => scheduleGpuWrite(v, v)}
+                  onChange={(v) => scheduleGpuPin(v)}
                 />
               </PanelSectionRow>
             )}
-
-            {gpuMode === "range" && (
-              <>
-                <PanelSectionRow>
-                  <SliderField
-                    label={`GPU Min: ${gpuMinDraft} MHz`}
-                    value={clampVal(gpuMinDraft, gpuSliderMin, Math.max(gpuSliderMin + 100, gpuMaxDraft))}
-                    min={gpuSliderMin}
-                    max={Math.max(gpuSliderMin + 100, Math.min(gpuSliderMax, gpuMaxDraft))}
-                    step={100}
-                    showValue={false}
-                    onChange={(v) => scheduleGpuWrite(v, Math.max(v, gpuMaxDraft))}
-                  />
-                </PanelSectionRow>
-                <PanelSectionRow>
-                  <SliderField
-                    label={`GPU Max: ${gpuMaxDraft} MHz`}
-                    value={clampVal(gpuMaxDraft, Math.min(gpuSliderMax - 100, Math.max(gpuSliderMin, gpuMinDraft)), gpuSliderMax)}
-                    min={Math.min(gpuSliderMax - 100, Math.max(gpuSliderMin, gpuMinDraft))}
-                    max={gpuSliderMax}
-                    step={100}
-                    showValue={false}
-                    onChange={(v) => scheduleGpuWrite(Math.min(v, gpuMinDraft), v)}
-                  />
-                </PanelSectionRow>
-              </>
-            )}
           </PanelSection>
         </>
       )}
 
-      {/* ==================== TAB 3: LAB (FPS/W A/B DIFF & OVERLAY) ==================== */}
-      {tab === "lab" && (
-        <>
-          <PanelSection title="Live Efficiency Telemetry">
-            <PanelSectionRow>
-              <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#CBD5E1", lineHeight: 1.55 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-                  <span>Frametime / FPS</span>
-                  <strong style={{ color: st.frametime?.available ? "#34D399" : "#64748B", whiteSpace: "nowrap" }}>
-                    {st.frametime?.available
-                      ? `${st.frametime.fps.toFixed(0)} FPS • ${st.frametime.frametimeMs.toFixed(1)}ms`
-                      : "Waiting for game"}
-                  </strong>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-                  <span>1% Low / Efficiency</span>
-                  <strong style={{ color: "#22D3EE", whiteSpace: "nowrap" }}>
-                    {st.frametime?.available
-                      ? `${st.frametime.low1Fps.toFixed(0)} FPS • ${st.frametime.fpsPerWatt.toFixed(2)} FPS/W`
-                      : "--"}
-                  </strong>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-                  <span>Battery Health</span>
-                  <strong style={{ whiteSpace: "nowrap" }}>
-                    {st.batteryHealthPct.toFixed(1)}% ({st.energyFullWh.toFixed(1)}Wh{st.batteryCycles > 0 ? ` · ${st.batteryCycles}c` : ""})
-                  </strong>
-                </div>
-                {st.vramTotalMb > 0 && (
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-                    <span>VRAM Used</span>
-                    <strong style={{ color: "#A78BFA", whiteSpace: "nowrap" }}>
-                      {(st.vramUsedMb / 1024).toFixed(2)} / {(st.vramTotalMb / 1024).toFixed(1)} GB
-                    </strong>
-                  </div>
-                )}
-              </div>
-            </PanelSectionRow>
-          </PanelSection>
-
-          <PanelSection title="A/B FPS/Watt Diff">
-            <PanelSectionRow>
-              <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#E2E8F0", lineHeight: 1.4 }}>
-                {st.efficiency.diffSummary}
-              </div>
-            </PanelSectionRow>
-
-            {(st.efficiency.slotA || st.efficiency.slotB) && (
-              <PanelSectionRow>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "5px", width: "100%" }}>
-                  <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
-                    <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#34D399", textTransform: "uppercase" }}>
-                      Slot A {st.efficiency.slotA ? `(${st.efficiency.slotA.label})` : ""}
-                    </div>
-                    {st.efficiency.slotA ? (
-                      <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
-                        {st.efficiency.slotA.fpsSamples > 0 && (
-                          <div><strong>{st.efficiency.slotA.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotA.fpsPerWatt.toFixed(2)}/W</div>
-                        )}
-                        <div>{st.efficiency.slotA.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotA.estBatteryMinutes)}</div>
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
-                    )}
-                  </div>
-
-                  <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
-                    <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#22D3EE", textTransform: "uppercase" }}>
-                      Slot B {st.efficiency.slotB ? `(${st.efficiency.slotB.label})` : ""}
-                    </div>
-                    {st.efficiency.slotB ? (
-                      <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
-                        {st.efficiency.slotB.fpsSamples > 0 && (
-                          <div><strong>{st.efficiency.slotB.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotB.fpsPerWatt.toFixed(2)}/W</div>
-                        )}
-                        <div>{st.efficiency.slotB.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotB.estBatteryMinutes)}</div>
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
-                    )}
-                  </div>
-                </div>
-              </PanelSectionRow>
-            )}
-
-            <PanelSectionRow>
-              <TileGrid cols={3}>
-                <TileBtn
-                  active={st.efficiency.recordingSlot === "A"}
-                  accentColor="#34D399"
-                  onClick={async () => notify(await startEffSlot("A", `${st.splW}W`))}
-                >
-                  {st.efficiency.recordingSlot === "A" ? "● Rec A" : "Rec A"}
-                </TileBtn>
-                <TileBtn
-                  active={st.efficiency.recordingSlot === "B"}
-                  onClick={async () => notify(await startEffSlot("B", `${st.splW}W`))}
-                >
-                  {st.efficiency.recordingSlot === "B" ? "● Rec B" : "Rec B"}
-                </TileBtn>
-                {st.efficiency.recordingSlot ? (
-                  <TileBtn variant="warn" onClick={async () => notify(await stopEffSlot())}>
-                    Stop
-                  </TileBtn>
-                ) : (
-                  <TileBtn onClick={async () => notify(await clearEffSlots())}>
-                    Clear
-                  </TileBtn>
-                )}
-              </TileGrid>
-            </PanelSectionRow>
-          </PanelSection>
-
-          <PanelSection title="MangoHud Overlay Preset">
-            <PanelSectionRow>
-              <TileGrid cols={4}>
-                {MANGO_PILLS.map((m) => (
-                  <TileBtn
-                    key={m.id}
-                    active={st.mangoPreset === m.id}
-                    onClick={async () => notify(await applyMangoHudPreset(m.id))}
-                  >
-                    {m.label}
-                  </TileBtn>
-                ))}
-              </TileGrid>
-            </PanelSectionRow>
-          </PanelSection>
-        </>
-      )}
-
-      {/* ==================== TAB 4: GEAR (CARE, RGB, GUARDS, PROFILES) ==================== */}
+      {/* ==================== TAB 3: GEAR (CARE, RGB, GUARDS, A/B, PROFILES) ==================== */}
       {tab === "gear" && (
         <>
           {st.supportsChargeLimit && (
-            <PanelSection title="Battery Care Limit">
+            <PanelSection title="Battery Care">
               <PanelSectionRow>
                 <div style={{ width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: "10px", color: "#94A3B8", marginBottom: "5px" }}>
-                    <span>Max Charge: <strong style={{ color: "#34D399" }}>{st.chargeLimitPct}%</strong></span>
-                    <span>{st.batteryBypass ? "⚡ Bypass Active" : st.batteryStatus}</span>
+                    <span>
+                      Max: <strong style={{ color: "#34D399" }}>{st.chargeLimitPct}%</strong> · Health {st.batteryHealthPct.toFixed(0)}%
+                    </span>
+                    <span>{st.batteryBypass ? "⚡ Bypass" : st.batteryStatus}</span>
                   </div>
                   <TileGrid cols={4}>
                     {CHARGE_LIMIT_PILLS.map((pct) => (
@@ -1525,6 +1294,8 @@ function Content() {
                 description={
                   st.tdpGuard && st.conflicts?.guardEnforcements > 0
                     ? `Active • Blocked ${st.conflicts.guardEnforcements} overwrites`
+                    : st.daemonConnected
+                    ? "Synced via electron-daemon (single writer)"
                     : st.conflicts?.detectedDaemons?.length
                     ? `Detected: ${st.conflicts.detectedDaemons.join(", ")}`
                     : "Re-applies TDP if Steam/PowerStation changes it"
@@ -1576,6 +1347,92 @@ function Content() {
             )}
           </PanelSection>
 
+          <PanelSection title="A/B Efficiency Bench">
+            <PanelSectionRow>
+              <ToggleField
+                label="Show A/B FPS/Watt Diff"
+                description={st.efficiency.recordingSlot ? `Recording Slot ${st.efficiency.recordingSlot}...` : "Optional live A vs B wattage & FPS benchmark"}
+                checked={showAbLab || Boolean(st.efficiency.recordingSlot)}
+                onChange={setShowAbLab}
+              />
+            </PanelSectionRow>
+
+            {(showAbLab || Boolean(st.efficiency.recordingSlot)) && (
+              <>
+                <PanelSectionRow>
+                  <div style={{ ...CARD_STYLE, fontSize: "10.5px", color: "#E2E8F0", lineHeight: 1.4 }}>
+                    {st.efficiency.diffSummary}
+                  </div>
+                </PanelSectionRow>
+
+                {(st.efficiency.slotA || st.efficiency.slotB) && (
+                  <PanelSectionRow>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "5px", width: "100%" }}>
+                      <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
+                        <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#34D399", textTransform: "uppercase" }}>
+                          Slot A {st.efficiency.slotA ? `(${st.efficiency.slotA.label})` : ""}
+                        </div>
+                        {st.efficiency.slotA ? (
+                          <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
+                            {st.efficiency.slotA.fpsSamples > 0 && (
+                              <div><strong>{st.efficiency.slotA.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotA.fpsPerWatt.toFixed(2)}/W</div>
+                            )}
+                            <div>{st.efficiency.slotA.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotA.estBatteryMinutes)}</div>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
+                        )}
+                      </div>
+
+                      <div style={{ ...KPI_STYLE, textAlign: "left", padding: "6px 7px" }}>
+                        <div style={{ fontSize: "8.5px", fontWeight: 700, color: "#22D3EE", textTransform: "uppercase" }}>
+                          Slot B {st.efficiency.slotB ? `(${st.efficiency.slotB.label})` : ""}
+                        </div>
+                        {st.efficiency.slotB ? (
+                          <div style={{ fontSize: "10px", color: "#E2E8F0", lineHeight: 1.4, marginTop: "2px" }}>
+                            {st.efficiency.slotB.fpsSamples > 0 && (
+                              <div><strong>{st.efficiency.slotB.avgFps.toFixed(0)} FPS</strong> · {st.efficiency.slotB.fpsPerWatt.toFixed(2)}/W</div>
+                            )}
+                            <div>{st.efficiency.slotB.avgSystemW.toFixed(1)}W · {fmtRuntime(st.efficiency.slotB.estBatteryMinutes)}</div>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: "10px", color: "#64748B", marginTop: "2px" }}>Empty</div>
+                        )}
+                      </div>
+                    </div>
+                  </PanelSectionRow>
+                )}
+
+                <PanelSectionRow>
+                  <TileGrid cols={3}>
+                    <TileBtn
+                      active={st.efficiency.recordingSlot === "A"}
+                      accentColor="#34D399"
+                      onClick={async () => notify(await startEffSlot("A", `${st.splW}W`))}
+                    >
+                      {st.efficiency.recordingSlot === "A" ? "● Rec A" : "Rec A"}
+                    </TileBtn>
+                    <TileBtn
+                      active={st.efficiency.recordingSlot === "B"}
+                      onClick={async () => notify(await startEffSlot("B", `${st.splW}W`))}
+                    >
+                      {st.efficiency.recordingSlot === "B" ? "● Rec B" : "Rec B"}
+                    </TileBtn>
+                    {st.efficiency.recordingSlot ? (
+                      <TileBtn variant="warn" onClick={async () => notify(await stopEffSlot())}>
+                        Stop
+                      </TileBtn>
+                    ) : (
+                      <TileBtn onClick={async () => notify(await clearEffSlots())}>
+                        Clear
+                      </TileBtn>
+                    )}
+                  </TileGrid>
+                </PanelSectionRow>
+              </>
+            )}
+          </PanelSection>
+
           {st.savedPerGameProfiles?.length > 0 && (
             <PanelSection title={`Saved Game Profiles (${st.savedPerGameProfiles.length})`}>
               {st.savedPerGameProfiles.map((g) => (
@@ -1606,7 +1463,6 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Background Steam app change watcher while Gaming Mode is open
   let lastAppId: string | null = null;
   const appTimer = setInterval(() => {
     const cur = getRunningSteamApp();
@@ -1616,7 +1472,6 @@ export default definePlugin(() => {
     }
   }, 2500);
 
-  // Hook SteamOS / Bazzite wake-from-suspend so EC fan curves & TDP never reset after sleep
   let resumeSub: { unregister?: () => void } | null = null;
   try {
     const sc = (window as unknown as { SteamClient?: { System?: { RegisterForOnResumeFromSuspend?: (cb: () => void) => { unregister?: () => void } } } }).SteamClient;

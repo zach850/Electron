@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using ElectronLinux.Models;
+using ElectronShared;
 
 namespace ElectronLinux.Services;
 
@@ -217,26 +218,6 @@ public sealed class LinuxProfileDiffService
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private static readonly string[] PreferredOrder = { "stock", "quiet-uv", "balanced-uv", "max-power" };
 
-    private static readonly Dictionary<string, string> KnownGameAliases = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["bf6"] = "Battlefield 6",
-        ["bf2042"] = "Battlefield 2042",
-        ["cs2"] = "Counter-Strike 2",
-        ["cod"] = "Call of Duty",
-        ["overwatch"] = "Overwatch 2",
-        ["r5apex"] = "Apex Legends",
-        ["r5apex_dx12"] = "Apex Legends",
-        ["discovery"] = "THE FINALS",
-        ["discovery-d"] = "THE FINALS",
-        ["cyberpunk2077"] = "Cyberpunk 2077",
-        ["eldenring"] = "Elden Ring",
-        ["rdr2"] = "Red Dead Redemption 2",
-        ["bg3"] = "Baldur's Gate 3",
-        ["bg3_dx11"] = "Baldur's Gate 3",
-        ["helldivers2"] = "Helldivers 2",
-        ["dota2"] = "Dota 2",
-    };
-
     private readonly string _savePath;
     private readonly object _lock = new();
     private ProfileDiffStore _store = new();
@@ -255,13 +236,8 @@ public sealed class LinuxProfileDiffService
         Load();
     }
 
-    public static string CanonicalizeGameName(string? gameName)
-    {
-        if (string.IsNullOrWhiteSpace(gameName)) return "";
-        string clean = CustomGpuProfile.NormalizeGameToken(gameName);
-        if (string.IsNullOrWhiteSpace(clean)) return "";
-        return KnownGameAliases.TryGetValue(clean, out var title) ? title : clean;
-    }
+    public static string CanonicalizeGameName(string? gameName) =>
+        ProfileDiffMath.CanonicalizeAlias(CustomGpuProfile.NormalizeGameToken(gameName ?? ""));
 
     public void NotifyProfileSwitched(string profileId)
     {
@@ -676,48 +652,21 @@ public sealed class LinuxProfileDiffService
             var bins = gameSet.EmpiricalVfBins
                 .Where(b => b.Samples >= 3 && b.AvgWatts > 10 && b.AvgBaseClockMhz >= 500)
                 .OrderBy(b => b.AvgVoltageMv > 0 ? b.AvgVoltageMv : b.AvgWatts)
+                .Select(b => new ProfileDiffMath.VfBinPoint(b.AvgVoltageMv, b.AvgBaseClockMhz, b.AvgWatts))
                 .ToList();
 
-            if (bins.Count < 3) return null;
-
-            double minW = bins.Min(b => b.AvgWatts);
-            double maxW = bins.Max(b => b.AvgWatts);
-            double minF = bins.Min(b => b.AvgBaseClockMhz);
-            double maxF = bins.Max(b => b.AvgBaseClockMhz);
-            if ((maxW - minW) < 8 || (maxF - minF) < 35) return null;
-
-            int bestIdx = 1;
-            double bestScore = double.NegativeInfinity;
-            for (int i = 1; i < bins.Count - 1; i++)
-            {
-                double xW = (bins[i].AvgWatts - minW) / (maxW - minW);
-                double yF = (bins[i].AvgBaseClockMhz - minF) / (maxF - minF);
-                double curvature = yF - xW;
-                if (curvature > bestScore)
-                {
-                    bestScore = curvature;
-                    bestIdx = i;
-                }
-            }
-
-            var knee = bins[bestIdx];
-            var low = bins[0];
-            var high = bins[^1];
-
-            double preDf = Math.Max(15.0, knee.AvgBaseClockMhz - low.AvgBaseClockMhz);
-            double preDw = Math.Max(0.0, knee.AvgWatts - low.AvgWatts);
-            double postDf = Math.Max(15.0, high.AvgBaseClockMhz - knee.AvgBaseClockMhz);
-            double postDw = Math.Max(0.0, high.AvgWatts - knee.AvgWatts);
+            var solved = ProfileDiffMath.SolveKneedleKnee(bins, minVoltageSpanMv: 0, minWattSpan: 8, minClockSpanMhz: 35);
+            if (solved == null) return null;
 
             return new EmpiricalVfKnee
             {
-                KneeVoltageMv = (int)Math.Round(knee.AvgVoltageMv),
-                KneeBaseClockMhz = (int)Math.Round(knee.AvgBaseClockMhz),
-                KneeWatts = Math.Round(knee.AvgWatts, 1),
-                PreKneeWattsPer15Mhz = Math.Round((preDw / preDf) * 15.0, 1),
-                PostKneeWattsPer15Mhz = Math.Round((postDw / postDf) * 15.0, 1),
-                PopulatedBins = bins.Count,
-                VoltageBacked = knee.AvgVoltageMv >= VfBinMinMv,
+                KneeVoltageMv = solved.Value.KneeVoltageMv,
+                KneeBaseClockMhz = solved.Value.KneeBaseClockMhz,
+                KneeWatts = solved.Value.KneeWatts,
+                PreKneeWattsPer15Mhz = solved.Value.PreKneeWattsPer15Mhz,
+                PostKneeWattsPer15Mhz = solved.Value.PostKneeWattsPer15Mhz,
+                PopulatedBins = solved.Value.PopulatedBins,
+                VoltageBacked = solved.Value.KneeVoltageMv >= VfBinMinMv,
             };
         }
     }
@@ -731,99 +680,27 @@ public sealed class LinuxProfileDiffService
         {
             usedFps = true;
             usedBlocks = true;
-            double va = a.BlockFpsVariance / a.BlockFpsSamples;
-            double vb = b.BlockFpsVariance / b.BlockFpsSamples;
-            double se2 = va + vb;
-            if (se2 <= 1e-6)
-            {
-                double diffPct = Math.Abs(a.BlockFpsMean - b.BlockFpsMean) / Math.Max(1.0, b.BlockFpsMean);
-                return diffPct >= 0.02 ? (a.BlockFpsMean >= b.BlockFpsMean ? 3.5 : -3.5) : 0.0;
-            }
-            double dfDen = (va * va / Math.Max(1, a.BlockFpsSamples - 1)) + (vb * vb / Math.Max(1, b.BlockFpsSamples - 1));
-            double df = dfDen > 1e-9 ? (se2 * se2) / dfDen : Math.Min(a.BlockFpsSamples, b.BlockFpsSamples) - 1;
-            critT = TwoTailedTCrit95(df);
-            return (a.BlockFpsMean - b.BlockFpsMean) / Math.Sqrt(se2);
+            return ProfileDiffMath.ComputeBlockWelchT(a.BlockFpsMean, a.BlockFpsVariance, a.BlockFpsSamples, b.BlockFpsMean, b.BlockFpsVariance, b.BlockFpsSamples, out critT);
         }
 
         if (a.FpsVarianceSamples >= 15 && b.FpsVarianceSamples >= 15 && a.AvgFps > 0 && b.AvgFps > 0)
         {
             usedFps = true;
-            double nEffA = Math.Max(3.0, a.FpsVarianceSamples / 3.0);
-            double nEffB = Math.Max(3.0, b.FpsVarianceSamples / 3.0);
-            double se2 = (a.FpsVariance / nEffA) + (b.FpsVariance / nEffB);
-            if (se2 <= 1e-6)
-            {
-                double diffPct = Math.Abs(a.AvgFps - b.AvgFps) / Math.Max(1.0, b.AvgFps);
-                return diffPct >= 0.02 ? (a.AvgFps >= b.AvgFps ? 3.0 : -3.0) : 0.0;
-            }
-            critT = TwoTailedTCrit95(Math.Max(4.0, Math.Min(nEffA, nEffB) - 1.0));
-            return (a.AvgFps - b.AvgFps) / Math.Sqrt(se2);
+            return ProfileDiffMath.ComputeEffectiveWelchT(a.AvgFps, a.FpsVariance, a.FpsVarianceSamples, b.AvgFps, b.FpsVariance, b.FpsVarianceSamples, out critT);
         }
 
         usedFps = false;
         if (a.ClockVarianceSamples >= 15 && b.ClockVarianceSamples >= 15 && a.AvgClockMhz > 0 && b.AvgClockMhz > 0)
-        {
-            double nEffA = Math.Max(3.0, a.ClockVarianceSamples / 3.0);
-            double nEffB = Math.Max(3.0, b.ClockVarianceSamples / 3.0);
-            double se2 = (a.ClockVariance / nEffA) + (b.ClockVariance / nEffB);
-            if (se2 <= 1e-6)
-            {
-                double diffPct = Math.Abs(a.AvgClockMhz - b.AvgClockMhz) / Math.Max(1.0, b.AvgClockMhz);
-                return diffPct >= 0.02 ? (a.AvgClockMhz >= b.AvgClockMhz ? 3.0 : -3.0) : 0.0;
-            }
-            critT = TwoTailedTCrit95(Math.Max(4.0, Math.Min(nEffA, nEffB) - 1.0));
-            return (a.AvgClockMhz - b.AvgClockMhz) / Math.Sqrt(se2);
-        }
+            return ProfileDiffMath.ComputeEffectiveWelchT(a.AvgClockMhz, a.ClockVariance, a.ClockVarianceSamples, b.AvgClockMhz, b.ClockVariance, b.ClockVarianceSamples, out critT);
 
         return null;
     }
 
-    private static double TwoTailedTCrit95(double df) => df switch
-    {
-        <= 2 => 4.30,
-        <= 3 => 3.18,
-        <= 4 => 2.78,
-        <= 5 => 2.57,
-        <= 6 => 2.45,
-        <= 8 => 2.31,
-        <= 10 => 2.23,
-        <= 15 => 2.13,
-        <= 20 => 2.09,
-        <= 30 => 2.04,
-        _ => 1.96,
-    };
+    public static string RecommendDefaultGoal(string? gameName) =>
+        ProfileDiffMath.RecommendDefaultGoal(CustomGpuProfile.NormalizeGameToken(gameName ?? ""));
 
-    public static string RecommendDefaultGoal(string? gameName)
-    {
-        if (string.IsNullOrWhiteSpace(gameName)) return "balanced";
-        string g = CustomGpuProfile.NormalizeGameToken(gameName);
-        if (g.Contains("Overwatch", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Counter-Strike", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("CS2", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("VALORANT", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Battlefield", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Apex", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Call of Duty", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Fortnite", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Rainbow Six", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("FINALS", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Marvel Rivals", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Rocket League", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("PUBG", StringComparison.OrdinalIgnoreCase))
-            return "competitive";
-        return "balanced";
-    }
-
-    private static string NormalizeGoal(string? goal, string gameName)
-    {
-        if (string.IsNullOrWhiteSpace(goal)) return RecommendDefaultGoal(gameName);
-        return goal.Trim().ToLowerInvariant() switch
-        {
-            "whisper" or "quiet" or "cool" => "whisper",
-            "competitive" or "comp" or "esports" or "max" => "competitive",
-            _ => "balanced",
-        };
-    }
+    private static string NormalizeGoal(string? goal, string gameName) =>
+        ProfileDiffMath.NormalizeGoal(goal, CustomGpuProfile.NormalizeGameToken(gameName));
 
     public ProfileRecommendation? EvaluateRecommendation(
         string gpuVendor,
@@ -1391,18 +1268,10 @@ public sealed class LinuxProfileDiffService
         return results;
     }
 
-    private static int Snap15(int mhz) => (int)(Math.Round(mhz / 15.0) * 15);
+    private static int Snap15(int mhz) => ProfileDiffMath.Snap15(mhz);
 
-    private static string ShortGameTag(string gameName)
-    {
-        if (gameName.Contains("Battlefield 6", StringComparison.OrdinalIgnoreCase)) return "BF6";
-        if (gameName.Contains("Overwatch", StringComparison.OrdinalIgnoreCase)) return "OW";
-        if (gameName.Contains("Counter-Strike 2", StringComparison.OrdinalIgnoreCase)) return "CS2";
-        if (gameName.Contains("Cyberpunk", StringComparison.OrdinalIgnoreCase)) return "CP2077";
-        if (gameName.Contains("Silent Hill 2", StringComparison.OrdinalIgnoreCase)) return "SH2";
-        string clean = CustomGpuProfile.NormalizeGameToken(gameName);
-        return clean.Length <= 12 ? clean : clean[..12].Trim();
-    }
+    private static string ShortGameTag(string gameName) =>
+        ProfileDiffMath.ShortGameTag(gameName, CustomGpuProfile.NormalizeGameToken(gameName));
 
     public void Clear(string? gameName = null)
     {

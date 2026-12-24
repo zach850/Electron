@@ -39,7 +39,6 @@ public partial class MainWindow : Window
     private string _lastOverviewFansSig = "";
 
     private List<LinuxGameInfo> _games = new();
-    private List<LinuxUeConfigInfo> _ueConfigs = new();
     private LinuxUpdateInfo? _latestUpdate;
     private bool _isUpdating;
     private string? _selectedDiffGame;
@@ -141,14 +140,12 @@ public partial class MainWindow : Window
 
         Task.Run(() =>
         {
-            var (games, ues) = _app.GameScanner.ScanAll();
+            var games = _app.GameScanner.ScanAll();
             var health = _app.HealthAudit.RunAudit();
             Dispatcher.UIThread.Post(() =>
             {
                 _games = games;
-                _ueConfigs = ues;
                 _app.PerGameProfiles.UpdateGames(games);
-                RenderUeConfigs();
                 RenderGamesList();
                 RenderHealthReport(health);
             });
@@ -2023,19 +2020,17 @@ public partial class MainWindow : Window
         ShowToast($"Copied '{opt}' — paste into Steam Game Properties → Launch Options.");
     }
 
-    // ==================== GAMES & UE PROTON CONFIGS ====================
+    // ==================== GAMES ====================
     private void RescanGamesQuiet()
     {
         _lastGamesScanUtc = DateTime.UtcNow;
         Task.Run(() =>
         {
-            var (games, ues) = _app.GameScanner.ScanAll();
+            var games = _app.GameScanner.ScanAll();
             Dispatcher.UIThread.Post(() =>
             {
                 _games = games;
-                _ueConfigs = ues;
                 _app.PerGameProfiles.UpdateGames(games);
-                RenderUeConfigs();
                 RenderGamesList();
                 RefreshGamesFocusBanner();
             });
@@ -2043,56 +2038,6 @@ public partial class MainWindow : Window
     }
 
     private void TxtGameSearch_TextChanged(object? s, TextChangedEventArgs e) => RenderGamesList();
-
-    private void RenderUeConfigs()
-    {
-        UeConfigsCard.IsVisible = _ueConfigs.Count > 0;
-        TxtUeCount.Text = $"{_ueConfigs.Count} UE configs";
-        UeConfigsPanel.Children.Clear();
-
-        foreach (var cfg in _ueConfigs.Take(8))
-        {
-            var dp = new DockPanel();
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-            Button MakeBtn(string lbl, string goal)
-            {
-                var b = new Button { Content = lbl, Padding = new Thickness(9, 4), FontSize = 11 };
-                b.Classes.Add("ghost");
-                b.Click += (_, _) =>
-                {
-                    var r = _app.GameScanner.ApplyUePreset(cfg, goal);
-                    ShowToast(r.Message, !r.Ok);
-                };
-                return b;
-            }
-            btns.Children.Add(MakeBtn("Max FPS", "max-fps"));
-            btns.Children.Add(MakeBtn("Balanced", "balanced"));
-            btns.Children.Add(MakeBtn("Best Graphics", "best-graphics"));
-            if (cfg.HasBackup)
-            {
-                var rb = new Button { Content = "Restore", Padding = new Thickness(9, 4), FontSize = 11 };
-                rb.Classes.Add("primary");
-                rb.Click += (_, _) =>
-                {
-                    var r = _app.GameScanner.RestoreUeBackup(cfg);
-                    ShowToast(r.Message, !r.Ok);
-                };
-                btns.Children.Add(rb);
-            }
-            DockPanel.SetDock(btns, Dock.Right);
-            dp.Children.Add(btns);
-            dp.Children.Add(new TextBlock { Text = cfg.DisplayName, FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-            UeConfigsPanel.Children.Add(new Border
-            {
-                Background = BrushHex("#0A0F1A"),
-                BorderBrush = BrushHex("#1C2639"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(12, 8),
-                Child = dp,
-            });
-        }
-    }
 
     private void BtnClearProfileDiff_Click(object? s, RoutedEventArgs e)
     {

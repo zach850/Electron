@@ -108,9 +108,6 @@ class Plugin:
     async def set_cpu_max_clock(self, max_mhz: int) -> Dict[str, Any]:
         return self._ensure_engine().set_cpu_max_clock(max_mhz)
 
-    async def set_cpu_governor(self, governor: str) -> Dict[str, Any]:
-        return self._ensure_engine().set_cpu_governor(governor)
-
     async def set_cpu_epp(self, epp: str) -> Dict[str, Any]:
         return self._ensure_engine().set_cpu_epp(epp)
 
@@ -162,9 +159,6 @@ class Plugin:
 
     async def clear_efficiency_slots(self) -> Dict[str, Any]:
         return self._ensure_engine().clear_efficiency_slots()
-
-    async def apply_mangohud_preset(self, preset: str) -> Dict[str, Any]:
-        return self._ensure_engine().apply_mangohud_preset(preset)
 
     async def set_auto_tdp(
         self,

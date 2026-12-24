@@ -1041,6 +1041,39 @@ public sealed class LinuxHandheldService : IDisposable
         catch (Exception ex) { return (false, ex.Message); }
     }
 
+    public (bool Ok, string Message) SetCpuMaxClock(int maxMhz)
+    {
+        if (ShouldUseDaemon())
+            return LinuxDaemonClient.Call("hh_set_cpu_max_clock", new { maxMhz });
+        if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to cap CPU clock.");
+        string cpuRoot = Path.Combine(_sysRoot, "devices", "system", "cpu");
+        if (!Directory.Exists(cpuRoot)) return (false, "CPU sysfs unavailable.");
+        int updated = 0;
+        int appliedMhz = 0;
+        try
+        {
+            foreach (string cpuDir in Directory.GetDirectories(cpuRoot, "cpu*"))
+            {
+                string bn = Path.GetFileName(cpuDir);
+                if (bn.Length <= 3 || !bn[3..].All(char.IsDigit)) continue;
+                string onFile = Path.Combine(cpuDir, "online");
+                if (File.Exists(onFile) && ReadInt(onFile, 1) == 0) continue;
+                string cf = Path.Combine(cpuDir, "cpufreq");
+                string sf = Path.Combine(cf, "scaling_max_freq");
+                if (!File.Exists(sf)) continue;
+                int hwMin = ReadInt(Path.Combine(cf, "cpuinfo_min_freq"), 600_000);
+                int hwMax = ReadInt(Path.Combine(cf, "cpuinfo_max_freq"), 5_100_000);
+                int targetKhz = maxMhz <= 0 ? hwMax : Math.Clamp(maxMhz * 1000, hwMin, hwMax);
+                appliedMhz = maxMhz <= 0 ? 0 : (int)Math.Round(targetKhz / 1000.0);
+                try { WriteText(sf, targetKhz.ToString(CultureInfo.InvariantCulture)); updated++; } catch { }
+            }
+            return updated > 0
+                ? (true, appliedMhz > 0 ? $"CPU Max Clock → {appliedMhz} MHz" : "CPU Max Clock → Uncapped")
+                : (false, "CPU scaling_max_freq unavailable.");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
     public (bool Ok, string Message) SetCpuEpp(string epp)
     {
         if (ShouldUseDaemon())

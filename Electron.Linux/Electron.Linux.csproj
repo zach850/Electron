@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>Electron</AssemblyName>
     <RootNamespace>ElectronLinux</RootNamespace>
-    <Version>1.8.1</Version>
+    <Version>1.8.2</Version>
     <Product>Electron — PC Gaming &amp; GPU Control Center (Linux)</Product>
     <Description>Ultra-light native open-source Linux PC Gaming &amp; GPU Control Center.</Description>
     <Optimize>true</Optimize>
@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\ProfileDiffMath.cs" Link="Shared\ProfileDiffMath.cs" />
     <AvaloniaResource Include="..\Assets\electron.png" Link="Assets\electron.png" />
   </ItemGroup>
 </Project>

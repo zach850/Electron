@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using ElectronNative.Models;
+using ElectronShared;
 
 namespace ElectronNative.Services;
 
@@ -758,61 +759,24 @@ public sealed class ProfileDiffService
             var bins = gameSet.EmpiricalVfBins
                 .Where(b => b.Samples >= 3 && b.AvgWatts > 20 && b.AvgBaseClockMhz >= 600)
                 .OrderBy(b => b.AvgVoltageMv)
+                .Select(b => new ProfileDiffMath.VfBinPoint(b.AvgVoltageMv, b.AvgBaseClockMhz, b.AvgWatts))
                 .ToList();
 
-            if (bins.Count < 3) return null;
-
-            double minV = bins.First().AvgVoltageMv;
-            double maxV = bins.Last().AvgVoltageMv;
-            double minW = bins.Min(b => b.AvgWatts);
-            double maxW = bins.Max(b => b.AvgWatts);
-            double minF = bins.Min(b => b.AvgBaseClockMhz);
-            double maxF = bins.Max(b => b.AvgBaseClockMhz);
-
-            if ((maxV - minV) < 55 || (maxW - minW) < 12 || (maxF - minF) < 35)
-                return null;
-
-            // Kneedle metric: maximize normalized clock gain minus normalized power cost (y - x)
-            int bestIdx = 1;
-            double bestScore = double.NegativeInfinity;
-            for (int i = 1; i < bins.Count - 1; i++)
-            {
-                double xW = (bins[i].AvgWatts - minW) / (maxW - minW);
-                double yF = (bins[i].AvgBaseClockMhz - minF) / (maxF - minF);
-                double curvature = yF - xW;
-                if (curvature > bestScore)
-                {
-                    bestScore = curvature;
-                    bestIdx = i;
-                }
-            }
-
-            var knee = bins[bestIdx];
-            var low = bins[0];
-            var high = bins[^1];
-
-            double preDf = Math.Max(15.0, knee.AvgBaseClockMhz - low.AvgBaseClockMhz);
-            double preDw = Math.Max(0.0, knee.AvgWatts - low.AvgWatts);
-            double postDf = Math.Max(15.0, high.AvgBaseClockMhz - knee.AvgBaseClockMhz);
-            double postDw = Math.Max(0.0, high.AvgWatts - knee.AvgWatts);
+            var solved = ProfileDiffMath.SolveKneedleKnee(bins, minVoltageSpanMv: 55, minWattSpan: 12, minClockSpanMhz: 35);
+            if (solved == null) return null;
 
             return new EmpiricalVfKnee
             {
-                KneeVoltageMv = (int)Math.Round(knee.AvgVoltageMv),
-                KneeBaseClockMhz = (int)Math.Round(knee.AvgBaseClockMhz),
-                KneeWatts = Math.Round(knee.AvgWatts, 1),
-                PreKneeWattsPer15Mhz = Math.Round((preDw / preDf) * 15.0, 1),
-                PostKneeWattsPer15Mhz = Math.Round((postDw / postDf) * 15.0, 1),
-                PopulatedBins = bins.Count,
+                KneeVoltageMv = solved.Value.KneeVoltageMv,
+                KneeBaseClockMhz = solved.Value.KneeBaseClockMhz,
+                KneeWatts = solved.Value.KneeWatts,
+                PreKneeWattsPer15Mhz = solved.Value.PreKneeWattsPer15Mhz,
+                PostKneeWattsPer15Mhz = solved.Value.PostKneeWattsPer15Mhz,
+                PopulatedBins = solved.Value.PopulatedBins,
             };
         }
     }
 
-    /// <summary>
-    /// SOTA #2 + #5: Autocorrelation-safe Welch's two-sample t-statistic.
-    /// Uses 10-second block means (with Welch-Satterthwaite df) when both profiles have >= 3 blocks,
-    /// falling back to AR(1) effective-sample-size adjusted 1 Hz Welford variance (nEff = n / 3).
-    /// </summary>
     private static double? ComputeWelchT(DiffRowView a, DiffRowView b, out double critT, out bool usedBlocks)
     {
         critT = 1.96;
@@ -821,81 +785,20 @@ public sealed class ProfileDiffService
         if (a.BlockFpsSamples >= 3 && b.BlockFpsSamples >= 3)
         {
             usedBlocks = true;
-            double va = a.BlockFpsVariance / a.BlockFpsSamples;
-            double vb = b.BlockFpsVariance / b.BlockFpsSamples;
-            double se2 = va + vb;
-            if (se2 <= 1e-6)
-            {
-                double diffPct = Math.Abs(a.BlockFpsMean - b.BlockFpsMean) / Math.Max(1.0, b.BlockFpsMean);
-                return diffPct >= 0.02 ? (a.BlockFpsMean >= b.BlockFpsMean ? 3.5 : -3.5) : 0.0;
-            }
-            double dfDen = (va * va / Math.Max(1, a.BlockFpsSamples - 1)) + (vb * vb / Math.Max(1, b.BlockFpsSamples - 1));
-            double df = dfDen > 1e-9 ? (se2 * se2) / dfDen : Math.Min(a.BlockFpsSamples, b.BlockFpsSamples) - 1;
-            critT = TwoTailedTCrit95(df);
-            return (a.BlockFpsMean - b.BlockFpsMean) / Math.Sqrt(se2);
+            return ProfileDiffMath.ComputeBlockWelchT(a.BlockFpsMean, a.BlockFpsVariance, a.BlockFpsSamples, b.BlockFpsMean, b.BlockFpsVariance, b.BlockFpsSamples, out critT);
         }
 
-        if (a.FpsVarianceSamples < 15 || b.FpsVarianceSamples < 15) return null;
-        // AR(1) autocorrelation effective sample size adjustment for 1 Hz gameplay ticks (rho ~ 0.5 -> nEff ~ n / 3)
-        double nEffA = Math.Max(3.0, a.FpsVarianceSamples / 3.0);
-        double nEffB = Math.Max(3.0, b.FpsVarianceSamples / 3.0);
-        double se2Raw = (a.FpsVariance / nEffA) + (b.FpsVariance / nEffB);
-        if (se2Raw <= 1e-6)
-        {
-            double diffPct = Math.Abs(a.AvgFps - b.AvgFps) / Math.Max(1.0, b.AvgFps);
-            return diffPct >= 0.02 ? (a.AvgFps >= b.AvgFps ? 3.0 : -3.0) : 0.0;
-        }
-        double dfApprox = Math.Max(4.0, Math.Min(nEffA, nEffB) - 1.0);
-        critT = TwoTailedTCrit95(dfApprox);
-        return (a.AvgFps - b.AvgFps) / Math.Sqrt(se2Raw);
+        return ProfileDiffMath.ComputeEffectiveWelchT(a.AvgFps, a.FpsVariance, a.FpsVarianceSamples, b.AvgFps, b.FpsVariance, b.FpsVarianceSamples, out critT);
     }
 
     private static double? ComputeWelchT(DiffRowView a, DiffRowView b) =>
         ComputeWelchT(a, b, out _, out _);
 
-    private static double TwoTailedTCrit95(double df) => df switch
-    {
-        <= 2 => 4.30,
-        <= 3 => 3.18,
-        <= 4 => 2.78,
-        <= 5 => 2.57,
-        <= 6 => 2.45,
-        <= 8 => 2.31,
-        <= 10 => 2.23,
-        <= 15 => 2.13,
-        <= 20 => 2.09,
-        <= 30 => 2.04,
-        _ => 1.96,
-    };
+    public static string RecommendDefaultGoal(string? gameName) =>
+        ProfileDiffMath.RecommendDefaultGoal(CustomGpuProfile.NormalizeGameToken(gameName ?? ""));
 
-    public static string RecommendDefaultGoal(string? gameName)
-    {
-        if (string.IsNullOrWhiteSpace(gameName)) return "balanced";
-        string g = CustomGpuProfile.NormalizeGameToken(gameName);
-        if (g.Contains("Overwatch", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Counter-Strike", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("CS2", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("VALORANT", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Battlefield", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Apex", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Call of Duty", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Fortnite", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Rainbow Six", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("FINALS", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Marvel Rivals", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("Rocket League", StringComparison.OrdinalIgnoreCase) ||
-            g.Contains("PUBG", StringComparison.OrdinalIgnoreCase))
-            return "competitive";
-        return "balanced";
-    }
-
-    private static string NormalizeGoal(string? goal, string gameName) => (goal ?? "").Trim().ToLowerInvariant() switch
-    {
-        "whisper" or "quiet" or "silent" => "whisper",
-        "competitive" or "comp" or "esports" or "max-fps" => "competitive",
-        "balanced" => "balanced",
-        _ => RecommendDefaultGoal(gameName),
-    };
+    private static string NormalizeGoal(string? goal, string gameName) =>
+        ProfileDiffMath.NormalizeGoal(goal, CustomGpuProfile.NormalizeGameToken(gameName ?? ""));
 
     /// <summary>
     /// Evaluates tested profiles using SOTA empirical V/F Kneedle knee detection, Welch's t-test

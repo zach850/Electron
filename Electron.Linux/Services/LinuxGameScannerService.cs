@@ -10,7 +10,7 @@ namespace ElectronLinux.Services;
 
 /// <summary>
 /// Auto-discovers installed Linux Steam, Flatpak Steam, Heroic, and Lutris games,
-/// checks anti-cheat status, scans DLSS/FSR/XeSS DLLs, and finds Proton Unreal Engine configs.
+/// checks anti-cheat status, and scans DLSS/FSR/XeSS DLLs.
 /// </summary>
 public sealed class LinuxGameScannerService
 {
@@ -47,10 +47,9 @@ public sealed class LinuxGameScannerService
         "EasyAntiCheat", "BattlEye", "EAAntiCheat", "vgc.exe", "vgk.sys", "RICOCHET", "anticheat"
     };
 
-    public (List<LinuxGameInfo> Games, List<LinuxUeConfigInfo> UeConfigs) ScanAll(string? homeOverride = null)
+    public List<LinuxGameInfo> ScanAll(string? homeOverride = null)
     {
         var games = new List<LinuxGameInfo>();
-        var ueConfigs = new List<LinuxUeConfigInfo>();
         string home = homeOverride ?? LinuxEnvironment.GetUserHome();
 
         var steamRoots = new[]
@@ -87,7 +86,6 @@ public sealed class LinuxGameScannerService
 
         var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenAppIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenUePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string steamApps in librarySteamApps)
         {
@@ -121,14 +119,6 @@ public sealed class LinuxGameScannerService
                         ModSafe = modSafe,
                         Upscalers = upscalers,
                     });
-
-                    // Check Proton compatdata for Unreal Engine GameUserSettings.ini!
-                    if (!string.IsNullOrWhiteSpace(appId))
-                    {
-                        string pfxLocal = Path.Combine(steamApps, "compatdata", appId, "pfx", "drive_c", "users", "steamuser", "AppData", "Local");
-                        if (Directory.Exists(pfxLocal))
-                            FindUeInis(pfxLocal, name, ueConfigs, seenUePaths);
-                    }
                 }
             }
             catch { }
@@ -164,78 +154,7 @@ public sealed class LinuxGameScannerService
             catch { }
         }
 
-        return (games.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList(), ueConfigs);
-    }
-
-    public (bool Ok, string Message) ApplyUePreset(LinuxUeConfigInfo cfg, string goal)
-    {
-        try
-        {
-            if (!File.Exists(cfg.IniPath)) return (false, "GameUserSettings.ini not found.");
-            string bak = cfg.IniPath + ".electron-backup";
-            if (!File.Exists(bak)) File.Copy(cfg.IniPath, bak, overwrite: false);
-
-            int q = goal switch { "max-fps" => 1, "best-graphics" => 3, _ => 2 };
-            int shadows = goal switch { "max-fps" => 0, "best-graphics" => 3, _ => 2 };
-            int foliage = goal switch { "max-fps" => 0, "best-graphics" => 3, _ => 1 };
-
-            var lines = File.ReadAllLines(cfg.IniPath).ToList();
-            void SetKey(string key, string val)
-            {
-                int idx = lines.FindIndex(l => l.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase));
-                if (idx >= 0) lines[idx] = $"{key}={val}";
-            }
-            SetKey("sg.ShadowQuality", shadows.ToString());
-            SetKey("sg.GlobalIlluminationQuality", shadows.ToString());
-            SetKey("sg.ReflectionQuality", q.ToString());
-            SetKey("sg.EffectsQuality", q.ToString());
-            SetKey("sg.FoliageQuality", foliage.ToString());
-            SetKey("sg.ShadingQuality", q.ToString());
-            SetKey("sg.PostProcessQuality", q.ToString());
-
-            File.WriteAllLines(cfg.IniPath, lines);
-            return (true, $"Applied '{goal}' preset to {cfg.DisplayName} (backup saved).");
-        }
-        catch (Exception ex) { return (false, ex.Message); }
-    }
-
-    public (bool Ok, string Message) RestoreUeBackup(LinuxUeConfigInfo cfg)
-    {
-        try
-        {
-            string bak = cfg.IniPath + ".electron-backup";
-            if (!File.Exists(bak)) return (false, "No backup found.");
-            File.Copy(bak, cfg.IniPath, overwrite: true);
-            return (true, $"Restored original GameUserSettings.ini for {cfg.DisplayName}.");
-        }
-        catch (Exception ex) { return (false, ex.Message); }
-    }
-
-    private static void FindUeInis(string localAppData, string gameName, List<LinuxUeConfigInfo> results, HashSet<string> seenUePaths)
-    {
-        try
-        {
-            foreach (string sub in Directory.GetDirectories(localAppData))
-            {
-                string ini = Path.Combine(sub, "Saved", "Config", "WindowsClient", "GameUserSettings.ini");
-                if (!File.Exists(ini))
-                    ini = Path.Combine(sub, "Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini");
-                if (!File.Exists(ini)) continue;
-
-                string canonIni = CanonicalPath(ini);
-                if (!seenUePaths.Add(canonIni)) continue;
-
-                results.Add(new LinuxUeConfigInfo
-                {
-                    DisplayName = gameName,
-                    IniPath = canonIni,
-                    HasBackup = File.Exists(canonIni + ".electron-backup"),
-                    Summary = "Proton UE4/UE5 GameUserSettings.ini",
-                });
-                return;
-            }
-        }
-        catch { }
+        return games.OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private static (bool ModSafe, List<string> Upscalers) InspectGameDir(string dir)

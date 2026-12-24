@@ -799,16 +799,6 @@
               </StackPanel>
             </Border>
 
-            <Border x:Name="UeConfigsCard" Classes="card" IsVisible="False">
-              <StackPanel Spacing="10">
-                <DockPanel>
-                  <TextBlock x:Name="TxtUeCount" DockPanel.Dock="Right" Text="0 UE configs" FontSize="12" FontWeight="SemiBold" Foreground="#22D3EE"/>
-                  <TextBlock Text="Unreal Engine Proton Config Optimizer" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                </DockPanel>
-                <StackPanel x:Name="UeConfigsPanel" Spacing="7"/>
-              </StackPanel>
-            </Border>
-
             <DockPanel>
               <TextBox x:Name="TxtGameSearch" DockPanel.Dock="Right" Width="240" Classes="dark" Watermark="Filter games..." TextChanged="TxtGameSearch_TextChanged"/>
               <TextBlock x:Name="TxtGamesSummary" Text="Scanning libraries..." FontSize="13" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>

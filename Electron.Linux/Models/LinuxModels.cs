@@ -233,14 +233,6 @@ public sealed class LinuxGameInfo
     public List<string> Upscalers { get; init; } = new();
 }
 
-public sealed class LinuxUeConfigInfo
-{
-    public string DisplayName { get; init; } = "";
-    public string IniPath { get; init; } = "";
-    public bool HasBackup { get; init; }
-    public string Summary { get; init; } = "";
-}
-
 public sealed class LinuxHealthItem
 {
     public string Id { get; init; } = "";

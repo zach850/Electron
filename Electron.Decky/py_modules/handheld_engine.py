@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -222,16 +223,19 @@ class HandheldEngine:
         mangohud_log_dir: Optional[str] = None,
         etc_systemd_wants_dir: Optional[str] = None,
         decky_plugins_dir: Optional[str] = None,
+        daemon_socket_override: Optional[str] = None,
     ) -> None:
         self.sys_root = Path(sys_root)
         self.user_home = self._resolve_user_home()
         self.config_dir = Path(config_dir) if config_dir else (self.user_home / ".config" / "electron")
         self.config_path = self.config_dir / "handheld.json"
-        self.mangohud_conf = (
-            Path(mangohud_conf)
-            if mangohud_conf
-            else (self.user_home / ".config" / "MangoHud" / "MangoHud.conf")
+        self._daemon_socket = (
+            daemon_socket_override
+            if daemon_socket_override is not None
+            else ("/run/electron/electrond.sock" if str(sys_root) == "/sys" else "")
         )
+        self._daemon_check_ts: float = 0.0
+        self._daemon_available: bool = False
         self._etc_wants_dir = Path(etc_systemd_wants_dir) if etc_systemd_wants_dir else Path("/etc/systemd/system/multi-user.target.wants")
         self._decky_plugins_dir = Path(decky_plugins_dir) if decky_plugins_dir else (self.user_home / "homebrew" / "plugins")
         self._last_mtime: float = 0.0
@@ -319,6 +323,48 @@ class HandheldEngine:
             if cand.is_dir():
                 return cand
         return Path.home()
+
+    # ==================== ELECTRON-DAEMON SINGLE-WRITER BRIDGE ====================
+
+    def _is_daemon_available(self, force: bool = False) -> bool:
+        if not self._daemon_socket or not os.path.exists(self._daemon_socket):
+            self._daemon_available = False
+            return False
+        now = time.monotonic()
+        if not force and (now - self._daemon_check_ts) < 5.0:
+            return self._daemon_available
+        self._daemon_check_ts = now
+        res = self._try_daemon_call("ping", None, timeout_s=0.8)
+        self._daemon_available = bool(res and res.get("ok"))
+        return self._daemon_available
+
+    def _try_daemon_call(self, cmd: str, args: Optional[Dict[str, Any]] = None, timeout_s: float = 2.0) -> Optional[Dict[str, Any]]:
+        if not self._daemon_socket or not os.path.exists(self._daemon_socket):
+            return None
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout_s)
+                sock.connect(self._daemon_socket)
+                payload = json.dumps({"Cmd": cmd, "Args": args}) + "\n"
+                sock.sendall(payload.encode("utf-8"))
+                chunks: List[bytes] = []
+                total = 0
+                while total < 16384:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data)
+                    total += len(data)
+                    if b"\n" in data:
+                        break
+            raw = b"".join(chunks).decode("utf-8", errors="ignore").strip()
+            if not raw:
+                return None
+            parsed = json.loads(raw)
+            return {"ok": bool(parsed.get("Ok", parsed.get("ok", False))), "message": str(parsed.get("Message", parsed.get("message", "")))}
+        except Exception:
+            self._daemon_available = False
+            return None
 
     # ==================== HARDWARE DISCOVERY ====================
 
@@ -725,6 +771,7 @@ class HandheldEngine:
             "isHandheld": self.is_handheld,
             "deviceName": self.device_name or "Linux Handheld",
             "backend": self.backend,
+            "daemonConnected": self._is_daemon_available(),
             "supportsTdp": self.supports_tdp,
             "splW": spl,
             "spptW": sppt,
@@ -898,8 +945,6 @@ class HandheldEngine:
         self.set_cpu_boost(bool(prof.get("cpuBoost", True)), save=False)
         if "cpuMaxClockMhz" in prof:
             self.set_cpu_max_clock(int(prof.get("cpuMaxClockMhz", 0)), save=False)
-        if prof.get("cpuGovernor"):
-            self.set_cpu_governor(str(prof["cpuGovernor"]), save=False)
         if prof.get("cpuEpp"):
             self.set_cpu_epp(str(prof["cpuEpp"]), save=False)
         self.set_gpu_clock(int(prof.get("gpuClockMinMhz", 0)), int(prof.get("gpuClockMaxMhz", 0)), save=False)
@@ -929,7 +974,10 @@ class HandheldEngine:
         raising = c_spl >= cur_spl
 
         try:
-            if self.armoury_dir:
+            d_res = self._try_daemon_call("hh_set_tdp", {"splW": c_spl, "spptW": c_sppt, "fpptW": c_fppt}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                pass
+            elif self.armoury_dir:
                 f_spl = self.armoury_dir / "ppt_pl1_spl" / "current_value"
                 f_sppt = self.armoury_dir / "ppt_pl2_sppt" / "current_value"
                 f_fppt = self.armoury_dir / "ppt_pl3_fppt" / "current_value"
@@ -1003,6 +1051,9 @@ class HandheldEngine:
             else:
                 target = "balanced" if "balanced" in choices else choices[0]
         try:
+            d_res = self._try_daemon_call("hh_set_thermal", {"profile": target}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                return d_res
             self._write_str(self.platform_profile_file, target)
             return {"ok": True, "message": f"Thermal profile → {target}"}
         except Exception as exc:
@@ -1013,6 +1064,14 @@ class HandheldEngine:
             return {"ok": False, "message": "asus_custom_fan_curve not available."}
         key = preset.strip().lower()
         try:
+            d_res = self._try_daemon_call("hh_set_fan_preset", {"preset": key}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                if save:
+                    self.settings["fanCurve"]["enabled"] = key != "auto"
+                    self.settings["fanCurve"]["preset"] = key
+                    self._get_active_profile_slot()["fanPreset"] = key
+                    self._save_settings()
+                return d_res
             if key == "auto":
                 for idx in (1, 2):
                     ef = self.asus_curve_hwmon / f"pwm{idx}_enable"
@@ -1050,6 +1109,12 @@ class HandheldEngine:
         val = "1" if enabled else "0"
         f = self.sys_root / "devices" / "system" / "cpu" / "cpufreq" / "boost"
         try:
+            d_res = self._try_daemon_call("hh_set_cpu_boost", {"enabled": bool(enabled)}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                if save:
+                    self._get_active_profile_slot()["cpuBoost"] = bool(enabled)
+                    self._save_settings()
+                return d_res
             if f.exists():
                 self._write_str(f, val)
             else:
@@ -1081,6 +1146,12 @@ class HandheldEngine:
         was_off = self._read_str(smt_ctrl).lower() == "off"
         val = "on" if enabled else "off"
         try:
+            d_res = self._try_daemon_call("hh_set_smt", {"enabled": bool(enabled)}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                if save:
+                    self._get_active_profile_slot()["cpuSmt"] = bool(enabled)
+                    self._save_settings()
+                return d_res
             self._write_str(smt_ctrl, val)
             if was_off and enabled and str(self.sys_root) == "/sys":
                 time.sleep(0.05)
@@ -1098,6 +1169,12 @@ class HandheldEngine:
         updated = 0
         applied_mhz = 0
         try:
+            d_res = self._try_daemon_call("hh_set_cpu_max_clock", {"maxMhz": int(max_mhz)}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                if save:
+                    self._get_active_profile_slot()["cpuMaxClockMhz"] = max(0, int(max_mhz))
+                    self._save_settings()
+                return d_res
             for d in sorted(cpu_root.glob("cpu*")):
                 if not d.name[3:].isdigit():
                     continue
@@ -1131,39 +1208,16 @@ class HandheldEngine:
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
-    def set_cpu_governor(self, governor: str, save: bool = True) -> Dict[str, Any]:
-        gov = governor.strip()
-        if not gov:
-            return {"ok": False, "message": "Governor name required."}
-        if self.available_governors and gov not in self.available_governors:
-            return {"ok": False, "message": f"Governor '{gov}' unsupported."}
-        cpu_root = self.sys_root / "devices" / "system" / "cpu"
-        updated = 0
-        try:
-            for d in cpu_root.glob("cpu*"):
-                if not d.name[3:].isdigit():
-                    continue
-                on_f = d / "online"
-                if on_f.exists() and self._read_int(on_f, 1) == 0:
-                    continue
-                gf = d / "cpufreq" / "scaling_governor"
-                if gf.exists():
-                    try:
-                        self._write_str(gf, gov)
-                        updated += 1
-                    except OSError:
-                        pass
-            if save and updated > 0:
-                self._get_active_profile_slot()["cpuGovernor"] = gov
-                self._save_settings()
-            return {"ok": updated > 0, "message": f"CPU Governor → {gov} ({updated} threads)"}
-        except Exception as exc:
-            return {"ok": False, "message": str(exc)}
-
     def set_cpu_epp(self, epp: str, save: bool = True) -> Dict[str, Any]:
         cpu_root = self.sys_root / "devices" / "system" / "cpu"
         updated = 0
         try:
+            d_res = self._try_daemon_call("hh_set_cpu_epp", {"epp": epp.strip()}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                if save:
+                    self._get_active_profile_slot()["cpuEpp"] = epp.strip()
+                    self._save_settings()
+                return d_res
             for d in cpu_root.glob("cpu*"):
                 if not d.name[3:].isdigit():
                     continue
@@ -1192,6 +1246,18 @@ class HandheldEngine:
         if not perf.exists() or not od.exists():
             return {"ok": False, "message": "AMD pp_od_clk_voltage unavailable."}
         try:
+            lo = 0 if (min_mhz <= 0 and max_mhz <= 0) else max(self.gpu_min_mhz, min(self.gpu_max_mhz, int(min_mhz or self.gpu_min_mhz)))
+            hi = 0 if (min_mhz <= 0 and max_mhz <= 0) else max(lo, min(self.gpu_max_mhz, int(max_mhz or lo)))
+            d_res = self._try_daemon_call("hh_set_gpu_clock", {"minMhz": lo, "maxMhz": hi}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                self._gpu_locked_min = lo
+                self._gpu_locked_max = hi
+                if save:
+                    slot = self._get_active_profile_slot()
+                    slot["gpuClockMinMhz"] = lo
+                    slot["gpuClockMaxMhz"] = hi
+                    self._save_settings()
+                return d_res
             if min_mhz <= 0 and max_mhz <= 0:
                 try:
                     self._write_str(od, "r\n")
@@ -1230,6 +1296,11 @@ class HandheldEngine:
             return {"ok": False, "message": "Charge threshold unsupported."}
         clamped = max(60, min(100, int(pct)))
         try:
+            d_res = self._try_daemon_call("hh_set_charge_limit", {"limitPct": clamped}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                self.settings["chargeLimitPct"] = clamped
+                self._save_settings()
+                return d_res
             self._write_str(f, str(clamped))
             self.settings["chargeLimitPct"] = clamped
             self._save_settings()
@@ -1244,6 +1315,13 @@ class HandheldEngine:
         if not f.exists():
             return {"ok": False, "message": f"{attr} unavailable."}
         try:
+            d_cmd = "hh_set_boot_sound" if attr == "boot_sound" else "hh_set_mcu_powersave"
+            d_res = self._try_daemon_call(d_cmd, {"enabled": bool(enabled)}) if self._is_daemon_available() else None
+            if d_res is not None and d_res["ok"]:
+                key = "bootSound" if attr == "boot_sound" else "mcuPowersave"
+                self.settings[key] = bool(enabled)
+                self._save_settings()
+                return d_res
             self._write_str(f, "1" if enabled else "0")
             key = "bootSound" if attr == "boot_sound" else "mcuPowersave"
             self.settings[key] = bool(enabled)
@@ -1782,95 +1860,6 @@ class HandheldEngine:
                 f"{self.slot_b['fpsPerWatt']:.2f} vs {self.slot_a['fpsPerWatt']:.2f} FPS/W"
             )
         return f"{self.slot_b['label']} vs {self.slot_a['label']}: {dw:+.1f}W · {dt:+.1f}°C · {dm:+d} min battery"
-
-    # ==================== MANGOHUD HANDHELD PRESETS ====================
-
-    def apply_mangohud_preset(self, preset: str) -> Dict[str, Any]:
-        key = preset.strip().lower()
-        try:
-            self.mangohud_conf.parent.mkdir(parents=True, exist_ok=True)
-            backup = self.mangohud_conf.with_suffix(".conf.electron.bak")
-            if self.mangohud_conf.exists() and not backup.exists():
-                shutil.copy2(self.mangohud_conf, backup)
-
-            if key == "off":
-                lines = [
-                    "# Generated by Electron Handheld (Overlay Hidden)",
-                    "no_display",
-                ]
-            elif key == "minimal":
-                lines = [
-                    "# Generated by Electron Handheld (Minimal Bar)",
-                    "legacy_layout=0",
-                    "horizontal",
-                    "position=top-left",
-                    "background_alpha=0.65",
-                    "round_corners=8",
-                    "fps",
-                    "fps_metrics=avg,0.01",
-                    "gpu_temp",
-                    "battery",
-                    "battery_watt",
-                    "battery_time",
-                ]
-            elif key == "compact":
-                lines = [
-                    "# Generated by Electron Handheld (Compact Card)",
-                    "legacy_layout=0",
-                    "position=top-left",
-                    "background_alpha=0.75",
-                    "round_corners=10",
-                    "fps",
-                    "fps_metrics=avg,0.01,0.001",
-                    "frametime",
-                    "gpu_stats",
-                    "gpu_temp",
-                    "gpu_power",
-                    "cpu_stats",
-                    "cpu_temp",
-                    "battery",
-                    "battery_watt",
-                    "battery_time",
-                    "fan",
-                ]
-            else:
-                key = "full"
-                lines = [
-                    "# Generated by Electron Handheld (Full Frametime)",
-                    "legacy_layout=0",
-                    "position=top-left",
-                    "background_alpha=0.82",
-                    "round_corners=10",
-                    "fps",
-                    "fps_metrics=avg,0.01,0.001",
-                    "frame_timing=1",
-                    "present_mode",
-                    "gpu_stats",
-                    "gpu_temp",
-                    "gpu_core_clock",
-                    "gpu_power",
-                    "cpu_stats",
-                    "cpu_temp",
-                    "ram",
-                    "vram",
-                    "battery",
-                    "battery_watt",
-                    "battery_time",
-                    "fan",
-                ]
-            tmp = self.mangohud_conf.with_suffix(".conf.tmp")
-            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            self._chown_to_user(tmp)
-            os.replace(tmp, self.mangohud_conf)
-            self._chown_to_user(self.mangohud_conf.parent)
-            self._chown_to_user(self.mangohud_conf)
-            if backup.exists():
-                self._chown_to_user(backup)
-            self.settings["mangoPreset"] = key
-            self._save_settings()
-            return {"ok": True, "message": f"MangoHud → {key.title()}"}
-        except Exception as exc:
-            return {"ok": False, "message": str(exc)}
 
     # ==================== SHARED PERSISTENCE ====================
 

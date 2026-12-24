@@ -99,7 +99,7 @@ internal sealed class Program
         using var fans = new LinuxHwmonFanService();
         var specs = new LinuxHardwareSpecsService().GetSpecs();
         var health = new LinuxHealthAuditService(gpu, hh).RunAudit();
-        var (games, ues) = new LinuxGameScannerService().ScanAll();
+        var games = new LinuxGameScannerService().ScanAll();
 
         var g = gpu.Poll();
         var h = hh.Poll();
@@ -114,7 +114,7 @@ internal sealed class Program
         Console.WriteLine($"Health Score: {health.Score}/100 ({health.Items.Count} checks)");
         foreach (var it in health.Items)
             Console.WriteLine($"  [{it.Status.ToUpperInvariant(),-7}] {it.Title}: {it.CurrentValue}");
-        Console.WriteLine($"Games Found : {games.Count} games, {ues.Count} Proton UE configs | hwmon fans={fans.GetChannelsSnapshot().Count}");
+        Console.WriteLine($"Games Found : {games.Count} games | hwmon fans={fans.GetChannelsSnapshot().Count}");
         var daemonPing = LinuxDaemonClient.Call("ping", timeoutMs: 1200);
         Console.WriteLine($"Daemon IPC  : Available={LinuxDaemonClient.IsAvailable(forceCheck: true)} ({(daemonPing.Ok ? daemonPing.Message : "not running")})");
         return 0;
@@ -296,22 +296,18 @@ internal sealed class Program
             Assert(mhRest.Ok && File.ReadAllText(mhPath).Contains("# user original config"),
                 "MangoHud 1-click backup restore verified");
 
-            // 4. Steam + Anti-Cheat + Upscaler + Proton UE5 GameUserSettings.ini test
+            // 4. Steam + Anti-Cheat + Upscaler scan test
             string fakeHome = Path.Combine(tmp, "home");
             string steamApps = Path.Combine(fakeHome, ".local", "share", "Steam", "steamapps");
             string game1 = Path.Combine(steamApps, "common", "Cyberpunk 2077");
             string game2 = Path.Combine(steamApps, "common", "Apex Legends");
-            string ueIniDir = Path.Combine(steamApps, "compatdata", "1091500", "pfx", "drive_c", "users", "steamuser", "AppData", "Local", "CPGame", "Saved", "Config", "WindowsNoEditor");
             Directory.CreateDirectory(game1);
             Directory.CreateDirectory(game2);
-            Directory.CreateDirectory(ueIniDir);
 
             File.WriteAllText(Path.Combine(steamApps, "appmanifest_1091500.acf"), "\"AppState\" { \"appid\" \"1091500\" \"name\" \"Cyberpunk 2077\" \"installdir\" \"Cyberpunk 2077\" }");
             File.WriteAllText(Path.Combine(steamApps, "appmanifest_1172470.acf"), "\"AppState\" { \"appid\" \"1172470\" \"name\" \"Apex Legends\" \"installdir\" \"Apex Legends\" }");
             File.WriteAllText(Path.Combine(game1, "nvngx_dlss.dll"), "stub");
             File.WriteAllText(Path.Combine(game2, "EasyAntiCheat_EOS.exe"), "stub");
-            string ueIni = Path.Combine(ueIniDir, "GameUserSettings.ini");
-            File.WriteAllText(ueIni, "[ScalabilityGroups]\nsg.ShadowQuality=3\nsg.FoliageQuality=3\n");
 
             // Symlink .steam/steam -> .local/share/Steam + libraryfolders.vdf to verify zero duplicates on Bazzite/SteamOS!
             string dotSteam = Path.Combine(fakeHome, ".steam");
@@ -322,17 +318,12 @@ internal sealed class Program
             File.WriteAllText(Path.Combine(steamApps, "libraryfolders.vdf"), $"\"libraryfolders\" {{ \"0\" {{ \"path\" \"{steamSymlink}\" }} }}");
 
             var scanner = new LinuxGameScannerService();
-            var (games, ues) = scanner.ScanAll(fakeHome);
+            var games = scanner.ScanAll(fakeHome);
             Assert(games.Count == 2, $"Steam scanner deduplicated symlinked libraries cleanly (found {games.Count} unique games)");
             var cp = games.FirstOrDefault(g => g.Name == "Cyberpunk 2077");
             var apex = games.FirstOrDefault(g => g.Name == "Apex Legends");
             Assert(cp != null && cp.ModSafe && cp.Upscalers.Contains("DLSS"), "Mod-safe game + DLSS detected");
             Assert(apex != null && !apex.ModSafe, "Anti-cheat game flagged Read-Only");
-            Assert(ues.Count == 1, "Proton UE GameUserSettings.ini discovered inside compatdata");
-            var ueApply = scanner.ApplyUePreset(ues[0], "max-fps");
-            Assert(ueApply.Ok && File.ReadAllText(ueIni).Contains("sg.ShadowQuality=0"), "Proton UE Max FPS preset applied with backup");
-            var ueRest = scanner.RestoreUeBackup(ues[0]);
-            Assert(ueRest.Ok && File.ReadAllText(ueIni).Contains("sg.ShadowQuality=3"), "Proton UE backup restored cleanly");
 
             // 5. Linux Health Audit test (4 pillars + plain-text report)
             var health = new LinuxHealthAuditService(gpu).RunAudit();

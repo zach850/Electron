@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.8.2] — 2026-12-23
+### Simplified & Streamlined (Handheld, Linux & Shared Core)
+- **Lean 3-Tab Decky Loader QAM (`Power | Tune | Gear`):** Removed the separate `Lab` tab and redundant Gaming-Mode MangoHud preset switcher (Gamescope's native overlay covers Gaming Mode), folded A/B FPS/Watt Diff into a collapsed-by-default toggle in `Gear`, dropped redundant CPU Governor pills (AMD P-State EPP covers all tiers), and simplified GPU Clock control to `Dynamic Auto | Fixed MHz`.
+- **Single-Writer `electron-daemon` Bridge (`Electron.Decky` ↔ `Electron.Linux`):** Decky now delegates hardware tuning writes (including `hh_set_cpu_max_clock`) through `/run/electron/electrond.sock` whenever `electron-daemon` is active, with automatic direct-sysfs fallback on standalone SteamOS installs.
+- **Shared Cross-Platform ProfileDiff Math (`Shared/ProfileDiffMath.cs`):** Extracted the duplicated Kneedle empirical V/F knee solver, block/AR(1) Welch's t-test, critical-t table, game alias canonicalizer, and goal defaults into one shared module compiled by both Windows and Linux.
+- **Removed Legacy Linux UE `.ini` Optimizer:** Matches Windows `v1.3.0+` cleanliness across `Electron.Linux`.
+
 ## [v1.8.1] — 2026-12-23
 ### Added & Overhauled (Handheld & Decky Loader)
 - **Zero-Bleed 4-Tab Decky Loader QAM UI (`Electron.Decky`):** Replaced overflowing multi-column `<ButtonItem>` grids with inline-guarded `<DialogButton>` tiles inside `minmax(0, 1fr)` grids, a pinned 4-KPI telemetry header (`APU | SYS | TEMP | FAN` + charging/bypass/runtime badge + active scope pill), and 4 controller-first tabs (**Power · Tune · Lab · Gear**).
