@@ -44,6 +44,8 @@ interface FrametimeState {
 interface AutoTdpState {
   enabled: boolean;
   targetFps: number;
+  effectiveTargetFps?: number;
+  lsfgAutoSync?: boolean;
   minW: number;
   maxW: number;
   perGame: boolean;
@@ -79,13 +81,25 @@ interface LsfgState {
   installed: boolean;
   version: number;
   libFound?: boolean;
+  layerFound?: boolean;
   dllFound: boolean;
   wrapperReady?: boolean;
+  wrapperManaged?: boolean;
+  wrapperHasProfile?: boolean;
+  confVersionMismatch?: boolean;
   wrapperToken?: string;
   profileName: string;
   multiplier: number;
   flowScalePct: number;
   performanceMode: boolean;
+  allowFp16?: boolean;
+  pacingMode?: string;
+  hdrMode?: boolean;
+  overridePresentMode?: boolean;
+  preserveSwapchain?: boolean;
+  presetId?: string;
+  activeInGame?: boolean;
+  issues?: string[];
 }
 
 interface FpsOverlayState {
@@ -161,6 +175,7 @@ interface HandheldState {
   fpptMaxW: number;
   thermalProfile: string;
   onAcPower: boolean;
+  isDocked?: boolean;
   batteryPct: number;
   batteryStatus: string;
   batteryDrawW: number;
@@ -206,6 +221,7 @@ interface HandheldState {
   supportsRgbSleepAnim: boolean;
   rgb: RgbState;
   acAutoSwitch: boolean;
+  dockedAutoSwitch?: boolean;
   tdpGuard: boolean;
   resumeReapply: boolean;
   resumeCount: number;
@@ -244,6 +260,7 @@ const setGpuClock = callable<[min_mhz: number, max_mhz: number], ActionResult>("
 const setChargeLimit = callable<[pct: number], ActionResult>("set_charge_limit");
 const setAsusToggle = callable<[attr: string, enabled: boolean], ActionResult>("set_asus_toggle");
 const setAcAutoSwitch = callable<[enabled: boolean], ActionResult>("set_ac_auto_switch");
+const setDockedAutoSwitch = callable<[enabled: boolean], ActionResult>("set_docked_auto_switch");
 const setResumeReapply = callable<[enabled: boolean], ActionResult>("set_resume_reapply");
 const onResume = callable<[], ActionResult>("on_resume");
 const setRgb = callable<
@@ -254,11 +271,28 @@ const setActiveGame = callable<[app_id: string | null, name: string], ActionResu
 const setPerGameEnabled = callable<[app_id: string, name: string, enabled: boolean], ActionResult>("set_per_game_enabled");
 const copySlotProfile = callable<[direction: string], ActionResult>("copy_slot_profile");
 const deletePerGameProfile = callable<[app_id: string], ActionResult>("delete_per_game_profile");
-const setAutoTdp = callable<[enabled: boolean, target_fps?: number, min_w?: number, max_w?: number], ActionResult>("set_auto_tdp");
+const setAutoTdp = callable<
+  [enabled: boolean, target_fps?: number, min_w?: number, max_w?: number, lsfg_auto_sync?: boolean],
+  ActionResult
+>("set_auto_tdp");
 const setTdpGuard = callable<[enabled: boolean], ActionResult>("set_tdp_guard");
 const dismissTdpConflict = callable<[], ActionResult>("dismiss_tdp_conflict");
 const togglePauseGame = callable<[app_id: string, pause?: boolean | null], ActionResult>("toggle_pause_game");
-const setLsfg = callable<[multiplier?: number | null, flow_scale_pct?: number | null, performance_mode?: boolean | null], ActionResult>("set_lsfg");
+const setLsfg = callable<
+  [
+    multiplier?: number | null,
+    flow_scale_pct?: number | null,
+    performance_mode?: boolean | null,
+    allow_fp16?: boolean | null,
+    pacing_mode?: string | null,
+    hdr_mode?: boolean | null,
+    override_present_mode?: boolean | null,
+    preserve_swapchain?: boolean | null
+  ],
+  ActionResult
+>("set_lsfg");
+const applyLsfgPreset = callable<[preset_id: string], ActionResult>("apply_lsfg_preset");
+const repairLsfg = callable<[], ActionResult>("repair_lsfg");
 const prepareLsfgGame = callable<[app_id: string, game_name?: string, enable?: boolean], PrepareLsfgResult>("prepare_lsfg_game");
 const scanStorage = callable<[], StorageScanResult>("scan_storage");
 const cleanStorage = callable<[mode: string], ActionResult>("clean_storage");
@@ -611,6 +645,7 @@ function Content() {
   const [st, setSt] = useState<HandheldState | null>(null);
   const [tab, setTab] = useState<TabId>("power");
   const [showAdvancedTdp, setShowAdvancedTdp] = useState(false);
+  const [showLsfgAdvanced, setShowLsfgAdvanced] = useState(false);
   const [showStorage, setShowStorage] = useState(false);
   const [showFlatpak, setShowFlatpak] = useState(false);
 
@@ -1265,6 +1300,8 @@ function Content() {
                     >
                       {lsfgBusy
                         ? "LSFG..."
+                        : st.lsfg.activeInGame && st.lsfg.multiplier >= 2
+                        ? `● LIVE ${st.lsfg.multiplier}×`
                         : lsfgSnap?.enabled
                         ? `✓ LSFG ${Math.max(2, st.lsfg.multiplier)}×`
                         : "⚡ 1-Tap LSFG"}
@@ -1280,7 +1317,7 @@ function Content() {
                   onChange={(v) => {
                     const nextVal = typeof v === "boolean" ? v : !st.perGameEnabled;
                     if (nextVal === Boolean(st.perGameEnabled)) return;
-                    const pwrTag = st.onAcPower ? "AC" : "BAT";
+                    const pwrTag = st.isDocked && st.dockedAutoSwitch !== false ? "DOCK" : st.onAcPower ? "AC" : "BAT";
                     runOptimistic(
                       "perGame",
                       (s) => ({
@@ -1353,7 +1390,9 @@ function Content() {
                   st.autoTdp?.enabled
                     ? `${st.autoTdp.status}${
                         st.lsfg?.installed && st.lsfg.multiplier >= 2
-                          ? ` • ${st.autoTdp.targetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps * st.lsfg.multiplier} FPS`
+                          ? st.autoTdp.lsfgAutoSync !== false && (st.autoTdp.effectiveTargetFps || 0) < st.autoTdp.targetFps
+                            ? ` • Base ${st.autoTdp.effectiveTargetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps} FPS`
+                            : ` • ${st.autoTdp.targetFps}×${st.lsfg.multiplier}=${st.autoTdp.targetFps * st.lsfg.multiplier} FPS`
                           : st.autoTdp.savedWatts > 0
                           ? ` • -${st.autoTdp.savedWatts}W`
                           : ""
@@ -1394,6 +1433,28 @@ function Content() {
                     ))}
                   </TileGrid>
                 </PanelSectionRow>
+                {st.lsfg?.installed && st.lsfg.multiplier >= 2 && (
+                  <PanelSectionRow>
+                    <ToggleField
+                      label="LSFG Base-FPS Sync"
+                      description={
+                        st.autoTdp.lsfgAutoSync !== false
+                          ? `Targets ${st.autoTdp.effectiveTargetFps || Math.round(st.autoTdp.targetFps / st.lsfg.multiplier)} base FPS → ${st.autoTdp.targetFps} FPS (${st.lsfg.multiplier}×)`
+                          : `Targets full ${st.autoTdp.targetFps} base FPS`
+                      }
+                      checked={st.autoTdp.lsfgAutoSync !== false}
+                      onChange={(v) => {
+                        const nextVal = typeof v === "boolean" ? v : !(st.autoTdp.lsfgAutoSync !== false);
+                        runOptimistic(
+                          "autoTdpLsfg",
+                          (s) => ({ ...s, autoTdp: { ...s.autoTdp, lsfgAutoSync: nextVal } }),
+                          () => setAutoTdp(true, st.autoTdp.targetFps, autoMinDraft, autoMaxDraft, nextVal),
+                          { refreshAfter: true }
+                        );
+                      }}
+                    />
+                  </PanelSectionRow>
+                )}
                 <PanelSectionRow>
                   <SliderField
                     label={`Floor: ${autoMinDraft}W`}
@@ -1683,16 +1744,79 @@ function Content() {
 
           {st.lsfg?.installed && (
             <PanelSection title={`Lossless Scaling (lsfg-vk v${st.lsfg.version || 1})`}>
+              {st.lsfg.issues && st.lsfg.issues.length > 0 && (
+                <PanelSectionRow>
+                  <div
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      borderRadius: "6px",
+                      background: "rgba(245, 158, 11, 0.12)",
+                      border: "1px solid rgba(245, 158, 11, 0.35)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "6px",
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: "9.5px",
+                        color: "#FBBF24",
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ⚠ {st.lsfg.issues[0]}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lsfgBusy}
+                      onClick={async () => {
+                        setLsfgBusy(true);
+                        try {
+                          notify(await repairLsfg());
+                          refresh(true);
+                        } finally {
+                          if (mountedRef.current) setLsfgBusy(false);
+                        }
+                      }}
+                      style={{
+                        flexShrink: 0,
+                        padding: "3px 7px",
+                        borderRadius: "4px",
+                        border: "1px solid #F59E0B",
+                        background: "rgba(245, 158, 11, 0.2)",
+                        color: "#FEF3C7",
+                        fontSize: "9.5px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Fix
+                    </button>
+                  </div>
+                </PanelSectionRow>
+              )}
+
               <PanelSectionRow>
                 <div style={{ width: "100%" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>
-                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {st.lsfg.profileName || "Frame Gen"}{st.lsfg.dllFound ? "" : " (DLL missing)"}
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: st.lsfg.activeInGame ? "#34D399" : "#94A3B8", fontWeight: st.lsfg.activeInGame ? 700 : 400 }}>
+                      {st.lsfg.activeInGame
+                        ? `● LIVE · ${st.lsfg.profileName || "Active"}`
+                        : `${st.lsfg.profileName || "Frame Gen"}${st.lsfg.dllFound ? "" : " (DLL missing)"}`}
                     </span>
                     <strong style={{ color: st.lsfg.multiplier >= 2 ? "#34D399" : "#64748B", flexShrink: 0, whiteSpace: "nowrap" }}>
                       {st.lsfg.multiplier <= 1
                         ? "OFF (1×)"
-                        : `${st.lsfg.multiplier}×${st.autoTdp?.enabled ? ` (${st.autoTdp.targetFps * st.lsfg.multiplier} FPS)` : ""}`}
+                        : (() => {
+                            if (!st.autoTdp?.enabled) return `${st.lsfg.multiplier}×`;
+                            const base = st.autoTdp.effectiveTargetFps || st.autoTdp.targetFps;
+                            return `${st.lsfg.multiplier}× (${base}→${base * st.lsfg.multiplier} FPS)`;
+                          })()}
                     </strong>
                   </div>
                   <TileGrid cols={4}>
@@ -1704,7 +1828,7 @@ function Content() {
                         onClick={() =>
                           runOptimistic(
                             "lsfg",
-                            (s) => ({ ...s, lsfg: { ...s.lsfg, multiplier: m } }),
+                            (s) => ({ ...s, lsfg: { ...s.lsfg, multiplier: m, presetId: m === 1 ? "off" : "custom" } }),
                             () => setLsfg(m, null, null)
                           )
                         }
@@ -1714,6 +1838,45 @@ function Content() {
                     ))}
                   </TileGrid>
                 </div>
+              </PanelSectionRow>
+
+              <PanelSectionRow>
+                <TileGrid cols={3}>
+                  {[
+                    { id: "smooth", label: "Smooth 2×", mult: 2, flow: 75, perf: true, pacing: "vsync" },
+                    { id: "crisp", label: "Crisp 2×", mult: 2, flow: 90, perf: false, pacing: "vsync" },
+                    { id: "vrr", label: "VRR 3×", mult: 3, flow: 65, perf: true, pacing: "none" },
+                  ].map((pr) => (
+                    <TileBtn
+                      key={pr.id}
+                      compact
+                      active={st.lsfg.presetId === pr.id}
+                      accentColor="#22D3EE"
+                      onClick={() => {
+                        setLsfgFlowDraft(pr.flow);
+                        runOptimistic(
+                          "lsfgPreset",
+                          (s) => ({
+                            ...s,
+                            lsfg: {
+                              ...s.lsfg,
+                              multiplier: pr.mult,
+                              flowScalePct: pr.flow,
+                              performanceMode: pr.perf,
+                              pacingMode: pr.pacing,
+                              allowFp16: true,
+                              presetId: pr.id,
+                            },
+                          }),
+                          () => applyLsfgPreset(pr.id),
+                          { refreshAfter: true }
+                        );
+                      }}
+                    >
+                      {pr.label}
+                    </TileBtn>
+                  ))}
+                </TileGrid>
               </PanelSectionRow>
 
               {st.lsfg.multiplier >= 2 && (
@@ -1732,13 +1895,13 @@ function Content() {
                   <PanelSectionRow>
                     <ToggleField
                       label="LSFG Performance Mode"
-                      description="Lower GPU overhead for handheld APUs"
+                      description="Lighter optical-flow model for handheld APUs"
                       checked={st.lsfg.performanceMode}
                       onChange={(v) => {
                         if (v === st.lsfg.performanceMode) return;
                         runOptimistic(
                           "lsfgPerf",
-                          (s) => ({ ...s, lsfg: { ...s.lsfg, performanceMode: v } }),
+                          (s) => ({ ...s, lsfg: { ...s.lsfg, performanceMode: v, presetId: "custom" } }),
                           () => setLsfg(null, null, v)
                         );
                       }}
@@ -1771,7 +1934,7 @@ function Content() {
                           {lsfgBusy
                             ? "Updating launch opts..."
                             : lsfgSnap?.enabled
-                            ? `✓ LSFG ON · ${lsfgSnap.displayName || lsfgTarget.name}`
+                            ? `${st.lsfg.activeInGame ? "● LIVE" : "✓ LSFG ON"} · ${lsfgSnap.displayName || lsfgTarget.name}`
                             : `⚡ 1-Tap LSFG · ${lsfgSnap?.displayName || lsfgTarget.name}`}
                         </span>
                         <span
@@ -1789,7 +1952,7 @@ function Content() {
                       style={{
                         marginTop: "3px",
                         fontSize: "9.5px",
-                        color: !st.lsfg.dllFound || st.lsfg.libFound === false ? "#F59E0B" : "#94A3B8",
+                        color: !st.lsfg.dllFound || st.lsfg.libFound === false ? "#F59E0B" : st.lsfg.activeInGame ? "#34D399" : "#94A3B8",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
@@ -1799,9 +1962,11 @@ function Content() {
                         ? "⚠ Lossless.dll missing — install Lossless Scaling on Steam"
                         : st.lsfg.libFound === false
                         ? "⚠ liblsfg-vk.so missing — install lsfg-vk runtime"
+                        : st.lsfg.activeInGame
+                        ? "Hooked in running game · sliders hot-reload live"
                         : lsfgSnap?.enabled
                         ? lsfgTarget.isRunning
-                          ? "Active in launch opts · relaunch game to apply"
+                          ? "Active in launch opts · relaunch game to hook"
                           : "Ready in launch opts · press Play for Frame Gen"
                         : lsfgTarget.isRunning
                         ? "Adds ~/lsfg %command% (preserves existing opts)"
@@ -1815,6 +1980,139 @@ function Content() {
                     Open any game page or launch a game to enable 1-Tap LSFG.
                   </div>
                 </PanelSectionRow>
+              )}
+
+              <PanelSectionRow>
+                <ToggleField
+                  label="LSFG Advanced & Health"
+                  description={`Pacing ${(st.lsfg.pacingMode || "vsync").toUpperCase()} · FP16 ${st.lsfg.allowFp16 !== false ? "ON" : "OFF"}${st.lsfg.hdrMode ? " · HDR" : ""}`}
+                  checked={showLsfgAdvanced}
+                  onChange={setShowLsfgAdvanced}
+                />
+              </PanelSectionRow>
+
+              {showLsfgAdvanced && (
+                <>
+                  <PanelSectionRow>
+                    <div style={{ width: "100%" }}>
+                      <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>Frame Pacing</div>
+                      <TileGrid cols={2}>
+                        {[
+                          { id: "vsync", label: "VSync (Smooth)" },
+                          { id: "none", label: "None (VRR Low-Lat)" },
+                        ].map((pm) => (
+                          <TileBtn
+                            key={pm.id}
+                            compact
+                            active={(st.lsfg.pacingMode || "vsync") === pm.id}
+                            accentColor="#22D3EE"
+                            onClick={() =>
+                              runOptimistic(
+                                "lsfgPacing",
+                                (s) => ({ ...s, lsfg: { ...s.lsfg, pacingMode: pm.id, presetId: "custom" } }),
+                                () => setLsfg(null, null, null, null, pm.id)
+                              )
+                            }
+                          >
+                            {pm.label}
+                          </TileBtn>
+                        ))}
+                      </TileGrid>
+                    </div>
+                  </PanelSectionRow>
+                  <PanelSectionRow>
+                    <ToggleField
+                      label="FP16 Acceleration"
+                      description="Fast half-precision math for AMD RDNA2/RDNA3"
+                      checked={st.lsfg.allowFp16 !== false}
+                      onChange={(v) => {
+                        const nv = typeof v === "boolean" ? v : !(st.lsfg.allowFp16 !== false);
+                        runOptimistic(
+                          "lsfgFp16",
+                          (s) => ({ ...s, lsfg: { ...s.lsfg, allowFp16: nv } }),
+                          () => setLsfg(null, null, null, nv)
+                        );
+                      }}
+                    />
+                  </PanelSectionRow>
+                  <PanelSectionRow>
+                    <ToggleField
+                      label="HDR Mode"
+                      description="Preserves HDR output & syncs DXVK_HDR in ~/lsfg"
+                      checked={Boolean(st.lsfg.hdrMode)}
+                      onChange={(v) => {
+                        const nv = typeof v === "boolean" ? v : !st.lsfg.hdrMode;
+                        runOptimistic(
+                          "lsfgHdr",
+                          (s) => ({ ...s, lsfg: { ...s.lsfg, hdrMode: nv } }),
+                          () => setLsfg(null, null, null, null, null, nv)
+                        );
+                      }}
+                    />
+                  </PanelSectionRow>
+                  {(st.lsfg.version || 2) >= 2 && (
+                    <>
+                      <PanelSectionRow>
+                        <ToggleField
+                          label="Override Present Mode"
+                          description="Force FIFO pacing (disable only if game black-screens)"
+                          checked={st.lsfg.overridePresentMode !== false}
+                          onChange={(v) => {
+                            const nv = typeof v === "boolean" ? v : !(st.lsfg.overridePresentMode !== false);
+                            runOptimistic(
+                              "lsfgOpm",
+                              (s) => ({ ...s, lsfg: { ...s.lsfg, overridePresentMode: nv } }),
+                              () => setLsfg(null, null, null, null, null, null, nv)
+                            );
+                          }}
+                        />
+                      </PanelSectionRow>
+                      <PanelSectionRow>
+                        <ToggleField
+                          label="Preserve Swapchain Count"
+                          description="Compatibility fix for strict Vulkan swapchain games"
+                          checked={Boolean(st.lsfg.preserveSwapchain)}
+                          onChange={(v) => {
+                            const nv = typeof v === "boolean" ? v : !st.lsfg.preserveSwapchain;
+                            runOptimistic(
+                              "lsfgSwp",
+                              (s) => ({ ...s, lsfg: { ...s.lsfg, preserveSwapchain: nv } }),
+                              () => setLsfg(null, null, null, null, null, null, null, nv)
+                            );
+                          }}
+                        />
+                      </PanelSectionRow>
+                    </>
+                  )}
+                  <PanelSectionRow>
+                    <div style={{ width: "100%" }}>
+                      <div style={{ fontSize: "9.5px", color: "#94A3B8", marginBottom: "5px", display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        <span style={{ color: st.lsfg.libFound ? "#34D399" : "#F59E0B" }}>Lib {st.lsfg.libFound ? "✓" : "✗"}</span>
+                        <span style={{ color: st.lsfg.layerFound ? "#34D399" : "#F59E0B" }}>Layer {st.lsfg.layerFound ? "✓" : "✗"}</span>
+                        <span style={{ color: st.lsfg.dllFound ? "#34D399" : "#F59E0B" }}>DLL {st.lsfg.dllFound ? "✓" : "✗"}</span>
+                        <span style={{ color: st.lsfg.wrapperReady ? "#34D399" : "#F59E0B" }}>~/lsfg {st.lsfg.wrapperReady ? "✓" : "✗"}</span>
+                        <span style={{ color: st.lsfg.activeInGame ? "#34D399" : "#64748B" }}>Hook {st.lsfg.activeInGame ? "●" : "○"}</span>
+                      </div>
+                      <TileGrid cols={1}>
+                        <TileBtn
+                          compact
+                          disabled={lsfgBusy}
+                          onClick={async () => {
+                            setLsfgBusy(true);
+                            try {
+                              notify(await repairLsfg());
+                              refresh(true);
+                            } finally {
+                              if (mountedRef.current) setLsfgBusy(false);
+                            }
+                          }}
+                        >
+                          Verify &amp; Auto-Repair LSFG Config
+                        </TileBtn>
+                      </TileGrid>
+                    </div>
+                  </PanelSectionRow>
+                </>
               )}
             </PanelSection>
           )}
@@ -2023,6 +2321,27 @@ function Content() {
                     "acAutoSwitch",
                     (s) => ({ ...s, acAutoSwitch: v }),
                     () => setAcAutoSwitch(v)
+                  );
+                }}
+              />
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <ToggleField
+                label="Docked Auto-Switch"
+                description={
+                  st.isDocked
+                    ? "External display detected • Docked profile active"
+                    : "Auto-switches to Docked TDP & fan curve on HDMI/DP + AC"
+                }
+                checked={st.dockedAutoSwitch !== false}
+                onChange={(v) => {
+                  const nextVal = typeof v === "boolean" ? v : !(st.dockedAutoSwitch !== false);
+                  runOptimistic(
+                    "dockedAutoSwitch",
+                    (s) => ({ ...s, dockedAutoSwitch: nextVal }),
+                    () => setDockedAutoSwitch(nextVal),
+                    { refreshAfter: true }
                   );
                 }}
               />

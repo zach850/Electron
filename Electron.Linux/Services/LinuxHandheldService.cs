@@ -1403,6 +1403,7 @@ public sealed class LinuxHandheldService : IDisposable
         s.Rgb ??= new HandheldRgbConfig();
         s.BatteryProfile ??= new HandheldPowerProfile();
         s.AcProfile ??= new HandheldPowerProfile { PresetId = "performance", SplW = 25, SpptW = 35, FpptW = 45, ThermalProfile = "performance" };
+        s.DockedProfile ??= new HandheldPowerProfile { PresetId = "turbo", SplW = 30, SpptW = 40, FpptW = 50, ThermalProfile = "performance", CpuEpp = "performance", FanPreset = "cool" };
         s.FanCurve ??= new HandheldFanCurveConfig();
         s.FanCurve.Preset = string.IsNullOrWhiteSpace(s.FanCurve.Preset) ? "auto" : s.FanCurve.Preset;
         if (s.FanCurve.Fan1Points == null || s.FanCurve.Fan1Points.Count != 8)

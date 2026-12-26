@@ -91,10 +91,12 @@ public sealed class AdaptiveCrashGuardService : IDisposable
     {
         try
         {
-            // Official Windows Display Driver TDR (Event 4101) & NVIDIA nvlddmkm fault (14 / 153)
+            // Official Windows Display Driver TDR (Event 4101) + NVIDIA / AMD / Intel vendor driver fault events
             const string xpath =
                 "*[System[(Provider[@Name='Display'] and EventID=4101) or " +
-                "(Provider[@Name='nvlddmkm'] and (EventID=14 or EventID=153))]]";
+                "(Provider[@Name='nvlddmkm'] and (EventID=14 or EventID=153)) or " +
+                "((Provider[@Name='amdkmdag'] or Provider[@Name='amdwddmg']) and (EventID=4101 or EventID=1 or EventID=14)) or " +
+                "((Provider[@Name='igfx'] or Provider[@Name='igdkmdn64'] or Provider[@Name='igdkmdnd64'] or Provider[@Name='xe']) and (EventID=4101 or EventID=14))]]";
 
             var query = new EventLogQuery("System", PathType.LogName, xpath);
             _tdrWatcher = new EventLogWatcher(query);

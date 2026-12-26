@@ -2,6 +2,28 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v2.0.0] — 2026-12-25
+### Added — Handheld Sub-Second AutoTDP, Docked Profiles & Full Multi-Vendor Parity
+- **Sub-Second Handheld Frametimes & Menu-Aware AutoTDP (`Electron.Decky`):**
+  - Added Gamescope `focus=steam` vs. `focus=<appid>` tracking in `FrametimeMonitor` so AutoTDP automatically pauses while you're in Steam menus/overlays instead of chasing 60 Hz UI frames.
+  - Added auto-discovered incremental MangoHud CSV tailing (`~/MangoHud`, `~/.local/share/MangoHud`) for real per-frame frametimes and true `1% Low` readings alongside Gamescope `stats.pipe`.
+  - Upgraded the Decky background watcher loop to an adaptive **500ms cadence** whenever AutoTDP is active (dropping back to 1.5s when idle).
+- **Smarter Handheld Profiles (`Electron.Decky` & `Electron.Linux`):**
+  - **Docked vs. Handheld AC vs. Battery Auto-Switch:** Automatically detects external HDMI/DP displays via `/sys/class/drm/card*-HDMI/DP-*/status` (3s cached, excluding built-in `eDP`/`DSI`/`LVDS`) and switches cleanly across `BAT`, `AC`, and `DOCK` power/fan profiles (toggleable in `Gear → Protection & Hardware`).
+  - **LSFG Base-FPS Sync for AutoTDP:** When Lossless Scaling (`2×–4×`) and `LSFG Base-FPS Sync` are enabled, AutoTDP targets the real base render FPS (`target / mult`, e.g., `30 FPS` base for `60 FPS` output at `2×` or `60 FPS` base for `120 FPS` output) instead of over-boosting TDP chasing the multiplied target.
+  - **Per-Game FPS Overlay Level & LSFG Multiplier Persistence:** Per-game profiles (schema v3, shared cleanly with `Electron.Linux`) now remember your chosen FPS Overlay preset (`Off | FPS | Bar | Full`) and LSFG multiplier and restore them automatically on game launch/exit.
+- **Pro Lossless Scaling (`lsfg-vk` v1 & v2) Engine (`Electron.Decky`):**
+  - **Bulletproof `~/lsfg` v2 Wrapper & Auto-Upgrade:** Automatically exports `LSFGVK_PROFILE` + `LSFGVK_CONFIG` (fixing silent v2 activation failures), syncs `DXVK_HDR` when HDR Mode is toggled, auto-discovers the real running `.exe` name for `active_in` (cleaning legacy numeric App IDs), and preserves unknown `conf.toml` keys (e.g. `model = "lsfg-4.0"`).
+  - **1-Tap Handheld Presets & Full Live Controls:** Added **`Smooth 2×`** (`75% · Perf · VSync · FP16`), **`Crisp 2×`** (`90% · Quality · VSync · FP16`), and **`VRR 3×`** (`65% · Perf · Pacing None · FP16`) presets, plus collapsible **Frame Pacing (`VSync` / `None` VRR)**, **FP16 Acceleration**, **HDR Mode**, **Override Present Mode**, and **Preserve Swapchain** toggles — all hot-reloading live mid-game and persisted per-game.
+  - **Live Hook Verification & 1-Tap Auto-Repair:** Reads `/proc/<pid>/maps` (2 s cached) to show real **`● LIVE`** hook status in the QAM, scans SD card / `/run/media` & `/var/mnt` Steam libraries for `Lossless.dll`, and adds a 1-tap **Auto-Repair** fix for mismatched `conf.toml` schemas, missing DLL paths, or outdated wrappers.
+- **Full Windows AMD Radeon & Intel Arc Parity (`Electron.Windows`):**
+  - **AMD Radeon (`ADL2` / `OverDrive 8`):** Added driver-level **FRTC FPS Cap** (`ADL2_Adapter_FrameRateTargetControl_Set`) integrated into per-game **Games** tab extras and `FocusModeService` (with automatic revert on game exit), plus live PCIe link width (`Gen 3/4/5 xN`) and thermal/power throttle telemetry.
+  - **Intel Arc (`IGCL` / `ControlLib.dll`):** Wired real IGCL device enumeration, live power/thermal/voltage/clock telemetry (`ctlPowerTelemetryGet` with energy-delta watts & throttle flags), real undervolting/power/clock tuning (`ctlOverclockGpuVoltageOffsetSet`, `ctlOverclockPowerLimitSet`, `ctlOverclockGpuFrequencyOffsetSet`), and Battlemage (`B580`/`B570`) + Alchemist (`A770`/`A750`/`A580`/`A380`) tier calibration.
+  - **Multi-Vendor Crash Guard v2:** Expanded the Windows Event Log TDR watcher to catch `amdkmdag`/`amdwddmg` (AMD) and `igfx`/`igdkmdn64`/`igdkmdnd64`/`xe` (Intel) driver resets alongside `Display` 4101 and `nvlddmkm`.
+- **Mainstream Distribution & Checksums:**
+  - Added automated **`SHA256SUMS.txt`** generation to `.github/workflows/release.yml` for every tagged release.
+  - Added ready-to-submit **WinGet** (`packaging/winget/`), **Scoop** (`packaging/scoop/electron.json` with `SHA256SUMS.txt` autoupdate), **Arch AUR** (`packaging/aur/PKGBUILD` & `.SRCINFO`), and **Decky Store** submission docs (`packaging/README.md`).
+
 ## [v1.9.7] — 2026-12-25
 ### Fixed (`Electron.Decky`)
 - **Accurate Live Gamescope FPS in Global Card:** Separated Gamescope `stats.pipe` coarse 300-frame `fps=` summaries from per-frame `frametime` deques so the Global card tracks live framerate immediately (fixing stale multi-minute averages like `73 FPS` in a `120 FPS` game), extends coarse freshness to `10s`, drains deeper pipe backlogs, and omits placeholder `1%` lows when per-frame data isn't emitted.

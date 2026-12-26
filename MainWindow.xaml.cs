@@ -3611,7 +3611,7 @@ public partial class MainWindow : Window
                 bar.Children.Add(b);
             }
 
-            if (_app.NvidiaDrs.IsAvailable)
+            if (_app.NvidiaDrs.IsAvailable || (_app.Nvml.GpuVendor == "amd" && _app.Nvml.IsDirectNvmlReady))
             {
                 bar.Children.Add(new TextBlock { Text = "FPS Cap:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
                 var capOpts = new List<(int Val, string Lbl)> { (0, "Off"), (60, "60"), (120, "120"), (144, "144"), (240, "240") };

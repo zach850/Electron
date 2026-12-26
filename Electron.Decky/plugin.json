@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["handheld", "tdp", "fans", "ally", "performance", "battery", "mangohud"],
-    "description": "Ultra-lightweight handheld TDP, 0%-CPU 8-point EC fan curves, per-game AC/Battery profiles, GPU clock pin & A/B battery-life efficiency diff.",
+    "description": "Ultra-lightweight handheld TDP, 0%-CPU 8-point EC fan curves, Docked/AC/Battery per-game profiles, LSFG-aware AutoTDP & 1-tap FPS overlay.",
     "image": "https://raw.githubusercontent.com/zach850/Electron/main/Assets/electron.png"
   }
 }

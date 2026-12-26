@@ -603,6 +603,24 @@ internal sealed class Program
             hh.CheckTdpConflict(25);
             Assert(hh.ReadCurrentSplW() == 12, "TDP Guard automatically restored 12W after external overwrite");
 
+            // v2.0 Handheld schema v3 persistence check (DockedProfile, LSFG Base-FPS Sync, Overlay Level)
+            hh.Settings.DockedAutoSwitch = true;
+            hh.Settings.AutoTdp.LsfgAutoSync = true;
+            hh.Settings.DockedProfile = new HandheldPowerProfile { PresetId = "turbo", SplW = 30, SpptW = 35, FpptW = 40, FanPreset = "cool" };
+            hh.Settings.FpsOverlayLevel = "bar";
+            hh.Settings.LsfgMultiplier = 2;
+            hh.SaveSettings();
+            using (var hhReload = new LinuxHandheldService(sysRootOverride: fakeSys, configDirOverride: hhCfgDir))
+            {
+                Assert(hhReload.Settings.SchemaVersion == 3 &&
+                       hhReload.Settings.DockedAutoSwitch &&
+                       hhReload.Settings.AutoTdp.LsfgAutoSync &&
+                       hhReload.Settings.DockedProfile.SplW == 30 &&
+                       hhReload.Settings.FpsOverlayLevel == "bar" &&
+                       hhReload.Settings.LsfgMultiplier == 2,
+                    "Handheld schema v3 round-trips DockedProfile, LSFG Base-FPS Sync & Overlay Level cleanly");
+            }
+
             // FPS/Watt A/B Efficiency Diff
             hh.StartEfficiencyRecording("A", "15W", 15);
             hh.RecordEfficiencyTick(new HandheldTelemetrySnapshot { OnAcPower = false, BatteryDrawW = 20.0, ApuPowerW = 15.0, EnergyFullWh = 80.0 }, 62, 60, fps: 54.0, low1Fps: 48.0);

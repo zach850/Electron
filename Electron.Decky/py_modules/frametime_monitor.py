@@ -35,6 +35,7 @@ class FrametimeMonitor:
         self._runtime_dir = Path(runtime_dir) if runtime_dir else self._resolve_runtime_dir()
         self._stats_pipe_override = Path(stats_pipe_override) if stats_pipe_override else None
         self._mangohud_log_dir = Path(mangohud_log_dir) if mangohud_log_dir else None
+        self._auto_mangohud_dirs = self._default_mangohud_dirs() if mangohud_log_dir is None else []
 
         self._lock = threading.Lock()
         self._fd: Optional[int] = None
@@ -46,7 +47,20 @@ class FrametimeMonitor:
         self._coarse_fps: float = 0.0
         self._coarse_fps_ts: float = 0.0
         self._coarse_source: str = "none"
+        self._focus: str = "unknown"
         self._last_probe_ts: float = 0.0
+        self._csv_path: Optional[Path] = None
+        self._csv_offset: int = 0
+        self._last_csv_scan_ts: float = 0.0
+
+    @staticmethod
+    def _default_mangohud_dirs() -> list[Path]:
+        home_str = os.environ.get("DECKY_USER_HOME")
+        home = Path(home_str) if (home_str and os.path.isdir(home_str)) else Path.home()
+        return [
+            home / "MangoHud",
+            home / ".local" / "share" / "MangoHud",
+        ]
 
     @staticmethod
     def _resolve_runtime_dir() -> Path:
@@ -124,6 +138,12 @@ class FrametimeMonitor:
 
         ft_ms: Optional[float] = None
         low = s.lower()
+
+        # Gamescope focus lines: `focus=steam` | `focus=1091500` | `focus=0`
+        if low.startswith("focus="):
+            val = low.split("=", 1)[1].strip()
+            self._focus = "steam" if val in ("steam", "0", "") else "game"
+            return None
 
         # Gamescope formats:
         #   frametime_ms=16.67 | app_frametime_ms=16.67 | frametime=16670000 (ns) | fps=60.0
@@ -208,10 +228,19 @@ class FrametimeMonitor:
                         self._close_fd()
                         break
 
-            # If Gamescope pipe had no fresh frames recently, optionally tail newest MangoHud CSV
+            # If Gamescope pipe has no fresh per-frame data (or we are already tailing MangoHud CSV),
+            # incrementally read new rows from MangoHud CSV on every poll tick.
             now = time.monotonic()
-            if (now - self._last_frame_ts) > 2.5 and self._mangohud_log_dir and self._mangohud_log_dir.is_dir():
-                self._poll_mangohud_csv()
+            if self._source == "mangohud" or (now - self._last_frame_ts) > 2.0:
+                if self._mangohud_log_dir and self._mangohud_log_dir.is_dir():
+                    self._poll_mangohud_csv([self._mangohud_log_dir])
+                elif self._csv_path is not None and self._csv_path.is_file():
+                    self._poll_mangohud_csv([self._csv_path.parent])
+                elif self._auto_mangohud_dirs and (now - self._last_csv_scan_ts) >= 2.0:
+                    self._last_csv_scan_ts = now
+                    existing = [d for d in self._auto_mangohud_dirs if d.is_dir()]
+                    if existing:
+                        self._poll_mangohud_csv(existing)
 
             fresh_ft = (now - self._last_frame_ts) <= 3.0 and len(self._frametimes_ms) >= 3
             if fresh_ft:
@@ -228,6 +257,7 @@ class FrametimeMonitor:
                 return {
                     "available": True,
                     "source": self._source,
+                    "focus": self._focus,
                     "fps": avg_fps,
                     "low1Fps": min(avg_fps, low1_fps),
                     "frametimeMs": round(avg_ft, 2),
@@ -239,6 +269,7 @@ class FrametimeMonitor:
                 return {
                     "available": True,
                     "source": self._coarse_source,
+                    "focus": self._focus,
                     "fps": self._coarse_fps,
                     "low1Fps": 0.0,
                     "frametimeMs": round(1000.0 / self._coarse_fps, 2),
@@ -248,31 +279,34 @@ class FrametimeMonitor:
             return {
                 "available": False,
                 "source": "none",
+                "focus": self._focus,
                 "fps": 0.0,
                 "low1Fps": 0.0,
                 "frametimeMs": 0.0,
                 "sampleCount": 0,
             }
 
-    def _poll_mangohud_csv(self) -> None:
-        assert self._mangohud_log_dir is not None
+    def _poll_mangohud_csv(self, dirs: list[Path]) -> None:
         try:
-            csvs = sorted(
-                self._mangohud_log_dir.glob("*.csv"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
+            csvs: list[Path] = []
+            for d in dirs:
+                csvs.extend(d.glob("*.csv"))
             if not csvs:
                 return
-            latest = csvs[0]
-            if time.time() - latest.stat().st_mtime > 4.0:
+            latest = max(csvs, key=lambda p: p.stat().st_mtime)
+            st = latest.stat()
+            if time.time() - st.st_mtime > 4.0:
                 return
             with latest.open("rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                fh.seek(max(0, size - 4096))
-                tail = fh.read().decode("utf-8", errors="ignore").splitlines()
-            for line in tail[-60:]:
+                if self._csv_path != latest or st.st_size < self._csv_offset:
+                    self._csv_path = latest
+                    self._csv_offset = max(0, st.st_size - 4096)
+                fh.seek(self._csv_offset)
+                raw = fh.read(32768)
+                self._csv_offset = fh.tell()
+            if not raw:
+                return
+            for line in raw.decode("utf-8", errors="ignore").splitlines()[-120:]:
                 if line and line[0].isdigit():
                     self.ingest_line(line, source="mangohud")
         except Exception:
@@ -284,6 +318,9 @@ class FrametimeMonitor:
             self._last_frame_ts = 0.0
             self._coarse_fps = 0.0
             self._coarse_fps_ts = 0.0
+            self._focus = "unknown"
+            self._csv_path = None
+            self._csv_offset = 0
 
     def close(self) -> None:
         with self._lock:

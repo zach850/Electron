@@ -11,6 +11,7 @@ Replaces 5 popular Decky plugins in one clean module:
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -126,6 +127,7 @@ class HandheldTools:
         self._mangoapp_miss_until: float = 0.0
         self._cached_lsfg_lib_ver: Optional[Tuple[str, int, int, int]] = None
         self._cached_lossless_dll: str = ""
+        self._lsfg_hook_cache: Tuple[str, bool, float] = ("", False, 0.0)
 
     def _user_uid_gid(self) -> Tuple[int, int]:
         try:
@@ -294,11 +296,62 @@ class HandheldTools:
         for aid in list(self._paused_by_app.keys()):
             self.toggle_pause_game(aid, pause=False)
 
-    # ==================== 2. LOSSLESS SCALING (LSFG-VK V1 & V2 AUTO-DETECT) ====================
+    # ==================== 2. LOSSLESS SCALING (LSFG-VK V1 & V2 PRO ENGINE) ====================
+
+    _LSFG_PRESETS: Dict[str, Dict[str, Any]] = {
+        "smooth": {
+            "label": "Smooth 2×",
+            "multiplier": 2,
+            "flow_scale": 0.75,
+            "performance_mode": True,
+            "pacing_mode": "vsync",
+            "allow_fp16": True,
+        },
+        "crisp": {
+            "label": "Crisp 2×",
+            "multiplier": 2,
+            "flow_scale": 0.90,
+            "performance_mode": False,
+            "pacing_mode": "vsync",
+            "allow_fp16": True,
+        },
+        "vrr": {
+            "label": "VRR 3×",
+            "multiplier": 3,
+            "flow_scale": 0.65,
+            "performance_mode": True,
+            "pacing_mode": "none",
+            "allow_fp16": True,
+        },
+        "off": {
+            "label": "Off (1×)",
+            "multiplier": 1,
+        },
+    }
+
+    _IGNORED_EXE_NAMES = {
+        "reaper", "pressure-vessel-wrap", "pressure-vessel-adverb", "srt-bwrap",
+        "bwrap", "wine", "wine64", "wine-preloader", "wine64-preloader",
+        "wineserver", "proton", "python", "python3", "sh", "bash", "dash", "lsfg",
+        "steam.exe", "explorer.exe", "services.exe", "svchost.exe", "plugplay.exe",
+        "rpcss.exe", "winedevice.exe", "tabtip.exe", "conhost.exe", "start.exe",
+        "crashreporter.exe", "crashreportclient.exe", "steamwebhelper",
+    }
 
     def _find_lsfg_lib(self) -> Optional[Path]:
         for d in self._lsfg_lib_dirs:
             p = d / "liblsfg-vk.so"
+            if p.exists():
+                return p
+        return None
+
+    def _find_lsfg_layer(self) -> Optional[Path]:
+        layer_paths = [
+            Path("/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
+            self.user_home / ".local" / "share" / "vulkan" / "implicit_layer.d" / "VkLayer_LS_frame_generation.json",
+            Path("/etc/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
+        ]
+        for p in layer_paths:
             if p.exists():
                 return p
         return None
@@ -333,22 +386,61 @@ class HandheldTools:
                 pass
         return 2
 
-    def _read_lsfg_process_name(self) -> str:
+    def _inspect_lsfg_wrapper(self) -> Dict[str, Any]:
         wrapper = self.user_home / "lsfg"
-        if wrapper.exists():
-            try:
-                txt = wrapper.read_text(encoding="utf-8", errors="ignore")
-                m = re.search(r"LSFG_PROCESS=([^\s\"']+)", txt)
-                if m:
-                    return m.group(1).strip()
-            except OSError:
-                pass
+        info = {
+            "exists": False,
+            "executable": False,
+            "managed": False,
+            "hasExec": False,
+            "hasProfileVar": False,
+            "profileName": "",
+        }
+        if not wrapper.is_file():
+            return info
+        info["exists"] = True
+        info["executable"] = os.access(wrapper, os.X_OK)
+        try:
+            txt = wrapper.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return info
+        info["managed"] = "# Managed by Electron" in txt
+        info["hasExec"] = "exec" in txt
+        # Match LSFGVK_PROFILE="${LSFGVK_PROFILE:-name}" or LSFGVK_PROFILE=name or LSFG_PROCESS=name
+        m_v2 = re.search(r'LSFGVK_PROFILE=["\']?(?:\$\{LSFGVK_PROFILE:-)?([^"\'\s}]+)', txt)
+        m_v1 = re.search(r'LSFG_PROCESS=["\']?(?:\$\{LSFG_PROCESS:-)?([^"\'\s}]+)', txt)
+        if m_v2:
+            info["hasProfileVar"] = True
+            info["profileName"] = m_v2.group(1).strip()
+        elif m_v1:
+            info["hasProfileVar"] = True
+            info["profileName"] = m_v1.group(1).strip()
+        return info
+
+    def _read_lsfg_process_name(self) -> str:
+        info = self._inspect_lsfg_wrapper()
+        if info["profileName"]:
+            return str(info["profileName"])
         return "decky-lsfg-vk"
 
     def _find_lossless_dll(self) -> str:
         if self._cached_lossless_dll and Path(self._cached_lossless_dll).is_file():
             return self._cached_lossless_dll
-        for sa in self._discover_steamapps_dirs():
+        sa_dirs = list(self._discover_steamapps_dirs())
+        # Also probe removable SD cards & secondary mounts on SteamOS / Bazzite
+        for mount_base in (Path("/run/media"), Path("/var/mnt")):
+            if not mount_base.is_dir():
+                continue
+            try:
+                for p in mount_base.glob("*/*/steamapps"):
+                    if p.is_dir():
+                        sa_dirs.append(p)
+                for p in mount_base.glob("*/steamapps"):
+                    if p.is_dir():
+                        sa_dirs.append(p)
+            except OSError:
+                pass
+        for sa in sa_dirs:
             cand = sa / "common" / "Lossless Scaling" / "Lossless.dll"
             if cand.exists():
                 self._cached_lossless_dll = str(cand)
@@ -356,48 +448,117 @@ class HandheldTools:
         self._cached_lossless_dll = ""
         return ""
 
+    def _find_game_exe_name(self, app_id: Optional[str]) -> str:
+        """Extract the real game executable basename (e.g. Cyberpunk2077.exe) from running game PIDs."""
+        aid = str(app_id or "").strip()
+        if not aid:
+            return ""
+        pids = self._find_game_pids(aid)
+        fallback = ""
+        for pid in pids:
+            try:
+                raw = (self.proc_root / str(pid) / "cmdline").read_bytes()
+                args = [a.decode("utf-8", errors="ignore") for a in raw.split(b"\x00") if a]
+            except OSError:
+                continue
+            for arg in args:
+                cleaned = arg.strip().strip('"').strip("'")
+                if not cleaned or cleaned.startswith("-"):
+                    continue
+                base = cleaned.replace("\\", "/").rsplit("/", 1)[-1]
+                low = base.lower()
+                if not base or low in self._IGNORED_EXE_NAMES:
+                    continue
+                if low.endswith(".exe"):
+                    return base
+                if not fallback and "." not in base and "/" not in base:
+                    fallback = base
+        return fallback
+
+    def is_lsfg_hooked_in_game(self, app_id: Optional[str]) -> bool:
+        """Lightweight 2s-cached check whether liblsfg-vk.so is actually loaded in the running game."""
+        aid = str(app_id or "").strip()
+        if not aid or aid == "0":
+            return False
+        now = time.monotonic()
+        c_aid, c_val, c_ts = self._lsfg_hook_cache
+        if c_aid == aid and (now - c_ts) < 2.0:
+            return c_val
+        hooked = False
+        for pid in self._find_game_pids(aid):
+            try:
+                maps_txt = (self.proc_root / str(pid) / "maps").read_text(encoding="utf-8", errors="ignore")
+                if "liblsfg-vk.so" in maps_txt:
+                    hooked = True
+                    break
+            except OSError:
+                continue
+        self._lsfg_hook_cache = (aid, hooked, now)
+        return hooked
+
     def is_lsfg_installed(self) -> bool:
         if self.lsfg_conf.exists() or (self.user_home / "lsfg").exists() or self._find_lsfg_lib() is not None:
             return True
-        layer_paths = [
-            Path("/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
-            self.user_home / ".local" / "share" / "vulkan" / "implicit_layer.d" / "VkLayer_LS_frame_generation.json",
-        ]
-        return any(p.exists() for p in layer_paths)
+        return self._find_lsfg_layer() is not None
+
+    @staticmethod
+    def _match_lsfg_preset(prof: Dict[str, Any], allow_fp16: bool) -> str:
+        mult = int(prof.get("multiplier", 1))
+        if mult <= 1:
+            return "off"
+        flow = int(round(float(prof.get("flow_scale", 0.8)) * 100))
+        perf = bool(prof.get("performance_mode", False))
+        pacing = str(prof.get("pacing_mode", "vsync")).lower()
+        if mult == 2 and flow == 75 and perf and pacing == "vsync" and allow_fp16:
+            return "smooth"
+        if mult == 2 and flow == 90 and not perf and pacing == "vsync" and allow_fp16:
+            return "crisp"
+        if mult == 3 and flow == 65 and perf and pacing == "none" and allow_fp16:
+            return "vrr"
+        return "custom"
 
     def _read_lsfg_data(self) -> Dict[str, Any]:
         ver = self._detect_lsfg_version()
         target_name = self._read_lsfg_process_name()
-        default_entry = {
+        default_entry: Dict[str, Any] = {
             "active_in": [],
             "pacing_mode": "vsync",
             "multiplier": 2,
-            "flow_scale": 0.8,
-            "performance_mode": False,
+            "flow_scale": 0.75,
+            "performance_mode": True,
             "hdr_mode": False,
             "experimental_present_mode": "",
             "override_present_mode": True,
             "preserve_swapchain_image_count": False,
+            "_extra": {},
         }
 
-        def make_default() -> Dict[str, Any]:
+        def make_default(file_ver: int = 0) -> Dict[str, Any]:
             return {
                 "version": ver,
-                "global": {"dll": self._find_lossless_dll(), "allow_fp16": True},
-                "profiles": {target_name: dict(default_entry)},
+                "file_version": file_ver or ver,
+                "global": {"dll": self._find_lossless_dll(), "allow_fp16": True, "_extra": {}},
+                "profiles": {target_name: copy.deepcopy(default_entry)},
             }
 
         if not self.lsfg_conf.exists():
-            return make_default()
+            return make_default(ver)
         try:
             raw = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8"))
             file_ver = raw.get("version")
             if file_ver not in (1, 2):
-                return make_default()
-            g = raw.get("global", {})
+                return make_default(0)
+            g = raw.get("global", {}) if isinstance(raw.get("global"), dict) else {}
             dll = str(g.get("dll", "") or "") or self._find_lossless_dll()
             allow_fp16 = (not bool(g.get("no_fp16", False))) if file_ver == 1 else bool(g.get("allow_fp16", True))
+            extra_global = {k: v for k, v in g.items() if k not in ("dll", "allow_fp16", "no_fp16")}
 
+            known_prof_keys = {
+                "exe", "name", "active_in", "pacing_mode", "pacing",
+                "multiplier", "flow_scale", "performance_mode", "hdr_mode",
+                "experimental_present_mode", "override_present_mode",
+                "preserve_swapchain_image_count",
+            }
             profiles: Dict[str, Dict[str, Any]] = {}
             entries = raw.get("game", []) if file_ver == 1 else raw.get("profile", [])
             key_field = "exe" if file_ver == 1 else "name"
@@ -407,26 +568,33 @@ class HandheldTools:
                 name = str(p.get(key_field, ""))
                 if not name:
                     continue
+                exp_pm = str(p.get("experimental_present_mode", "") or "").strip().lower()
+                raw_pacing = str(p.get("pacing_mode", p.get("pacing", "")) or "").strip().lower()
+                if not raw_pacing:
+                    raw_pacing = "none" if exp_pm == "immediate" else "vsync"
+                pacing_norm = "none" if raw_pacing in ("none", "immediate", "off") else "vsync"
                 profiles[name] = {
                     "active_in": list(p.get("active_in", [])) if isinstance(p.get("active_in"), list) else ([str(p["active_in"])] if p.get("active_in") else []),
-                    "pacing_mode": str(p.get("pacing_mode", "vsync")),
+                    "pacing_mode": pacing_norm,
                     "multiplier": max(1, min(4, int(p.get("multiplier", 2)))),
-                    "flow_scale": max(0.25, min(1.0, float(p.get("flow_scale", 0.8)))),
+                    "flow_scale": max(0.25, min(1.0, float(p.get("flow_scale", 0.75)))),
                     "performance_mode": bool(p.get("performance_mode", False)),
                     "hdr_mode": bool(p.get("hdr_mode", False)),
-                    "experimental_present_mode": str(p.get("experimental_present_mode", "") or ""),
+                    "experimental_present_mode": exp_pm,
                     "override_present_mode": bool(p.get("override_present_mode", True)),
                     "preserve_swapchain_image_count": bool(p.get("preserve_swapchain_image_count", False)),
+                    "_extra": {k: v for k, v in p.items() if k not in known_prof_keys},
                 }
             if target_name not in profiles:
-                profiles[target_name] = dict(default_entry)
+                profiles[target_name] = copy.deepcopy(default_entry)
             return {
                 "version": ver,
-                "global": {"dll": dll, "allow_fp16": allow_fp16},
+                "file_version": int(file_ver),
+                "global": {"dll": dll, "allow_fp16": allow_fp16, "_extra": extra_global},
                 "profiles": profiles,
             }
         except Exception:
-            return make_default()
+            return make_default(0)
 
     def _active_lsfg_profile_name(self, profiles: Dict[str, Dict[str, Any]]) -> str:
         target = self._read_lsfg_process_name()
@@ -434,48 +602,98 @@ class HandheldTools:
             return target
         return next(iter(profiles.keys()), target)
 
-    def get_lsfg_state(self) -> Dict[str, Any]:
+    def get_lsfg_state(self, active_app_id: Optional[str] = None) -> Dict[str, Any]:
         installed = self.is_lsfg_installed()
-        wrapper = self.user_home / "lsfg"
-        wrapper_ready = wrapper.is_file() and os.access(wrapper, os.X_OK)
+        wrap_info = self._inspect_lsfg_wrapper()
+        wrapper_ready = bool(wrap_info["exists"] and wrap_info["executable"] and wrap_info["hasExec"])
         if not installed:
             return {
                 "installed": False,
                 "version": 0,
                 "libFound": False,
+                "layerFound": False,
                 "dllFound": False,
                 "wrapperReady": wrapper_ready,
+                "wrapperManaged": bool(wrap_info["managed"]),
+                "wrapperHasProfile": bool(wrap_info["hasProfileVar"]),
+                "confVersionMismatch": False,
                 "wrapperToken": "~/lsfg",
-                "multiplier": 1,
-                "flowScalePct": 80,
-                "performanceMode": False,
                 "profileName": "",
+                "multiplier": 1,
+                "flowScalePct": 75,
+                "performanceMode": True,
+                "allowFp16": True,
+                "pacingMode": "vsync",
+                "hdrMode": False,
+                "overridePresentMode": True,
+                "preserveSwapchain": False,
+                "presetId": "off",
+                "activeInGame": False,
+                "issues": [],
             }
         data = self._read_lsfg_data()
         pname = self._active_lsfg_profile_name(data["profiles"])
         prof = data["profiles"][pname]
         dll_path = str(data["global"].get("dll", "") or "")
+        lib_found = self._find_lsfg_lib() is not None
+        layer_found = self._find_lsfg_layer() is not None
+        dll_found = bool(dll_path and Path(dll_path).is_file())
+        ver = int(data["version"])
+        file_ver = int(data.get("file_version", ver))
+        conf_mismatch = self.lsfg_conf.exists() and (file_ver != ver)
+        allow_fp16 = bool(data["global"].get("allow_fp16", True))
+        active_in_game = self.is_lsfg_hooked_in_game(active_app_id) if active_app_id else False
+
+        issues: List[str] = []
+        if not lib_found:
+            issues.append("liblsfg-vk.so missing")
+        if not layer_found and lib_found:
+            issues.append("Vulkan implicit layer JSON missing")
+        if not dll_found:
+            issues.append("Lossless.dll missing")
+        if conf_mismatch:
+            issues.append(f"conf.toml v{file_ver} ≠ runtime v{ver}")
+        if wrap_info["exists"] and not wrap_info["executable"]:
+            issues.append("~/lsfg not executable")
+        if wrap_info["managed"] and ver == 2 and not wrap_info["hasProfileVar"]:
+            issues.append("~/lsfg missing LSFGVK_PROFILE")
+
         return {
             "installed": True,
-            "version": int(data["version"]),
-            "libFound": self._find_lsfg_lib() is not None,
-            "dllFound": bool(dll_path and Path(dll_path).is_file()),
+            "version": ver,
+            "libFound": lib_found,
+            "layerFound": layer_found,
+            "dllFound": dll_found,
             "wrapperReady": wrapper_ready,
+            "wrapperManaged": bool(wrap_info["managed"]),
+            "wrapperHasProfile": bool(wrap_info["hasProfileVar"]),
+            "confVersionMismatch": conf_mismatch,
             "wrapperToken": "~/lsfg",
             "profileName": pname,
             "multiplier": int(prof["multiplier"]),
             "flowScalePct": int(round(float(prof["flow_scale"]) * 100)),
             "performanceMode": bool(prof["performance_mode"]),
+            "allowFp16": allow_fp16,
+            "pacingMode": str(prof.get("pacing_mode", "vsync")),
+            "hdrMode": bool(prof.get("hdr_mode", False)),
+            "overridePresentMode": bool(prof.get("override_present_mode", True)),
+            "preserveSwapchain": bool(prof.get("preserve_swapchain_image_count", False)),
+            "presetId": self._match_lsfg_preset(prof, allow_fp16),
+            "activeInGame": active_in_game,
+            "issues": issues,
         }
 
     def _write_lsfg_data(self, data: Dict[str, Any]) -> None:
         ver = int(data["version"])
+        extra_global = data["global"].get("_extra", {})
         if ver == 1:
             lines = ["version = 1", "", "[global]"]
             if data["global"]["dll"]:
                 lines.append(f"dll = {_toml_val(data['global']['dll'])}")
             if not data["global"]["allow_fp16"]:
                 lines.append("no_fp16 = true")
+            for k, v in sorted(extra_global.items()):
+                lines.append(f"{k} = {_toml_val(v)}")
             for exe_name, cfg in sorted(data["profiles"].items()):
                 lines.extend([
                     "",
@@ -486,25 +704,37 @@ class HandheldTools:
                     f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
                     f"hdr_mode = {_toml_val(bool(cfg.get('hdr_mode', False)))}",
                 ])
-                if cfg.get("experimental_present_mode"):
-                    lines.append(f"experimental_present_mode = {_toml_val(cfg['experimental_present_mode'])}")
+                exp_pm = str(cfg.get("experimental_present_mode", "") or "").strip()
+                if not exp_pm and cfg.get("pacing_mode") == "none":
+                    exp_pm = "immediate"
+                if exp_pm:
+                    lines.append(f"experimental_present_mode = {_toml_val(exp_pm)}")
+                for k, v in sorted(cfg.get("_extra", {}).items()):
+                    lines.append(f"{k} = {_toml_val(v)}")
         else:
             lines = ["version = 2", "", "[global]"]
             if data["global"]["dll"]:
                 lines.append(f"dll = {_toml_val(data['global']['dll'])}")
             lines.append(f"allow_fp16 = {_toml_val(bool(data['global']['allow_fp16']))}")
+            for k, v in sorted(extra_global.items()):
+                lines.append(f"{k} = {_toml_val(v)}")
             for name, cfg in sorted(data["profiles"].items()):
                 lines.extend(["", "[[profile]]", f"name = {_toml_val(name)}"])
-                if cfg.get("active_in"):
-                    lines.append(f"active_in = {_toml_val(cfg['active_in'])}")
+                # Filter out legacy purely-numeric Steam App IDs (lsfg-vk v2 matches exe names, not appids)
+                clean_active_in = [x for x in cfg.get("active_in", []) if isinstance(x, str) and x.strip() and not x.strip().isdigit()]
+                if clean_active_in:
+                    lines.append(f"active_in = {_toml_val(clean_active_in)}")
                 lines.extend([
                     f"pacing_mode = {_toml_val(cfg.get('pacing_mode', 'vsync'))}",
                     f"multiplier = {int(cfg['multiplier'])}",
                     f"flow_scale = {float(cfg['flow_scale'])}",
                     f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
+                    f"hdr_mode = {_toml_val(bool(cfg.get('hdr_mode', False)))}",
                     f"override_present_mode = {_toml_val(bool(cfg.get('override_present_mode', True)))}",
                     f"preserve_swapchain_image_count = {_toml_val(bool(cfg.get('preserve_swapchain_image_count', False)))}",
                 ])
+                for k, v in sorted(cfg.get("_extra", {}).items()):
+                    lines.append(f"{k} = {_toml_val(v)}")
 
         self.lsfg_conf.parent.mkdir(parents=True, exist_ok=True)
         self._chown(self.lsfg_conf.parent)
@@ -515,8 +745,32 @@ class HandheldTools:
         os.replace(tmp, self.lsfg_conf)
         self._chown(self.lsfg_conf)
 
-    def _ensure_lsfg_wrapper(self, ver: int, profile_name: str) -> Tuple[bool, str]:
+    def _build_lsfg_wrapper_script(self, ver: int, profile_name: str, hdr_mode: bool = False) -> str:
+        dxvk_hdr = "1" if hdr_mode else "0"
+        if ver == 1:
+            return "\n".join([
+                "#!/bin/sh",
+                "# Managed by Electron Handheld (lsfg-vk v1)",
+                "export ENABLE_GAMESCOPE_WSI=0",
+                f"export DXVK_HDR={dxvk_hdr}",
+                f"export LSFG_PROCESS={shlex.quote(profile_name)}",
+                'exec "$@"',
+                "",
+            ])
+        return "\n".join([
+            "#!/bin/sh",
+            "# Managed by Electron Handheld (lsfg-vk v2)",
+            "export ENABLE_GAMESCOPE_WSI=0",
+            f"export DXVK_HDR={dxvk_hdr}",
+            f"export LSFGVK_CONFIG={shlex.quote(str(self.lsfg_conf))}",
+            f'export LSFGVK_PROFILE="${{LSFGVK_PROFILE:-{profile_name}}}"',
+            'exec "$@"',
+            "",
+        ])
+
+    def _ensure_lsfg_wrapper(self, ver: int, profile_name: str, hdr_mode: bool = False) -> Tuple[bool, str]:
         wrapper = self.user_home / "lsfg"
+        need_write = False
         if wrapper.exists() or wrapper.is_symlink():
             if wrapper.is_dir() or not wrapper.is_file():
                 return False, "~/lsfg exists but is not a regular file."
@@ -524,34 +778,24 @@ class HandheldTools:
                 content = wrapper.read_text(encoding="utf-8", errors="ignore")
             except OSError as exc:
                 return False, f"Cannot read ~/lsfg: {exc}"
-            if "exec" not in content:
-                return False, '~/lsfg is missing exec "$@" — refusing to risk game launch.'
-            if not os.access(wrapper, os.X_OK):
-                try:
-                    os.chmod(wrapper, 0o755)
-                except OSError as exc:
-                    return False, f"Cannot chmod +x ~/lsfg: {exc}"
-        else:
-            if ver == 1:
-                script = "\n".join([
-                    "#!/bin/sh",
-                    "# Managed by Electron Handheld (lsfg-vk v1)",
-                    "export ENABLE_GAMESCOPE_WSI=0",
-                    "export DXVK_HDR=0",
-                    f"export LSFG_PROCESS={shlex.quote(profile_name)}",
-                    'exec "$@"',
-                    "",
-                ])
+            if "# Managed by Electron" in content:
+                # Safely upgrade/sync Electron-managed wrapper (adds LSFGVK_PROFILE, syncs DXVK_HDR & ver)
+                desired = self._build_lsfg_wrapper_script(ver, profile_name, hdr_mode=hdr_mode)
+                if content != desired:
+                    need_write = True
             else:
-                script = "\n".join([
-                    "#!/bin/sh",
-                    "# Managed by Electron Handheld (lsfg-vk v2)",
-                    "export ENABLE_GAMESCOPE_WSI=0",
-                    "export DXVK_HDR=0",
-                    f"export LSFGVK_CONFIG={shlex.quote(str(self.lsfg_conf))}",
-                    'exec "$@"',
-                    "",
-                ])
+                if "exec" not in content:
+                    return False, '~/lsfg is missing exec "$@" — refusing to risk game launch.'
+                if not os.access(wrapper, os.X_OK):
+                    try:
+                        os.chmod(wrapper, 0o755)
+                    except OSError as exc:
+                        return False, f"Cannot chmod +x ~/lsfg: {exc}"
+        else:
+            need_write = True
+
+        if need_write:
+            script = self._build_lsfg_wrapper_script(ver, profile_name, hdr_mode=hdr_mode)
             try:
                 tmp = self.user_home / ".lsfg.electron.tmp"
                 tmp.write_text(script, encoding="utf-8")
@@ -589,11 +833,13 @@ class HandheldTools:
                 if self.lsfg_conf.exists() and aid:
                     data = self._read_lsfg_data()
                     if int(data["version"]) == 2:
+                        exe_name = self._find_game_exe_name(aid)
                         changed = False
                         for cfg in data["profiles"].values():
                             active_in = cfg.get("active_in", [])
-                            if aid in active_in:
-                                cfg["active_in"] = [x for x in active_in if x != aid]
+                            next_in = [x for x in active_in if x != aid and (not exe_name or x != exe_name)]
+                            if len(next_in) != len(active_in):
+                                cfg["active_in"] = next_in
                                 changed = True
                         if changed:
                             self._write_lsfg_data(data)
@@ -620,30 +866,25 @@ class HandheldTools:
 
         ver = int(data["version"])
         pname = self._active_lsfg_profile_name(data["profiles"])
+        target_prof = data["profiles"][pname]
 
-        ok_wrap, wrap_res = self._ensure_lsfg_wrapper(ver, pname)
+        ok_wrap, wrap_res = self._ensure_lsfg_wrapper(ver, pname, hdr_mode=bool(target_prof.get("hdr_mode", False)))
         if not ok_wrap:
             return {"ok": False, "message": wrap_res}
 
-        # Re-read process name in case existing ~/lsfg had a custom LSFG_PROCESS
-        if ver == 1:
-            pname = self._active_lsfg_profile_name(data["profiles"])
-
+        # Re-read profile name in case an existing custom ~/lsfg specifies LSFGVK_PROFILE / LSFG_PROCESS
+        pname = self._active_lsfg_profile_name(data["profiles"])
         target_prof = data["profiles"][pname]
+
         if ver == 2 and aid:
-            # If app_id is already mapped in an existing profile, keep it there; otherwise add to active profile
-            existing_prof = None
-            for p_cfg in data["profiles"].values():
-                if aid in p_cfg.get("active_in", []):
-                    existing_prof = p_cfg
-                    break
-            if existing_prof is not None:
-                target_prof = existing_prof
-            else:
-                active_in = list(target_prof.get("active_in", []))
-                if aid not in active_in:
-                    active_in.append(aid)
-                    target_prof["active_in"] = active_in
+            # Auto-register real executable name (e.g. Cyberpunk2077.exe) when game is running;
+            # LSFGVK_PROFILE in ~/lsfg guarantees activation even before launch or on launchers.
+            exe_name = self._find_game_exe_name(aid)
+            if exe_name:
+                active_in = [x for x in target_prof.get("active_in", []) if not str(x).isdigit()]
+                if exe_name not in active_in:
+                    active_in.append(exe_name)
+                target_prof["active_in"] = active_in
 
         bumped = False
         if int(target_prof["multiplier"]) < 2:
@@ -672,6 +913,11 @@ class HandheldTools:
         multiplier: Optional[int] = None,
         flow_scale_pct: Optional[int] = None,
         performance_mode: Optional[bool] = None,
+        allow_fp16: Optional[bool] = None,
+        pacing_mode: Optional[str] = None,
+        hdr_mode: Optional[bool] = None,
+        override_present_mode: Optional[bool] = None,
+        preserve_swapchain: Optional[bool] = None,
     ) -> Dict[str, Any]:
         if not self.is_lsfg_installed():
             return {"ok": False, "message": "lsfg-vk not installed."}
@@ -686,12 +932,86 @@ class HandheldTools:
                 prof["flow_scale"] = round(max(25, min(100, int(flow_scale_pct))) / 100.0, 2)
             if performance_mode is not None:
                 prof["performance_mode"] = bool(performance_mode)
+            if allow_fp16 is not None:
+                data["global"]["allow_fp16"] = bool(allow_fp16)
+            if pacing_mode is not None:
+                pm = str(pacing_mode).strip().lower()
+                if pm in ("vsync", "none"):
+                    prof["pacing_mode"] = pm
+                    if ver == 1:
+                        prof["experimental_present_mode"] = "immediate" if pm == "none" else "fifo"
+            if hdr_mode is not None:
+                prof["hdr_mode"] = bool(hdr_mode)
+                wrap_info = self._inspect_lsfg_wrapper()
+                if wrap_info["managed"]:
+                    self._ensure_lsfg_wrapper(ver, pname, hdr_mode=bool(hdr_mode))
+            if override_present_mode is not None:
+                prof["override_present_mode"] = bool(override_present_mode)
+            if preserve_swapchain is not None:
+                prof["preserve_swapchain_image_count"] = bool(preserve_swapchain)
 
             self._write_lsfg_data(data)
             m = prof["multiplier"]
-            return {"ok": True, "message": f"LSFG v{ver} {'OFF (1×)' if m <= 1 else f'{m}×'} • Flow {int(round(prof['flow_scale'] * 100))}%"}
+            return {
+                "ok": True,
+                "message": f"LSFG v{ver} {'OFF (1×)' if m <= 1 else f'{m}×'} • Flow {int(round(prof['flow_scale'] * 100))}%",
+            }
         except Exception as exc:
             return {"ok": False, "message": f"lsfg-vk update failed: {exc}"}
+
+    def apply_lsfg_preset(self, preset_id: str) -> Dict[str, Any]:
+        if not self.is_lsfg_installed():
+            return {"ok": False, "message": "lsfg-vk not installed."}
+        pid = str(preset_id or "").strip().lower()
+        spec = self._LSFG_PRESETS.get(pid)
+        if not spec:
+            return {"ok": False, "message": f"Unknown LSFG preset: {preset_id}"}
+        flow_pct = int(round(float(spec["flow_scale"]) * 100)) if "flow_scale" in spec else None
+        res = self.set_lsfg(
+            multiplier=spec.get("multiplier"),
+            flow_scale_pct=flow_pct,
+            performance_mode=spec.get("performance_mode"),
+            allow_fp16=spec.get("allow_fp16"),
+            pacing_mode=spec.get("pacing_mode"),
+        )
+        if res.get("ok"):
+            res["message"] = f"LSFG → {spec['label']}"
+        return res
+
+    def repair_lsfg(self) -> Dict[str, Any]:
+        """Auto-repair lsfg-vk conf.toml schema, DLL path, FP16 flag & ~/lsfg wrapper."""
+        if self._find_lsfg_lib() is None:
+            return {"ok": False, "message": "liblsfg-vk.so not found — install lsfg-vk runtime first."}
+        try:
+            self._cached_lossless_dll = ""
+            data = self._read_lsfg_data()
+            ver = int(data["version"])
+            fixes: List[str] = []
+
+            if int(data.get("file_version", ver)) != ver:
+                fixes.append(f"migrated conf.toml → v{ver}")
+
+            dll_path = self._find_lossless_dll()
+            if dll_path and data["global"].get("dll") != dll_path:
+                data["global"]["dll"] = dll_path
+                fixes.append("linked Lossless.dll")
+
+            if not data["global"].get("allow_fp16", True):
+                data["global"]["allow_fp16"] = True
+                fixes.append("enabled FP16")
+
+            pname = self._active_lsfg_profile_name(data["profiles"])
+            prof = data["profiles"][pname]
+            ok_wrap, wrap_msg = self._ensure_lsfg_wrapper(ver, pname, hdr_mode=bool(prof.get("hdr_mode", False)))
+            if not ok_wrap:
+                return {"ok": False, "message": wrap_msg}
+            fixes.append("verified ~/lsfg")
+
+            self._write_lsfg_data(data)
+            summary = ", ".join(fixes) if fixes else "already healthy"
+            return {"ok": True, "message": f"LSFG v{ver} repaired ({summary})"}
+        except Exception as exc:
+            return {"ok": False, "message": f"LSFG repair failed: {exc}"}
 
     # ==================== 3. ORPHANED SHADER & COMPATDATA STORAGE CLEANER ====================
 

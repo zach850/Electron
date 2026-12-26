@@ -778,6 +778,20 @@ try
     Assert(ghostPresent == null,
         "DetectRunningGame never revives an exited game from a stale PresentMon process name");
 
+    // =========================================================================
+    // 11. v2.0 MULTI-VENDOR GPU PARITY (AMD RADEON ADL2 & INTEL ARC IGCL)
+    // =========================================================================
+    Assert(AmdRadeonBackend.FormatAmdPcieLink(16000, 16) == "PCIe Gen 4 x16" &&
+           AmdRadeonBackend.FormatAmdPcieLink(32000, 16) == "PCIe Gen 5 x16" &&
+           AmdRadeonBackend.FormatAmdPcieLink(8000, 8) == "PCIe Gen 3 x8" &&
+           AmdRadeonBackend.FormatAmdPcieLink(0, 0) == "",
+        "AmdRadeonBackend.FormatAmdPcieLink formats PCIe Gen 3/4/5 link widths accurately");
+    var b580 = IntelArcBackend.CalibrateArcTier("Intel(R) Arc(TM) B580 Graphics");
+    var a770 = IntelArcBackend.CalibrateArcTier("Intel(R) Arc(TM) A770 Graphics");
+    var a380 = IntelArcBackend.CalibrateArcTier("Intel(R) Arc(TM) A380 Graphics");
+    Assert(b580 == (120, 190, 228, 2850) && a770 == (135, 225, 252, 2400) && a380 == (45, 75, 90, 2250),
+        "IntelArcBackend.CalibrateArcTier resolves Battlemage B580 & Alchemist A770/A380 power & clock tiers");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

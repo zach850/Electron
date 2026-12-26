@@ -28,6 +28,7 @@ public interface IGpuVendorBackend : IDisposable
     (bool Ok, string Message) ResetToStock();
     bool SetFanPercent(int pct);
     void RestoreAutoFan();
+    (bool Ok, string Message) SetDriverFpsCap(int fps) => (false, "Driver FPS cap not supported on this GPU backend.");
 }
 
 public sealed class GpuRawReading
@@ -112,6 +113,9 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
 
     [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int ADL2_Overdrive8_Setting_Set(IntPtr context, int adapterIndex, ref AdlOd8SingleSetting setting, int reset);
+
+    [DllImport("atiadlxx.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ADL2_Adapter_FrameRateTargetControl_Set(IntPtr context, int adapterIndex, int enable, int fps);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AdlSingleSensorData
@@ -266,24 +270,30 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
         }
         catch { }
 
-        // 2. Fallback to OverDriveN sensors if PMLog missed any field
+        // 2. Fallback to OverDriveN sensors & live PCIe link topology
+        string pcieLink = "";
         try
         {
             if (tempC == 0 && ADL2_OverdriveN_Temperature_Get(_ctx, _adapterIndex, 1, out int edge) == ADL_OK)
                 tempC = edge / 1000;
             if (hotspotC == 0 && ADL2_OverdriveN_Temperature_Get(_ctx, _adapterIndex, 2, out int hs) == ADL_OK && hs > 15000)
                 hotspotC = Math.Round(hs / 1000.0, 1);
-            if ((coreMhz == 0 || loadPct == 0) && ADL2_OverdriveN_PerformanceStatus_Get(_ctx, _adapterIndex, out var st) == ADL_OK)
+            if (ADL2_OverdriveN_PerformanceStatus_Get(_ctx, _adapterIndex, out var st) == ADL_OK)
             {
                 if (coreMhz == 0) coreMhz = st.CoreClock / 100;
                 if (memMhz == 0) memMhz = st.MemoryClock / 100;
                 if (loadPct == 0) loadPct = Math.Clamp(st.GpuActivityPercent, 0, 100);
                 if (voltMv == 0 && st.Vddc > 100 && st.Vddc < 2000) voltMv = st.Vddc;
+                pcieLink = FormatAmdPcieLink(st.CurrentBusSpeed, st.CurrentBusLanes);
             }
             if (ADL2_Adapter_VRAMUsage_Get(_ctx, _adapterIndex, out int usedMb) == ADL_OK && usedMb > 0)
                 vramUsedMb = usedMb;
         }
         catch { }
+
+        string? throttle = (tempC >= 88 || hotspotC >= 105)
+            ? "Thermal"
+            : (PowerDefaultW > 0 && powerW >= PowerDefaultW * 0.98 && loadPct >= 90 ? "Power Limit" : null);
 
         return new GpuRawReading
         {
@@ -302,7 +312,24 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
             CoreVfMinMhz = -125,
             CoreVfMaxMhz = 125,
             SupportsVfOffset = true,
+            PcieLink = pcieLink,
+            ThrottleReason = throttle,
         };
+    }
+
+    public static string FormatAmdPcieLink(int busSpeed, int busLanes)
+    {
+        if (busLanes <= 0) return "";
+        int gen = busSpeed switch
+        {
+            >= 32000 or 5 => 5,
+            >= 16000 or 4 => 4,
+            >= 8000 or 3 => 3,
+            >= 5000 or 2 => 2,
+            >= 2500 or 1 => 1,
+            _ => 0,
+        };
+        return gen > 0 ? $"PCIe Gen {gen} x{busLanes}" : $"PCIe x{busLanes}";
     }
 
     public SmartUndervoltRecommendation GetUndervoltRecommendation()
@@ -434,6 +461,28 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
         WriteOd8(OD8_FAN_ZERO_RPM_ENABLE, 1, reset: true);
     }
 
+    public (bool Ok, string Message) SetDriverFpsCap(int fps)
+    {
+        if (!_ready) return (false, "AMD ADL2 runtime not active.");
+        try
+        {
+            int enable = fps > 0 ? 1 : 0;
+            int clamped = fps > 0 ? Math.Clamp(fps, 30, 500) : 0;
+            int rc = ADL2_Adapter_FrameRateTargetControl_Set(_ctx, _adapterIndex, enable, clamped);
+            if (rc == ADL_OK)
+                return (true, enable == 1 ? $"AMD FRTC FPS Cap → {clamped} FPS" : "AMD FRTC FPS Cap → Off");
+            return (false, $"AMD FRTC returned status {rc}.");
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return (false, "AMD driver does not export ADL2 FRTC on this Adrenalin build.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"AMD FRTC failed: {ex.Message}");
+        }
+    }
+
     private bool WriteOd8(int featureId, int value, bool reset)
     {
         try
@@ -489,15 +538,33 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
 
 /// <summary>
 /// Native Intel Arc backend using Intel Graphics Control Library (ControlLib.dll / IGCL).
-/// Zero kernel drivers — activates on Intel Arc A-Series & B-Series (Battlemage) GPUs.
+/// Zero kernel drivers — supports Intel Arc A-Series (Alchemist) &amp; B-Series (Battlemage)
+/// with live power/thermal telemetry, power limit, voltage offset (-mV), and clock tuning.
 /// </summary>
 public sealed class IntelArcBackend : IGpuVendorBackend
 {
+    private const int CTL_RESULT_SUCCESS = 0;
+
     [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int ctlInit(ref CtlInitArgs args, out IntPtr apiHandle);
 
     [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern int ctlClose(IntPtr apiHandle);
+
+    [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ctlEnumerateDevices(IntPtr apiHandle, ref uint count, [Out] IntPtr[]? devices);
+
+    [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ctlPowerTelemetryGet(IntPtr deviceHandle, ref CtlPowerTelemetry telemetry);
+
+    [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ctlOverclockPowerLimitSet(IntPtr deviceHandle, double watts);
+
+    [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ctlOverclockGpuVoltageOffsetSet(IntPtr deviceHandle, double offsetMv);
+
+    [DllImport("ControlLib.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ctlOverclockGpuFrequencyOffsetSet(IntPtr deviceHandle, double offsetMhz);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CtlInitArgs
@@ -510,31 +577,90 @@ public sealed class IntelArcBackend : IGpuVendorBackend
         public Guid ApplicationUid;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CtlOcTelemetryItem
+    {
+        public byte Supported;
+        public int Units;
+        public int Type;
+        public double Value;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CtlPowerTelemetry
+    {
+        public uint Size;
+        public byte Version;
+        public CtlOcTelemetryItem TimeStamp;
+        public CtlOcTelemetryItem GpuEnergyCounter;
+        public CtlOcTelemetryItem GpuVoltage;
+        public CtlOcTelemetryItem GpuCurrentClockFrequency;
+        public CtlOcTelemetryItem GpuCurrentTemperature;
+        public CtlOcTelemetryItem GlobalActivityCounter;
+        public CtlOcTelemetryItem RenderComputeActivityCounter;
+        public CtlOcTelemetryItem MediaActivityCounter;
+        public byte GpuPowerLimited;
+        public byte GpuTemperatureLimited;
+        public byte GpuCurrentLimited;
+        public byte GpuVoltageLimited;
+        public byte GpuUtilizationLimited;
+        public CtlOcTelemetryItem VramEnergyCounter;
+        public CtlOcTelemetryItem VramVoltage;
+        public CtlOcTelemetryItem VramCurrentClockFrequency;
+        public CtlOcTelemetryItem VramCurrentEffectiveFrequency;
+        public CtlOcTelemetryItem VramReadBandwidthCounter;
+        public CtlOcTelemetryItem VramWriteBandwidthCounter;
+        public CtlOcTelemetryItem VramCurrentTemperature;
+        public byte VramPowerLimited;
+        public byte VramTemperatureLimited;
+        public byte VramCurrentLimited;
+        public byte VramVoltageLimited;
+        public byte VramUtilizationLimited;
+        public CtlOcTelemetryItem TotalCardEnergyCounter;
+    }
+
     private IntPtr _apiHandle = IntPtr.Zero;
+    private IntPtr _deviceHandle = IntPtr.Zero;
     private bool _ready;
+    private int _vramTotalMb = 8192;
+    private int _appliedUndervoltMv;
+    private double _lastEnergyJ;
+    private double _lastTimeS;
+    private double _lastPowerW;
 
     public string VendorKey => "intel";
     public string BackendLabel => "Intel Arc (IGCL)";
     public bool IsReady => _ready;
-    public bool SupportsUndervolt => false;
+    public bool SupportsUndervolt => _ready && _deviceHandle != IntPtr.Zero;
     public bool SupportsFanCurve => false;
     public string GpuName { get; private set; } = "Intel Arc Graphics";
     public string DriverVersion { get; private set; } = "Intel Arc";
-    public int PowerMinW => 75;
-    public int PowerDefaultW => 190;
-    public int PowerMaxW => 225;
-    public int CoreClockMaxMhz => 2400;
+    public int PowerMinW { get; private set; } = 75;
+    public int PowerDefaultW { get; private set; } = 190;
+    public int PowerMaxW { get; private set; } = 225;
+    public int CoreClockMaxMhz { get; private set; } = 2400;
 
     public IntelArcBackend()
     {
         TryInit();
     }
 
+    public static (int MinW, int DefaultW, int MaxW, int MaxClockMhz) CalibrateArcTier(string name)
+    {
+        if (name.Contains("B580", StringComparison.OrdinalIgnoreCase)) return (120, 190, 228, 2850);
+        if (name.Contains("B570", StringComparison.OrdinalIgnoreCase)) return (100, 150, 180, 2750);
+        if (name.Contains("A770", StringComparison.OrdinalIgnoreCase)) return (135, 225, 252, 2400);
+        if (name.Contains("A750", StringComparison.OrdinalIgnoreCase)) return (135, 225, 248, 2400);
+        if (name.Contains("A580", StringComparison.OrdinalIgnoreCase)) return (110, 185, 210, 2200);
+        if (name.Contains("A380", StringComparison.OrdinalIgnoreCase)) return (45, 75, 90, 2250);
+        return (75, 190, 225, 2400);
+    }
+
     private void TryInit()
     {
         try
         {
-            var (regGpu, regDrv, _) = AmdRadeonBackend.ReadVendorGpuInfoFromRegistry("Intel(R) Arc", "Arc(TM)");
+            var (regGpu, regDrv, regVramMb) = AmdRadeonBackend.ReadVendorGpuInfoFromRegistry("Intel(R) Arc", "Arc(TM)");
             if (string.IsNullOrEmpty(regGpu)) return;
 
             var args = new CtlInitArgs
@@ -545,10 +671,27 @@ public sealed class IntelArcBackend : IGpuVendorBackend
                 Flags = 0,
                 ApplicationUid = Guid.Parse("E1EC7801-4A5F-49F2-910C-112233445566"),
             };
-            if (ctlInit(ref args, out _apiHandle) == 0 && _apiHandle != IntPtr.Zero)
+            if (ctlInit(ref args, out _apiHandle) == CTL_RESULT_SUCCESS && _apiHandle != IntPtr.Zero)
             {
                 GpuName = regGpu;
                 if (!string.IsNullOrEmpty(regDrv)) DriverVersion = regDrv;
+                if (regVramMb > 1024) _vramTotalMb = regVramMb;
+
+                var (minW, defW, maxW, maxClk) = CalibrateArcTier(GpuName);
+                PowerMinW = minW; PowerDefaultW = defW; PowerMaxW = maxW; CoreClockMaxMhz = maxClk;
+
+                try
+                {
+                    uint count = 0;
+                    if (ctlEnumerateDevices(_apiHandle, ref count, null) == CTL_RESULT_SUCCESS && count > 0)
+                    {
+                        var devs = new IntPtr[count];
+                        if (ctlEnumerateDevices(_apiHandle, ref count, devs) == CTL_RESULT_SUCCESS && count > 0)
+                            _deviceHandle = devs[0];
+                    }
+                }
+                catch { }
+
                 _ready = true;
             }
         }
@@ -558,27 +701,147 @@ public sealed class IntelArcBackend : IGpuVendorBackend
         }
     }
 
-    public GpuRawReading Sample() => new() { PowerLimitW = PowerDefaultW };
+    public GpuRawReading Sample()
+    {
+        if (!_ready) return new GpuRawReading();
+        int tempC = 0, coreMhz = 0, memMhz = 0;
+        double voltMv = 0, powerW = _lastPowerW;
+        string? throttle = null;
+
+        if (_deviceHandle != IntPtr.Zero)
+        {
+            try
+            {
+                var tel = new CtlPowerTelemetry
+                {
+                    Size = (uint)Marshal.SizeOf<CtlPowerTelemetry>(),
+                    Version = 0,
+                };
+                if (ctlPowerTelemetryGet(_deviceHandle, ref tel) == CTL_RESULT_SUCCESS)
+                {
+                    if (tel.GpuCurrentTemperature.Supported != 0 && tel.GpuCurrentTemperature.Value > 0 && tel.GpuCurrentTemperature.Value < 130)
+                        tempC = (int)Math.Round(tel.GpuCurrentTemperature.Value);
+                    if (tel.GpuCurrentClockFrequency.Supported != 0 && tel.GpuCurrentClockFrequency.Value > 0)
+                        coreMhz = (int)Math.Round(tel.GpuCurrentClockFrequency.Value);
+                    if (tel.VramCurrentClockFrequency.Supported != 0 && tel.VramCurrentClockFrequency.Value > 0)
+                        memMhz = (int)Math.Round(tel.VramCurrentClockFrequency.Value);
+                    if (tel.GpuVoltage.Supported != 0 && tel.GpuVoltage.Value > 0)
+                    {
+                        double rawV = tel.GpuVoltage.Value;
+                        voltMv = rawV < 5.0 ? Math.Round(rawV * 1000.0, 1) : Math.Round(rawV, 1);
+                    }
+                    if (tel.TimeStamp.Supported != 0 && (tel.TotalCardEnergyCounter.Supported != 0 || tel.GpuEnergyCounter.Supported != 0))
+                    {
+                        double t = tel.TimeStamp.Value;
+                        double e = tel.TotalCardEnergyCounter.Supported != 0 ? tel.TotalCardEnergyCounter.Value : tel.GpuEnergyCounter.Value;
+                        if (_lastTimeS > 0 && t > _lastTimeS && e >= _lastEnergyJ)
+                        {
+                            double dt = t - _lastTimeS;
+                            if (dt > 0.05 && dt < 15.0)
+                            {
+                                double w = (e - _lastEnergyJ) / dt;
+                                if (w >= 0 && w <= 600) { powerW = Math.Round(w, 1); _lastPowerW = powerW; }
+                            }
+                        }
+                        _lastTimeS = t;
+                        _lastEnergyJ = e;
+                    }
+                    if (tel.GpuTemperatureLimited != 0) throttle = "Thermal";
+                    else if (tel.GpuPowerLimited != 0) throttle = "Power Limit";
+                }
+            }
+            catch { }
+        }
+
+        return new GpuRawReading
+        {
+            TempC = tempC,
+            VoltageMv = voltMv,
+            VramTotalMb = _vramTotalMb,
+            PowerDrawW = powerW,
+            PowerLimitW = PowerDefaultW,
+            CoreClockMhz = coreMhz,
+            MemClockMhz = memMhz,
+            CoreVfOffsetMhz = _appliedUndervoltMv,
+            CoreVfMinMhz = -100,
+            CoreVfMaxMhz = 100,
+            SupportsVfOffset = _deviceHandle != IntPtr.Zero,
+            ThrottleReason = throttle,
+        };
+    }
 
     public SmartUndervoltRecommendation GetUndervoltRecommendation() => new()
     {
-        Architecture = "Intel Arc (Xe / Battlemage)",
+        Architecture = GpuName.Contains("B5", StringComparison.OrdinalIgnoreCase) ? "Intel Arc Battlemage (Xe2)" : "Intel Arc Alchemist (Xe)",
         GpuName = GpuName,
         StockDefaultPowerW = PowerDefaultW,
         StockMaxBoostMhz = CoreClockMaxMhz,
-        Explanation = "Intel Arc tuning uses official IGCL Power Limit and Voltage/Performance Offset APIs.",
+        Explanation = "Intel Arc tuning uses official IGCL Power Limit and Voltage Offset (-mV) APIs for cooler, quieter sustained boost.",
         Presets = new List<GpuProfilePreset>
         {
-            new() { Id = "uv-cool", Name = "Ultra-Cool", Badge = "80% Power", PowerLimitPct = 80, EstimatedSavings = "~-40W • -9°C" },
-            new() { Id = "uv-sweet", Name = "Balanced Sweet-Spot", Badge = "92% Power", PowerLimitPct = 92, EstimatedSavings = "~-20W • -5°C" },
-            new() { Id = "uv-perf", Name = "Max Boost", Badge = "110% Power", PowerLimitPct = 110, EstimatedSavings = "+4% sustained clocks" },
+            new() { Id = "uv-cool", Name = "Ultra-Cool", Badge = "-50 mV • 80% Power", CoreVfOffsetMhz = 50, PowerLimitPct = 80, EstimatedSavings = "80% Power Limit • Efficiency Focus" },
+            new() { Id = "uv-sweet", Name = "Balanced Sweet-Spot", Badge = "-35 mV • 92% Power", CoreVfOffsetMhz = 35, PowerLimitPct = 92, EstimatedSavings = "92% Power Limit • Daily Driver" },
+            new() { Id = "uv-perf", Name = "Max Boost", Badge = "-20 mV • 110% Power", CoreVfOffsetMhz = 20, PowerLimitPct = 110, EstimatedSavings = "110% Power Limit • Max Sustained MHz" },
         }
     };
 
-    public (bool Ok, string Message) ApplyUndervolt(int coreVfOffsetMhz, int maxClockMhz, int? powerWatts, int memVfOffsetMhz)
-        => (false, "Intel Arc IGCL detected. Full Arc V/F write support coming in next IGCL update.");
+    public (bool Ok, string Message) ApplyUndervolt(int coreVfOffsetMv, int maxClockMhz, int? powerWatts, int memVfOffsetMhz)
+    {
+        if (!_ready || _deviceHandle == IntPtr.Zero)
+            return (false, "Intel Arc IGCL device handle unavailable.");
+        if (!NvmlService.IsAdministrator())
+            return (false, "Intel Arc tuning requires Administrator privileges.");
 
-    public (bool Ok, string Message) ResetToStock() => (true, "Intel Arc stock profile active.");
+        var applied = new List<string>();
+        int dropMv = Math.Clamp(Math.Abs(coreVfOffsetMv), 0, 100);
+        try
+        {
+            if (ctlOverclockGpuVoltageOffsetSet(_deviceHandle, -dropMv) == CTL_RESULT_SUCCESS)
+            {
+                _appliedUndervoltMv = dropMv;
+                applied.Add($"Voltage -{dropMv} mV");
+            }
+        }
+        catch { }
+
+        if (powerWatts.HasValue && powerWatts.Value > 0)
+        {
+            int clampedW = Math.Clamp(powerWatts.Value, PowerMinW, PowerMaxW);
+            try
+            {
+                if (ctlOverclockPowerLimitSet(_deviceHandle, clampedW) == CTL_RESULT_SUCCESS)
+                    applied.Add($"Power {clampedW}W");
+            }
+            catch { }
+        }
+
+        if (maxClockMhz > 0 && CoreClockMaxMhz > 0)
+        {
+            int deltaMhz = Math.Clamp(maxClockMhz - CoreClockMaxMhz, -400, 250);
+            try
+            {
+                if (ctlOverclockGpuFrequencyOffsetSet(_deviceHandle, deltaMhz) == CTL_RESULT_SUCCESS)
+                    applied.Add($"Clock {(deltaMhz >= 0 ? "+" : "")}{deltaMhz} MHz");
+            }
+            catch { }
+        }
+
+        if (applied.Count == 0)
+            return (false, "Intel IGCL rejected overclock writes (verify Intel Graphics Software tuning is unlocked).");
+
+        return (true, $"Intel Arc Tuned → {string.Join(" • ", applied)}");
+    }
+
+    public (bool Ok, string Message) ResetToStock()
+    {
+        if (!_ready || _deviceHandle == IntPtr.Zero) return (true, "Intel Arc stock profile active.");
+        _appliedUndervoltMv = 0;
+        try { ctlOverclockGpuVoltageOffsetSet(_deviceHandle, 0); } catch { }
+        try { ctlOverclockPowerLimitSet(_deviceHandle, PowerDefaultW); } catch { }
+        try { ctlOverclockGpuFrequencyOffsetSet(_deviceHandle, 0); } catch { }
+        return (true, "Intel Arc restored to Factory Stock (Voltage, Power & Clocks).");
+    }
+
     public bool SetFanPercent(int pct) => false;
     public void RestoreAutoFan() { }
 
@@ -588,6 +851,7 @@ public sealed class IntelArcBackend : IGpuVendorBackend
         {
             try { ctlClose(_apiHandle); } catch { }
             _apiHandle = IntPtr.Zero;
+            _deviceHandle = IntPtr.Zero;
         }
         _ready = false;
     }

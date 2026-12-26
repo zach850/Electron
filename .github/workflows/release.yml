@@ -143,6 +143,12 @@ jobs:
           name: Electron-Decky-Plugin
           path: release-assets
 
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum Electron-* | sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

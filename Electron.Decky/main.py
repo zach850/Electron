@@ -103,7 +103,13 @@ class Plugin:
                 break
             except Exception as exc:
                 logger.debug("Background governor error: %s", exc)
-            await asyncio.sleep(1.5)
+            # Sub-second 500ms reaction when AutoTDP is active; calm 1.5s when idle
+            autotdp_on = False
+            try:
+                autotdp_on = bool(self.engine._get_active_autotdp_cfg().get("enabled", False))
+            except Exception:
+                pass
+            await asyncio.sleep(0.5 if autotdp_on else 1.5)
 
     def _ensure_engine(self) -> HandheldEngine:
         if not hasattr(self, "engine") or self.engine is None:
@@ -146,6 +152,9 @@ class Plugin:
     async def set_ac_auto_switch(self, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_ac_auto_switch(enabled)
 
+    async def set_docked_auto_switch(self, enabled: bool) -> Dict[str, Any]:
+        return self._ensure_engine().set_docked_auto_switch(enabled)
+
     async def set_resume_reapply(self, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_resume_reapply(enabled)
 
@@ -180,8 +189,9 @@ class Plugin:
         target_fps: Optional[int] = None,
         min_w: Optional[int] = None,
         max_w: Optional[int] = None,
+        lsfg_auto_sync: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        return self._ensure_engine().set_auto_tdp(enabled, target_fps, min_w, max_w)
+        return self._ensure_engine().set_auto_tdp(enabled, target_fps, min_w, max_w, lsfg_auto_sync)
 
     async def set_tdp_guard(self, enabled: bool) -> Dict[str, Any]:
         return self._ensure_engine().set_tdp_guard(enabled)
@@ -197,8 +207,29 @@ class Plugin:
         multiplier: Optional[int] = None,
         flow_scale_pct: Optional[int] = None,
         performance_mode: Optional[bool] = None,
+        allow_fp16: Optional[bool] = None,
+        pacing_mode: Optional[str] = None,
+        hdr_mode: Optional[bool] = None,
+        override_present_mode: Optional[bool] = None,
+        preserve_swapchain: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        return await asyncio.to_thread(self._ensure_engine().tools.set_lsfg, multiplier, flow_scale_pct, performance_mode)
+        return await asyncio.to_thread(
+            self._ensure_engine().set_lsfg_for_scope,
+            multiplier,
+            flow_scale_pct,
+            performance_mode,
+            allow_fp16,
+            pacing_mode,
+            hdr_mode,
+            override_present_mode,
+            preserve_swapchain,
+        )
+
+    async def apply_lsfg_preset(self, preset_id: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().apply_lsfg_preset_for_scope, preset_id)
+
+    async def repair_lsfg(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self._ensure_engine().repair_lsfg)
 
     async def prepare_lsfg_game(
         self,
@@ -236,4 +267,4 @@ class Plugin:
         return await asyncio.to_thread(self._ensure_engine().tools.install_plugin_update)
 
     async def set_fps_overlay(self, level: str) -> Dict[str, Any]:
-        return await asyncio.to_thread(self._ensure_engine().tools.set_fps_overlay, level)
+        return await asyncio.to_thread(self._ensure_engine().set_fps_overlay_for_scope, level)

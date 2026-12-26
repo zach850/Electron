@@ -397,7 +397,22 @@ public sealed class HandheldGameProfile
         CpuEpp = "performance",
         FanPreset = "balanced"
     };
+    [JsonPropertyName("dockedProfile")] public HandheldPowerProfile? DockedProfile { get; set; }
     [JsonPropertyName("autoTdp")] public HandheldAutoTdpConfig? AutoTdp { get; set; }
+    [JsonPropertyName("fpsOverlayLevel")] public string FpsOverlayLevel { get; set; } = "";
+    [JsonPropertyName("lsfgMultiplier")] public int LsfgMultiplier { get; set; }
+    [JsonPropertyName("lsfgProfile")] public HandheldLsfgProfile? LsfgProfile { get; set; }
+}
+
+public sealed class HandheldLsfgProfile
+{
+    [JsonPropertyName("multiplier")] public int Multiplier { get; set; } = 2;
+    [JsonPropertyName("flowScalePct")] public int FlowScalePct { get; set; } = 75;
+    [JsonPropertyName("performanceMode")] public bool PerformanceMode { get; set; } = true;
+    [JsonPropertyName("pacingMode")] public string PacingMode { get; set; } = "vsync";
+    [JsonPropertyName("hdrMode")] public bool HdrMode { get; set; }
+    [JsonPropertyName("overridePresentMode")] public bool OverridePresentMode { get; set; } = true;
+    [JsonPropertyName("preserveSwapchain")] public bool PreserveSwapchain { get; set; }
 }
 
 public sealed class HandheldAutoTdpConfig
@@ -406,18 +421,23 @@ public sealed class HandheldAutoTdpConfig
     [JsonPropertyName("targetFps")] public int TargetFps { get; set; } = 60;
     [JsonPropertyName("minW")] public int MinW { get; set; } = 8;
     [JsonPropertyName("maxW")] public int MaxW { get; set; } = 25;
+    [JsonPropertyName("lsfgAutoSync")] public bool LsfgAutoSync { get; set; } = true;
 }
 
 public sealed class HandheldSettings
 {
-    [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 2;
+    [JsonPropertyName("schemaVersion")] public int SchemaVersion { get; set; } = 3;
     [JsonPropertyName("acAutoSwitch")] public bool AcAutoSwitch { get; set; } = true;
+    [JsonPropertyName("dockedAutoSwitch")] public bool DockedAutoSwitch { get; set; } = true;
     [JsonPropertyName("tdpGuard")] public bool TdpGuard { get; set; }
     [JsonPropertyName("resumeReapply")] public bool ResumeReapply { get; set; } = true;
     [JsonPropertyName("chargeLimitPct")] public int ChargeLimitPct { get; set; } = 80;
     [JsonPropertyName("bootSound")] public bool BootSound { get; set; } = true;
     [JsonPropertyName("mcuPowersave")] public bool McuPowersave { get; set; } = true;
     [JsonPropertyName("mangoPreset")] public string MangoPreset { get; set; } = "minimal";
+    [JsonPropertyName("fpsOverlayLevel")] public string FpsOverlayLevel { get; set; } = "";
+    [JsonPropertyName("lsfgMultiplier")] public int LsfgMultiplier { get; set; }
+    [JsonPropertyName("lsfgProfile")] public HandheldLsfgProfile? LsfgProfile { get; set; }
     [JsonPropertyName("autoTdp")] public HandheldAutoTdpConfig AutoTdp { get; set; } = new();
     [JsonPropertyName("rgb")] public HandheldRgbConfig Rgb { get; set; } = new();
     [JsonPropertyName("batteryProfile")] public HandheldPowerProfile BatteryProfile { get; set; } = new()
@@ -443,6 +463,18 @@ public sealed class HandheldSettings
         CpuSmt = true,
         CpuEpp = "balance_performance",
         FanPreset = "auto"
+    };
+    [JsonPropertyName("dockedProfile")] public HandheldPowerProfile DockedProfile { get; set; } = new()
+    {
+        PresetId = "turbo",
+        SplW = 30,
+        SpptW = 40,
+        FpptW = 50,
+        ThermalProfile = "performance",
+        CpuBoost = true,
+        CpuSmt = true,
+        CpuEpp = "performance",
+        FanPreset = "cool"
     };
     [JsonPropertyName("fanCurve")] public HandheldFanCurveConfig FanCurve { get; set; } = new();
     [JsonPropertyName("perGameProfiles")] public Dictionary<string, HandheldGameProfile> PerGameProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);

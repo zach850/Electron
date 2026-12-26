@@ -908,13 +908,13 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual(r_v2_on["multiplier"], 2)
         parsed_v2 = tomllib.loads(tools2.lsfg_conf.read_text(encoding="utf-8"))
         self.assertEqual(parsed_v2["version"], 2)
-        self.assertIn("1091500", parsed_v2["profile"][0]["active_in"])
-        self.assertIn("LSFGVK_CONFIG=", (home2 / "lsfg").read_text(encoding="utf-8"))
+        self.assertNotIn("1091500", parsed_v2["profile"][0].get("active_in", []))
+        wrap_v2_txt = (home2 / "lsfg").read_text(encoding="utf-8")
+        self.assertIn("LSFGVK_CONFIG=", wrap_v2_txt)
+        self.assertIn("LSFGVK_PROFILE=", wrap_v2_txt)
 
         r_v2_off = tools2.prepare_lsfg_game("1091500", "Cyberpunk 2077", enable=False)
         self.assertTrue(r_v2_off["ok"])
-        parsed_v2_off = tomllib.loads(tools2.lsfg_conf.read_text(encoding="utf-8"))
-        self.assertNotIn("1091500", parsed_v2_off["profile"][0].get("active_in", []))
 
     def test_fps_overlay_mangoapp_discovery_inode_and_presets(self) -> None:
         """Verify 1-tap FPS overlay discovers mangoapp via /proc, preserves inode/Steam keys, and toggles cleanly."""
@@ -1025,6 +1025,135 @@ class TestHandheldEngine(unittest.TestCase):
             self.assertEqual(cfg.stat().st_ino, orig_ino)
         finally:
             os.open = orig_os_open  # type: ignore
+
+    def test_v2_docked_autoswitch_lsfg_autotdp_and_per_game_overlay(self) -> None:
+        """Verify v2.0 features: Docked auto-switch (HDMI+AC), LSFG base-FPS AutoTDP sync, focus=steam guard & per-game overlay."""
+        # 1. Docked auto-switch via /sys/class/drm/card1-HDMI-A-1/status + AC0/online
+        hdmi = self.sys_root / "class/drm/card1-HDMI-A-1"
+        hdmi.mkdir(parents=True)
+        (hdmi / "status").write_text("disconnected\n")
+        edp = self.sys_root / "class/drm/card1-eDP-1"
+        edp.mkdir(parents=True)
+        (edp / "status").write_text("connected\n")  # internal screen must NOT trigger docked!
+
+        self.eng.tick_ac_watcher()  # baseline: bat
+        self.assertFalse(self.eng.is_docked(force=True))
+
+        # Plug in AC + HDMI -> Docked mode (30W default)
+        (self.sys_root / "class/power_supply/AC0/online").write_text("1\n")
+        (hdmi / "status").write_text("connected\n")
+        self.assertTrue(self.eng.is_docked(force=True))
+        msg_dock = self.eng.tick_ac_watcher()
+        self.assertIsNotNone(msg_dock)
+        self.assertIn("Docked", msg_dock or "")
+        st_dock = self.eng.get_state()
+        self.assertTrue(st_dock["isDocked"])
+        self.assertIn("DOCK", st_dock["activeScopeLabel"])
+        self.assertEqual(st_dock["splW"], 30)
+
+        # Unplug HDMI while still on AC -> drops back to Handheld AC (25W)
+        (hdmi / "status").write_text("disconnected\n")
+        msg_ac = self.eng.tick_ac_watcher()
+        self.assertIsNotNone(msg_ac)
+        self.assertEqual(self.eng.get_state()["splW"], 25)
+
+        # 2. LSFG Base-FPS Sync for AutoTDP (Target 120 FPS with LSFG 2x => 60 base FPS target)
+        eff_2x = self.eng._compute_effective_target_fps(120, True, {"installed": True, "multiplier": 2})
+        self.assertEqual(eff_2x, 60)
+        eff_off = self.eng._compute_effective_target_fps(120, False, {"installed": True, "multiplier": 2})
+        self.assertEqual(eff_off, 120)
+
+        # 3. Gamescope focus=steam guard prevents AutoTDP wattage spikes on Steam UI menus
+        self.eng.set_tdp(12, 16, 20)
+        self.eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=25)
+        self.eng.frametimes.reset()
+        self.eng.frametimes.ingest_line("focus=steam", source="gamescope")
+        self.eng.frametimes.ingest_line("fps=35.0", source="gamescope")
+        self.eng.tick_auto_tdp()
+        self.assertLessEqual(self.eng._read_current_spl(), 12)
+        self.eng.set_auto_tdp(False)
+
+        # 4. Per-game FPS overlay level persists and auto-restores on game enter/exit
+        ov_cfg = self.base / "mangohud.V2TEST"
+        ov_cfg.write_text("control=mangohud\nno_display\n", encoding="utf-8")
+        self.eng.tools._mangoapp_config_override = ov_cfg
+        self.eng.set_fps_overlay_for_scope("off")
+        self.eng.set_per_game_enabled("1245620", "Elden Ring", True)
+        self.assertTrue(self.eng.set_fps_overlay_for_scope("bar")["ok"])
+        self.assertEqual(self.eng.settings["perGameProfiles"]["1245620"]["fpsOverlayLevel"], "bar")
+        # Exit game -> restores global overlay ("off")
+        self.eng.set_active_game(None, "")
+        self.assertEqual(self.eng.tools.get_fps_overlay_state()["level"], "off")
+        # Re-enter game -> auto-applies per-game overlay ("bar")
+        self.eng.set_active_game("1245620", "Elden Ring")
+        self.assertEqual(self.eng.tools.get_fps_overlay_state()["level"], "bar")
+
+    def test_v2_pro_lsfg_engine_presets_hooks_and_repair(self) -> None:
+        """Verify pro lsfg-vk engine: LSFGVK_PROFILE wrapper upgrade, exe auto-discovery, live /proc hook, presets, HDR/FP16/pacing, unknown-key preservation & repair."""
+        import tomllib
+        from handheld_tools import HandheldTools
+
+        home = self.base / "lsfg-pro"
+        home.mkdir()
+        lib_dir = home / ".local" / "lib"
+        lib_dir.mkdir(parents=True)
+        (lib_dir / "liblsfg-vk.so").write_bytes(b"ELF...expected 2...[[profile]]...")
+        dll = home / ".local" / "share" / "Steam" / "steamapps" / "common" / "Lossless Scaling" / "Lossless.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"MZ-fake-dll")
+
+        # Mock /proc with a running game (Cyberpunk2077.exe) that has liblsfg-vk.so mapped
+        fake_proc = self.base / "fake-proc"
+        pid_dir = fake_proc / "4242"
+        pid_dir.mkdir(parents=True)
+        (pid_dir / "comm").write_text("Cyberpunk2077.e\n")
+        (pid_dir / "environ").write_bytes(b"SteamAppId=1091500\x00HOME=/home/deck\x00")
+        (pid_dir / "cmdline").write_bytes(b"/usr/bin/proton\x00C:\\Games\\Cyberpunk2077.exe\x00-skipStartScreen\x00")
+        (pid_dir / "maps").write_text("7f000000-7f001000 r-xp 00000000 /home/deck/.local/lib/liblsfg-vk.so\n")
+
+        # Simulate stale v1.9.x Electron wrapper missing LSFGVK_PROFILE + v1 conf.toml mismatch + custom model key
+        (home / "lsfg").write_text("#!/bin/sh\n# Managed by Electron Handheld (lsfg-vk v2)\nexport ENABLE_GAMESCOPE_WSI=0\nexec \"$@\"\n")
+        conf = home / ".config" / "lsfg-vk" / "conf.toml"
+        conf.parent.mkdir(parents=True)
+        conf.write_text('version = 1\n\n[global]\nno_fp16 = true\n\n[[game]]\nexe = "decky-lsfg-vk"\nmultiplier = 2\nflow_scale = 0.8\nperformance_mode = false\nmodel = "lsfg-4.0"\n')
+
+        tools = HandheldTools(user_home=home, proc_root=str(fake_proc), lsfg_lib_dirs=[lib_dir])
+        st0 = tools.get_lsfg_state(active_app_id="1091500")
+        self.assertTrue(st0["confVersionMismatch"])
+        self.assertTrue(st0["activeInGame"])
+        self.assertTrue(any("LSFGVK_PROFILE" in x for x in st0["issues"]))
+
+        # Auto-repair migrates v1->v2, links DLL, enables FP16, upgrades ~/lsfg with LSFGVK_PROFILE, preserves model="lsfg-4.0"
+        rep = tools.repair_lsfg()
+        self.assertTrue(rep["ok"], rep)
+        parsed = tomllib.loads(conf.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["version"], 2)
+        self.assertTrue(parsed["global"]["allow_fp16"])
+        self.assertEqual(parsed["global"]["dll"], str(dll))
+        self.assertEqual(parsed["profile"][0].get("model"), "lsfg-4.0")
+        self.assertIn("LSFGVK_PROFILE=", (home / "lsfg").read_text(encoding="utf-8"))
+
+        # prepare_lsfg_game auto-discovers Cyberpunk2077.exe (never raw numeric 1091500)
+        p_on = tools.prepare_lsfg_game("1091500", "Cyberpunk 2077", enable=True)
+        self.assertTrue(p_on["ok"], p_on)
+        parsed2 = tomllib.loads(conf.read_text(encoding="utf-8"))
+        self.assertIn("Cyberpunk2077.exe", parsed2["profile"][0].get("active_in", []))
+        self.assertNotIn("1091500", parsed2["profile"][0].get("active_in", []))
+
+        # Smart presets (Smooth 2x, Crisp 2x, VRR 3x) + HDR wrapper DXVK_HDR=1 sync
+        self.assertTrue(tools.apply_lsfg_preset("vrr")["ok"])
+        st_vrr = tools.get_lsfg_state(active_app_id="1091500")
+        self.assertEqual(st_vrr["multiplier"], 3)
+        self.assertEqual(st_vrr["flowScalePct"], 65)
+        self.assertEqual(st_vrr["pacingMode"], "none")
+        self.assertEqual(st_vrr["presetId"], "vrr")
+
+        self.assertTrue(tools.set_lsfg(hdr_mode=True, override_present_mode=False, preserve_swapchain=True)["ok"])
+        self.assertIn("DXVK_HDR=1", (home / "lsfg").read_text(encoding="utf-8"))
+        st_hdr = tools.get_lsfg_state()
+        self.assertTrue(st_hdr["hdrMode"])
+        self.assertFalse(st_hdr["overridePresentMode"])
+        self.assertTrue(st_hdr["preserveSwapchain"])
 
 
 if __name__ == "__main__":

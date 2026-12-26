@@ -91,7 +91,23 @@ PROFILE_RGB_COLORS: Dict[str, str] = {
 }
 
 
-def default_profile(ac: bool = False) -> Dict[str, Any]:
+def default_profile(ac: bool = False, docked: bool = False) -> Dict[str, Any]:
+    if docked:
+        return {
+            "presetId": "turbo",
+            "splW": 30,
+            "spptW": 40,
+            "fpptW": 50,
+            "thermalProfile": "performance",
+            "cpuBoost": True,
+            "cpuSmt": True,
+            "cpuMaxClockMhz": 0,
+            "cpuGovernor": "",
+            "cpuEpp": "performance",
+            "gpuClockMinMhz": 0,
+            "gpuClockMaxMhz": 0,
+            "fanPreset": "cool",
+        }
     if ac:
         return {
             "presetId": "performance",
@@ -127,19 +143,24 @@ def default_profile(ac: bool = False) -> Dict[str, Any]:
 
 def default_settings() -> Dict[str, Any]:
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "acAutoSwitch": True,
+        "dockedAutoSwitch": True,
         "tdpGuard": False,
         "resumeReapply": True,
         "chargeLimitPct": 80,
         "bootSound": True,
         "mcuPowersave": True,
         "mangoPreset": "minimal",
+        "fpsOverlayLevel": "",
+        "lsfgMultiplier": 0,
+        "lsfgProfile": {},
         "autoTdp": {
             "enabled": False,
             "targetFps": 60,
             "minW": 8,
             "maxW": 25,
+            "lsfgAutoSync": True,
         },
         "rgb": {
             "mode": "system",  # system | off | static | thermal | profile | battery
@@ -149,6 +170,7 @@ def default_settings() -> Dict[str, Any]:
         },
         "batteryProfile": default_profile(ac=False),
         "acProfile": default_profile(ac=True),
+        "dockedProfile": default_profile(ac=True, docked=True),
         "fanCurve": {
             "enabled": False,
             "preset": "auto",
@@ -293,7 +315,8 @@ class HandheldEngine:
         self.active_game_id: Optional[str] = None
         self.active_game_name: str = ""
         self._applied_per_game_profile: bool = False
-        self._last_ac_state: Optional[bool] = None
+        self._last_power_mode: Optional[str] = None  # "bat" | "ac" | "dock"
+        self._ext_display_cache: Tuple[bool, float] = (False, 0.0)
         self._last_resume_ts: float = 0.0
         self.resume_count: int = 0
 
@@ -625,6 +648,7 @@ class HandheldEngine:
             spl = sppt = fppt = round(cap / 1_000_000)
 
         on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+        is_docked = self.is_docked(on_ac_override=on_ac)
 
         bat_pct, bat_status, bat_draw_w, bat_cycles = 0, "Unknown", 0.0, 0
         e_now_wh, e_full_wh, e_des_wh, bat_health = 0.0, 0.0, 0.0, 100.0
@@ -725,9 +749,9 @@ class HandheldEngine:
                 gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
                 per_game_enabled = bool(gp and gp.get("enabled"))
 
-            power_src_tag = "AC" if on_ac else "BAT"
+            power_src_tag = "DOCK" if (is_docked and self.settings.get("dockedAutoSwitch", True)) else ("AC" if on_ac else "BAT")
             scope_label = f"{self.active_game_name or 'Game'} • {power_src_tag}" if per_game_enabled else f"Global • {power_src_tag}"
-            active_preset_id = str(self._get_active_profile_slot(on_ac_override=on_ac).get("presetId", "custom"))
+            active_preset_id = str(self._get_active_profile_slot(on_ac_override=on_ac, docked_override=is_docked).get("presetId", "custom"))
 
         # Poll real frametimes (zero-injection Gamescope stats.pipe / MangoHud CSV)
         ft = self.frametimes.poll()
@@ -741,6 +765,10 @@ class HandheldEngine:
         auto_en = bool(auto_cfg.get("enabled", False))
         auto_max = int(auto_cfg.get("maxW", self.spl_max))
         saved_w = max(0, auto_max - spl) if auto_en else 0
+        lsfg_st = self.tools.get_lsfg_state(self.active_game_id)
+        lsfg_sync = bool(auto_cfg.get("lsfgAutoSync", True))
+        raw_target_fps = max(24, min(144, int(auto_cfg.get("targetFps", 60))))
+        eff_target_fps = self._compute_effective_target_fps(raw_target_fps, lsfg_sync, lsfg_st)
 
         saved_games: List[Dict[str, Any]] = []
         for gid, gdata in sorted(self.settings.get("perGameProfiles", {}).items(), key=lambda kv: str(kv[1].get("name", kv[0])).lower()):
@@ -787,6 +815,7 @@ class HandheldEngine:
             "fpptMaxW": self.fppt_max,
             "thermalProfile": self._read_str(self.platform_profile_file) if self.platform_profile_file else "balanced",
             "onAcPower": on_ac,
+            "isDocked": is_docked,
             "batteryPct": bat_pct,
             "batteryStatus": bat_status,
             "batteryDrawW": bat_draw_w,
@@ -838,13 +867,14 @@ class HandheldEngine:
                 "sleepAnimation": live_sleep_anim,
             },
             "acAutoSwitch": bool(self.settings.get("acAutoSwitch", True)),
+            "dockedAutoSwitch": bool(self.settings.get("dockedAutoSwitch", True)),
             "tdpGuard": bool(self.settings.get("tdpGuard", False)),
             "resumeReapply": bool(self.settings.get("resumeReapply", True)),
             "resumeCount": self.resume_count,
             "activeGameId": self.active_game_id,
             "activeGameName": self.active_game_name,
             "gamePaused": self.tools.is_game_paused(self.active_game_id),
-            "lsfg": self.tools.get_lsfg_state(),
+            "lsfg": lsfg_st,
             "fpsOverlay": self.tools.get_fps_overlay_state(),
             "perGameEnabled": per_game_enabled,
             "activeScopeLabel": scope_label,
@@ -861,7 +891,9 @@ class HandheldEngine:
             },
             "autoTdp": {
                 "enabled": auto_en,
-                "targetFps": int(auto_cfg.get("targetFps", 60)),
+                "targetFps": raw_target_fps,
+                "effectiveTargetFps": eff_target_fps,
+                "lsfgAutoSync": lsfg_sync,
                 "minW": int(auto_cfg.get("minW", 8)),
                 "maxW": auto_max,
                 "perGame": per_game_enabled,
@@ -1328,10 +1360,115 @@ class HandheldEngine:
         except Exception as exc:
             return {"ok": False, "message": str(exc)}
 
+    def is_external_display_connected(self, force: bool = False) -> bool:
+        """Detect connected external HDMI/DP display via /sys/class/drm (excludes internal eDP/DSI)."""
+        now = time.monotonic()
+        cached_val, cached_ts = self._ext_display_cache
+        if not force and (now - cached_ts) < 3.0:
+            return cached_val
+        drm_root = self.sys_root / "class" / "drm"
+        connected = False
+        if drm_root.is_dir():
+            try:
+                for entry in drm_root.iterdir():
+                    name = entry.name
+                    if "-" not in name:
+                        continue
+                    conn = name.split("-", 1)[1].upper()
+                    if conn.startswith(("EDP", "DSI", "LVDS", "VIRTUAL")):
+                        continue
+                    if conn.startswith(("HDMI", "DP", "DVI", "VGA")):
+                        st_f = entry / "status"
+                        if st_f.exists() and self._read_str(st_f).lower() == "connected":
+                            connected = True
+                            break
+            except OSError:
+                pass
+        self._ext_display_cache = (connected, now)
+        return connected
+
+    def is_docked(self, on_ac_override: Optional[bool] = None, force: bool = False) -> bool:
+        on_ac = on_ac_override if on_ac_override is not None else bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+        return bool(on_ac and self.is_external_display_connected(force=force))
+
     def set_ac_auto_switch(self, enabled: bool) -> Dict[str, Any]:
-        self.settings["acAutoSwitch"] = bool(enabled)
-        self._save_settings()
+        with self._lock:
+            self.settings["acAutoSwitch"] = bool(enabled)
+            self._save_settings()
         return {"ok": True, "message": f"AC/Battery Auto-Switch {'ON' if enabled else 'OFF'}"}
+
+    def set_docked_auto_switch(self, enabled: bool) -> Dict[str, Any]:
+        with self._lock:
+            self.settings["dockedAutoSwitch"] = bool(enabled)
+            self._save_settings()
+        return {"ok": True, "message": f"Docked Auto-Switch {'ON' if enabled else 'OFF'}"}
+
+    def set_fps_overlay_for_scope(self, level: str) -> Dict[str, Any]:
+        res = self.tools.set_fps_overlay(level)
+        if res.get("ok"):
+            lv = str(res.get("level", level)).strip().lower()
+            with self._lock:
+                gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id or "") if self.active_game_id else None
+                if isinstance(gp, dict) and gp.get("enabled"):
+                    gp["fpsOverlayLevel"] = lv
+                else:
+                    self.settings["fpsOverlayLevel"] = lv
+                self._save_settings()
+        return res
+
+    def _persist_lsfg_snapshot_to_scope(self) -> None:
+        st = self.tools.get_lsfg_state()
+        if not st.get("installed"):
+            return
+        snap = {
+            "multiplier": int(st["multiplier"]),
+            "flowScalePct": int(st["flowScalePct"]),
+            "performanceMode": bool(st["performanceMode"]),
+            "pacingMode": str(st.get("pacingMode", "vsync")),
+            "hdrMode": bool(st.get("hdrMode", False)),
+            "overridePresentMode": bool(st.get("overridePresentMode", True)),
+            "preserveSwapchain": bool(st.get("preserveSwapchain", False)),
+        }
+        with self._lock:
+            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id or "") if self.active_game_id else None
+            target = gp if (isinstance(gp, dict) and gp.get("enabled")) else self.settings
+            target["lsfgMultiplier"] = snap["multiplier"]
+            target["lsfgProfile"] = snap
+            self._save_settings()
+
+    def set_lsfg_for_scope(
+        self,
+        multiplier: Optional[int] = None,
+        flow_scale_pct: Optional[int] = None,
+        performance_mode: Optional[bool] = None,
+        allow_fp16: Optional[bool] = None,
+        pacing_mode: Optional[str] = None,
+        hdr_mode: Optional[bool] = None,
+        override_present_mode: Optional[bool] = None,
+        preserve_swapchain: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        res = self.tools.set_lsfg(
+            multiplier=multiplier,
+            flow_scale_pct=flow_scale_pct,
+            performance_mode=performance_mode,
+            allow_fp16=allow_fp16,
+            pacing_mode=pacing_mode,
+            hdr_mode=hdr_mode,
+            override_present_mode=override_present_mode,
+            preserve_swapchain=preserve_swapchain,
+        )
+        if res.get("ok"):
+            self._persist_lsfg_snapshot_to_scope()
+        return res
+
+    def apply_lsfg_preset_for_scope(self, preset_id: str) -> Dict[str, Any]:
+        res = self.tools.apply_lsfg_preset(preset_id)
+        if res.get("ok"):
+            self._persist_lsfg_snapshot_to_scope()
+        return res
+
+    def repair_lsfg(self) -> Dict[str, Any]:
+        return self.tools.repair_lsfg()
 
     def set_resume_reapply(self, enabled: bool) -> Dict[str, Any]:
         self.settings["resumeReapply"] = bool(enabled)
@@ -1472,30 +1609,52 @@ class HandheldEngine:
                 return gp["autoTdp"]
         return self.settings.setdefault("autoTdp", {"enabled": False, "targetFps": 60, "minW": 8, "maxW": 25})
 
+    @staticmethod
+    def _compute_effective_target_fps(target_fps: int, lsfg_auto_sync: bool, lsfg_st: Optional[Dict[str, Any]]) -> int:
+        if not lsfg_auto_sync or not lsfg_st or not lsfg_st.get("installed"):
+            return target_fps
+        mult = int(lsfg_st.get("multiplier", 1) or 1)
+        if mult >= 2 and target_fps >= 60:
+            return max(24, min(target_fps, int(round(target_fps / float(mult)))))
+        return target_fps
+
     def set_auto_tdp(
         self,
         enabled: bool,
         target_fps: Optional[int] = None,
         min_w: Optional[int] = None,
         max_w: Optional[int] = None,
+        lsfg_auto_sync: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        cfg = self._get_active_autotdp_cfg()
-        cfg["enabled"] = bool(enabled)
-        if target_fps is not None:
-            cfg["targetFps"] = max(24, min(144, int(target_fps)))
-        if min_w is not None:
-            cfg["minW"] = max(self.spl_min, min(self.spl_max, int(min_w)))
-        if max_w is not None:
-            cfg["maxW"] = max(cfg["minW"], min(self.spl_max, int(max_w)))
-        if cfg["maxW"] < cfg["minW"]:
-            cfg["maxW"] = cfg["minW"]
-        self._autotdp_low_streak = 0
-        if not cfg["enabled"]:
-            self._autotdp_mode = "off"
-            self._autotdp_status = "Off"
-        else:
-            self._autotdp_status = f"Targeting {cfg['targetFps']} FPS ({cfg['minW']}–{cfg['maxW']}W)"
-        self._save_settings()
+        with self._lock:
+            cfg = self._get_active_autotdp_cfg()
+            cfg["enabled"] = bool(enabled)
+            if target_fps is not None:
+                cfg["targetFps"] = max(24, min(144, int(target_fps)))
+            if min_w is not None:
+                cfg["minW"] = max(self.spl_min, min(self.spl_max, int(min_w)))
+            if max_w is not None:
+                cfg["maxW"] = max(cfg["minW"], min(self.spl_max, int(max_w)))
+            if cfg["maxW"] < cfg["minW"]:
+                cfg["maxW"] = cfg["minW"]
+            if lsfg_auto_sync is not None:
+                cfg["lsfgAutoSync"] = bool(lsfg_auto_sync)
+            self._autotdp_low_streak = 0
+            if not cfg["enabled"]:
+                self._autotdp_mode = "off"
+                self._autotdp_status = "Off"
+            else:
+                eff_fps = self._compute_effective_target_fps(
+                    int(cfg["targetFps"]),
+                    bool(cfg.get("lsfgAutoSync", True)),
+                    self.tools.get_lsfg_state(),
+                )
+                self._autotdp_status = (
+                    f"Base {eff_fps}→{cfg['targetFps']} FPS ({cfg['minW']}–{cfg['maxW']}W)"
+                    if eff_fps < int(cfg["targetFps"])
+                    else f"Targeting {cfg['targetFps']} FPS ({cfg['minW']}–{cfg['maxW']}W)"
+                )
+            self._save_settings()
         return {
             "ok": True,
             "message": (
@@ -1509,6 +1668,7 @@ class HandheldEngine:
         """
         Asymmetric anti-stutter hysteresis TDP governor:
           - Prefers real Gamescope / MangoHud FPS + 1% Low frametimes when available
+          - LSFG-aware: targets base FPS = targetFps / lsfg_multiplier when lsfgAutoSync is on
           - Falls back cleanly to amdgpu GPU-busy + APU-headroom governor when no FPS pipe is active
           - Ramps UP rapidly (+2..4W) on drops, ramps DOWN gently (-1W after 3 calm ticks) for battery life
         """
@@ -1518,7 +1678,12 @@ class HandheldEngine:
             self._autotdp_status = "Off"
             return None
 
-        target_fps = max(24, min(144, int(cfg.get("targetFps", 60))))
+        raw_target_fps = max(24, min(144, int(cfg.get("targetFps", 60))))
+        target_fps = self._compute_effective_target_fps(
+            raw_target_fps,
+            bool(cfg.get("lsfgAutoSync", True)),
+            self.tools.get_lsfg_state(),
+        )
         min_w = max(self.spl_min, min(self.spl_max, int(cfg.get("minW", 8))))
         max_w = max(min_w, min(self.spl_max, int(cfg.get("maxW", 25))))
         cur_spl = self._read_current_spl()
@@ -1535,11 +1700,12 @@ class HandheldEngine:
             fps = float(ft["fps"])
             low1 = float(ft["low1Fps"])
             src = str(ft["source"])
+            focus = str(ft.get("focus", "unknown"))
             self._autotdp_mode = f"{src}-fps"
 
             deficit = target_fps - fps
-            # Never ramp up in idle/Steam UI menus (gpu_busy < 25%) or when avg FPS is already well above target
-            gpu_active = gpu_busy >= 25
+            # Never ramp up in idle/Steam UI menus (gpu_busy < 25% or focus=steam)
+            gpu_active = gpu_busy >= 25 and focus != "steam"
             low_stutter = gpu_active and low1 > 0 and low1 < (target_fps * 0.85) and fps < (target_fps * 1.1)
             if (deficit > 1.5 and gpu_active) or low_stutter:
                 self._autotdp_low_streak = 0
@@ -1665,6 +1831,36 @@ class HandheldEngine:
 
     # ==================== PER-GAME & AC AUTO-SWITCH ====================
 
+    def _apply_scope_extras(self, container: Dict[str, Any]) -> None:
+        """Apply optional per-game / global FPS overlay preset and LSFG multiplier."""
+        ov = str(container.get("fpsOverlayLevel", "") or "").strip().lower()
+        if ov in ("off", "fps", "bar", "full"):
+            try:
+                self.tools.set_fps_overlay(ov)
+            except Exception:
+                pass
+        lsfg_prof = container.get("lsfgProfile")
+        if isinstance(lsfg_prof, dict) and lsfg_prof and self.tools.is_lsfg_installed():
+            try:
+                self.tools.set_lsfg(
+                    multiplier=lsfg_prof.get("multiplier"),
+                    flow_scale_pct=lsfg_prof.get("flowScalePct"),
+                    performance_mode=lsfg_prof.get("performanceMode"),
+                    pacing_mode=lsfg_prof.get("pacingMode"),
+                    hdr_mode=lsfg_prof.get("hdrMode"),
+                    override_present_mode=lsfg_prof.get("overridePresentMode"),
+                    preserve_swapchain=lsfg_prof.get("preserveSwapchain"),
+                )
+            except Exception:
+                pass
+        else:
+            lsfg_m = int(container.get("lsfgMultiplier", 0) or 0)
+            if 1 <= lsfg_m <= 4 and self.tools.is_lsfg_installed():
+                try:
+                    self.tools.set_lsfg(multiplier=lsfg_m)
+                except Exception:
+                    pass
+
     def set_active_game(self, app_id: Optional[str], name: str = "") -> Dict[str, Any]:
         with self._lock:
             norm_id = str(app_id).strip() if app_id else None
@@ -1679,18 +1875,21 @@ class HandheldEngine:
             self.active_game_name = name.strip()
 
             on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            docked = self.is_docked(on_ac_override=on_ac)
             if norm_id:
                 gp = self.settings.get("perGameProfiles", {}).get(norm_id)
                 if isinstance(gp, dict) and gp.get("enabled"):
-                    prof = gp["acProfile"] if on_ac else gp["batteryProfile"]
+                    prof = self._pick_slot(gp, on_ac, docked)
                     r = self.apply_profile(prof, save=False)
+                    self._apply_scope_extras(gp)
                     self._applied_per_game_profile = True
                     self.tick_rgb(force=True)
                     return {"ok": r["ok"], "switched": True, "message": f"{self.active_game_name}: {r['message']}"}
             if self._applied_per_game_profile:
                 self._applied_per_game_profile = False
-                global_prof = self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
+                global_prof = self._pick_slot(self.settings, on_ac, docked)
                 r = self.apply_profile(global_prof, save=False)
+                self._apply_scope_extras(self.settings)
                 self.tick_rgb(force=True)
                 return {"ok": r["ok"], "switched": True, "message": f"Default profile: {r['message']}"}
             return {"ok": True, "switched": False}
@@ -1701,14 +1900,16 @@ class HandheldEngine:
             if not aid or aid == "0":
                 return {"ok": False, "message": "No running game detected."}
             on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            docked = self.is_docked(on_ac_override=on_ac)
             pg = self.settings.setdefault("perGameProfiles", {})
             created_new = aid not in pg
             if created_new:
                 bat_prof = copy.deepcopy(self.settings["batteryProfile"])
                 ac_prof = copy.deepcopy(self.settings["acProfile"])
+                dock_prof = copy.deepcopy(self.settings.get("dockedProfile", default_profile(ac=True, docked=True)))
                 # Snapshot the live sustained TDP so enabling Per-Game never jolts the user's current wattage
                 live_spl = self._read_current_spl()
-                target_slot = ac_prof if on_ac else bat_prof
+                target_slot = dock_prof if (docked and self.settings.get("dockedAutoSwitch", True)) else (ac_prof if on_ac else bat_prof)
                 if self.spl_min <= live_spl <= self.spl_max:
                     target_slot["splW"] = live_spl
                     target_slot["spptW"] = max(target_slot.get("spptW", live_spl), live_spl)
@@ -1719,7 +1920,11 @@ class HandheldEngine:
                     "enabled": bool(enabled),
                     "batteryProfile": bat_prof,
                     "acProfile": ac_prof,
+                    "dockedProfile": dock_prof,
                     "autoTdp": copy.deepcopy(self.settings["autoTdp"]),
+                    "fpsOverlayLevel": "",
+                    "lsfgMultiplier": 0,
+                    "lsfgProfile": copy.deepcopy(self.settings.get("lsfgProfile", {})),
                 }
             else:
                 pg[aid]["enabled"] = bool(enabled)
@@ -1729,13 +1934,14 @@ class HandheldEngine:
             self.active_game_id = aid
             self.active_game_name = pg[aid]["name"]
             self._save_settings()
-            power_src_tag = "AC" if on_ac else "BAT"
+            power_src_tag = "DOCK" if (docked and self.settings.get("dockedAutoSwitch", True)) else ("AC" if on_ac else "BAT")
 
             if enabled:
                 self._applied_per_game_profile = True
                 if not created_new:
-                    prof = pg[aid]["acProfile"] if on_ac else pg[aid]["batteryProfile"]
+                    prof = self._pick_slot(pg[aid], on_ac, docked)
                     self.apply_profile(prof, save=False)
+                    self._apply_scope_extras(pg[aid])
                 self.tick_rgb(force=True)
                 return {
                     "ok": True,
@@ -1745,7 +1951,8 @@ class HandheldEngine:
                 }
             else:
                 self._applied_per_game_profile = False
-                self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+                self.apply_profile(self._pick_slot(self.settings, on_ac, docked), save=False)
+                self._apply_scope_extras(self.settings)
                 self.tick_rgb(force=True)
                 return {
                     "ok": True,
@@ -1784,38 +1991,56 @@ class HandheldEngine:
         if self.active_game_id == aid and self._applied_per_game_profile:
             self._applied_per_game_profile = False
             on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
-            self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+            docked = self.is_docked(on_ac_override=on_ac)
+            self.apply_profile(self._pick_slot(self.settings, on_ac, docked), save=False)
         return {"ok": True, "message": f"Deleted profile for {removed_name}"}
 
     def tick_ac_watcher(self) -> Optional[str]:
         if not self.ac_dir:
             return None
         on_ac = self._read_int(self.ac_dir / "online", 0) == 1
-        if self._last_ac_state is None:
-            self._last_ac_state = on_ac
+        docked = self.is_docked(on_ac_override=on_ac, force=True)
+        mode = "dock" if (docked and self.settings.get("dockedAutoSwitch", True)) else ("ac" if on_ac else "bat")
+        if self._last_power_mode is None:
+            self._last_power_mode = mode
             return None
-        if on_ac == self._last_ac_state:
+        if mode == self._last_power_mode:
             return None
-        self._last_ac_state = on_ac
-        if not self.settings.get("acAutoSwitch", True):
+        prev_mode = self._last_power_mode
+        self._last_power_mode = mode
+        if mode == "dock" or prev_mode == "dock":
+            if not self.settings.get("dockedAutoSwitch", True):
+                return None
+        elif not self.settings.get("acAutoSwitch", True):
             return None
 
-        prof = self._get_active_profile_slot(on_ac_override=on_ac)
+        prof = self._get_active_profile_slot(on_ac_override=on_ac, docked_override=docked)
         res = self.apply_profile(prof, save=False)
         self.tick_rgb(force=True)
         if res["ok"]:
-            return f"{'AC Plugged In' if on_ac else 'On Battery'} → {prof['splW']}W"
+            label = "Docked (External Display)" if mode == "dock" else ("AC Plugged In" if mode == "ac" else "On Battery")
+            return f"{label} → {prof['splW']}W"
         return None
 
     # ==================== SHARED PERSISTENCE ====================
 
-    def _get_active_profile_slot(self, on_ac_override: Optional[bool] = None) -> Dict[str, Any]:
+    def _pick_slot(self, container: Dict[str, Any], on_ac: bool, docked: bool) -> Dict[str, Any]:
+        if docked and self.settings.get("dockedAutoSwitch", True):
+            return container.setdefault("dockedProfile", copy.deepcopy(default_profile(ac=True, docked=True)))
+        return container["acProfile"] if on_ac else container["batteryProfile"]
+
+    def _get_active_profile_slot(
+        self,
+        on_ac_override: Optional[bool] = None,
+        docked_override: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         on_ac = on_ac_override if on_ac_override is not None else bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+        docked = docked_override if docked_override is not None else self.is_docked(on_ac_override=on_ac)
         if self.active_game_id:
             gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
             if gp and gp.get("enabled"):
-                return gp["acProfile"] if on_ac else gp["batteryProfile"]
-        return self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
+                return self._pick_slot(gp, on_ac, docked)
+        return self._pick_slot(self.settings, on_ac, docked)
 
     def _save_active_slot(self, prof: Dict[str, Any]) -> None:
         slot = self._get_active_profile_slot()
@@ -1827,7 +2052,20 @@ class HandheldEngine:
         base = default_settings()
         if not isinstance(raw, dict):
             return base
-        for k in ("schemaVersion", "acAutoSwitch", "tdpGuard", "resumeReapply", "chargeLimitPct", "bootSound", "mcuPowersave", "mangoPreset"):
+        for k in (
+            "schemaVersion",
+            "acAutoSwitch",
+            "dockedAutoSwitch",
+            "tdpGuard",
+            "resumeReapply",
+            "chargeLimitPct",
+            "bootSound",
+            "mcuPowersave",
+            "mangoPreset",
+            "fpsOverlayLevel",
+            "lsfgMultiplier",
+            "lsfgProfile",
+        ):
             if k in raw and raw[k] is not None:
                 base[k] = raw[k]
         if isinstance(raw.get("autoTdp"), dict):
@@ -1842,7 +2080,7 @@ class HandheldEngine:
                 if rv is not None:
                     rc[rk] = rv
             base["rgb"] = rc
-        for pk in ("batteryProfile", "acProfile"):
+        for pk in ("batteryProfile", "acProfile", "dockedProfile"):
             if isinstance(raw.get(pk), dict):
                 merged = copy.deepcopy(base[pk])
                 for fk, fv in raw[pk].items():
@@ -1864,11 +2102,14 @@ class HandheldEngine:
                     continue
                 bp = copy.deepcopy(base["batteryProfile"])
                 ap = copy.deepcopy(base["acProfile"])
+                dp = copy.deepcopy(base["dockedProfile"])
                 gat = copy.deepcopy(base["autoTdp"])
                 if isinstance(gval.get("batteryProfile"), dict):
                     bp.update({k: v for k, v in gval["batteryProfile"].items() if v is not None})
                 if isinstance(gval.get("acProfile"), dict):
                     ap.update({k: v for k, v in gval["acProfile"].items() if v is not None})
+                if isinstance(gval.get("dockedProfile"), dict):
+                    dp.update({k: v for k, v in gval["dockedProfile"].items() if v is not None})
                 if isinstance(gval.get("autoTdp"), dict):
                     gat.update({k: v for k, v in gval["autoTdp"].items() if v is not None})
                 pg[str(gid)] = {
@@ -1877,7 +2118,11 @@ class HandheldEngine:
                     "enabled": bool(gval.get("enabled", False)),
                     "batteryProfile": bp,
                     "acProfile": ap,
+                    "dockedProfile": dp,
                     "autoTdp": gat,
+                    "fpsOverlayLevel": str(gval.get("fpsOverlayLevel") or ""),
+                    "lsfgMultiplier": int(gval.get("lsfgMultiplier") or 0),
+                    "lsfgProfile": dict(gval["lsfgProfile"]) if isinstance(gval.get("lsfgProfile"), dict) else {},
                 }
             base["perGameProfiles"] = pg
         return base

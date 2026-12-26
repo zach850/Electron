@@ -294,14 +294,27 @@ public sealed class FocusModeService : IDisposable
                 _appliedFanPreset = true;
                 _lastActions.Add($"Fans → {ex.FanPreset}");
             }
-            if (ex.FpsCap > 0 && _nvidiaDrs is { IsAvailable: true })
+            if (ex.FpsCap > 0)
             {
-                _savedFpsCap = _nvidiaDrs.ReadStatus().FrameRateLimitFps;
-                var capRes = _nvidiaDrs.SetExactFpsCap((uint)ex.FpsCap);
-                if (capRes.Ok)
+                if (_nvidiaDrs is { IsAvailable: true })
                 {
-                    _appliedFpsCap = true;
-                    _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                    _savedFpsCap = _nvidiaDrs.ReadStatus().FrameRateLimitFps;
+                    var capRes = _nvidiaDrs.SetExactFpsCap((uint)ex.FpsCap);
+                    if (capRes.Ok)
+                    {
+                        _appliedFpsCap = true;
+                        _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                    }
+                }
+                else if (!_nvml.IsNvidia)
+                {
+                    var capRes = _nvml.SetVendorDriverFpsCap(ex.FpsCap);
+                    if (capRes.Ok)
+                    {
+                        _appliedFpsCap = true;
+                        _savedFpsCap = 0;
+                        _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                    }
                 }
             }
         }
@@ -382,10 +395,18 @@ public sealed class FocusModeService : IDisposable
             _savedFanCurve = null;
         }
 
-        if (_appliedFpsCap && _nvidiaDrs is { IsAvailable: true })
+        if (_appliedFpsCap)
         {
-            _nvidiaDrs.SetExactFpsCap(_savedFpsCap);
-            _lastActions.Add(_savedFpsCap > 0 ? $"FPS Cap → {_savedFpsCap}" : "FPS Cap → Restored");
+            if (_nvidiaDrs is { IsAvailable: true })
+            {
+                _nvidiaDrs.SetExactFpsCap(_savedFpsCap);
+                _lastActions.Add(_savedFpsCap > 0 ? $"FPS Cap → {_savedFpsCap}" : "FPS Cap → Restored");
+            }
+            else if (!_nvml.IsNvidia)
+            {
+                _nvml.SetVendorDriverFpsCap(0);
+                _lastActions.Add("FPS Cap → Restored");
+            }
             _appliedFpsCap = false;
             _savedFpsCap = 0;
         }

@@ -1,0 +1,40 @@
+# Maintainer: zach850 <https://github.com/zach850/Electron>
+pkgname=electron-bin
+pkgver=2.0.0
+pkgrel=1
+pkgdesc="Ultra-lightweight GPU control, fan curves, handheld TDP & FPS overlay for Linux"
+arch=('x86_64')
+url="https://github.com/zach850/Electron"
+license=('MIT')
+depends=('glibc' 'zlib' 'icu' 'fontconfig' 'libx11' 'libice' 'libsm')
+optdepends=(
+  'mangohud: In-game FPS/frametime overlay and preset integration'
+  'polkit: One-click electron-daemon root tuning installer'
+)
+provides=('electron-gpu')
+conflicts=('electron-gpu')
+source=("Electron-Linux-x64-${pkgver}.tar.gz::https://github.com/zach850/Electron/releases/download/v${pkgver}/Electron-Linux-x64.tar.gz")
+# Replace SKIP with the SHA-256 checksum from SHA256SUMS.txt published on the GitHub Release
+sha256sums=('SKIP')
+options=('!strip')
+
+package() {
+  install -dm755 "${pkgdir}/opt/electron"
+  install -Dm755 "${srcdir}/Electron" "${pkgdir}/opt/electron/Electron"
+  install -Dm644 "${srcdir}/electron.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/electron-gpu.png"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -s /opt/electron/Electron "${pkgdir}/usr/bin/electron-gpu"
+
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/electron-gpu.desktop" <<'EOF'
+[Desktop Entry]
+Name=Electron
+Comment=Ultra-lightweight GPU Control, Fan Curves & Handheld TDP Center
+Exec=/opt/electron/Electron
+Icon=electron-gpu
+Terminal=false
+Type=Application
+Categories=Utility;System;Game;
+StartupWMClass=Electron
+EOF
+}

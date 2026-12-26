@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: zach850.Electron
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: zach850
+PublisherUrl: https://github.com/zach850/Electron
+PublisherSupportUrl: https://github.com/zach850/Electron/issues
+PackageName: Electron
+PackageUrl: https://github.com/zach850/Electron
+License: MIT
+LicenseUrl: https://github.com/zach850/Electron/blob/main/LICENSE
+ShortDescription: Ultra-lightweight GPU control, fan curves, and zero-injection FPS overlay for Windows & Linux.
+Description: >-
+  Electron is an ultra-lightweight native C#/.NET 9 GPU control center, fan curve manager,
+  and zero-injection Kernel ETW FPS overlay supporting NVIDIA (NVML/NVAPI), AMD Radeon (ADL2/OD8),
+  and Intel Arc (IGCL) GPUs without game DLL injection.
+Moniker: electron-gpu
+Tags:
+  - gpu
+  - undervolt
+  - fan-control
+  - overlay
+  - fps
+  - gaming
+  - nvidia
+  - amd
+  - intel-arc
+ReleaseNotesUrl: https://github.com/zach850/Electron/releases/tag/v2.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
