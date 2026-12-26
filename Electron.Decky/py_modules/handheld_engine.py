@@ -26,6 +26,7 @@ import re
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -229,6 +230,7 @@ class HandheldEngine:
         proc_root: str = "/proc",
         lsfg_conf_override: Optional[str] = None,
     ) -> None:
+        self._lock = threading.RLock()
         self.sys_root = Path(sys_root)
         self.user_home = self._resolve_user_home()
         self.config_dir = Path(config_dir) if config_dir else (self.user_home / ".config" / "electron")
@@ -717,13 +719,15 @@ class HandheldEngine:
         supports_mcu = bool(self.armoury_dir and (self.armoury_dir / "mcu_powersave" / "current_value").exists())
         mcu_save = self._read_int(self.armoury_dir / "mcu_powersave" / "current_value", 1) == 1 if supports_mcu and self.armoury_dir else True
 
-        per_game_enabled = False
-        if self.active_game_id:
-            gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
-            per_game_enabled = bool(gp and gp.get("enabled"))
+        with self._lock:
+            per_game_enabled = False
+            if self.active_game_id:
+                gp = self.settings.get("perGameProfiles", {}).get(self.active_game_id)
+                per_game_enabled = bool(gp and gp.get("enabled"))
 
-        power_src_tag = "AC" if on_ac else "BAT"
-        scope_label = f"{self.active_game_name or 'Game'} • {power_src_tag}" if per_game_enabled else f"Global • {power_src_tag}"
+            power_src_tag = "AC" if on_ac else "BAT"
+            scope_label = f"{self.active_game_name or 'Game'} • {power_src_tag}" if per_game_enabled else f"Global • {power_src_tag}"
+            active_preset_id = str(self._get_active_profile_slot(on_ac_override=on_ac).get("presetId", "custom"))
 
         # Poll real frametimes (zero-injection Gamescope stats.pipe / MangoHud CSV)
         ft = self.frametimes.poll()
@@ -844,6 +848,7 @@ class HandheldEngine:
             "fpsOverlay": self.tools.get_fps_overlay_state(),
             "perGameEnabled": per_game_enabled,
             "activeScopeLabel": scope_label,
+            "activePresetId": active_preset_id,
             "savedPerGameProfiles": saved_games,
             "presets": self.get_presets(),
             "frametime": {
@@ -1661,66 +1666,93 @@ class HandheldEngine:
     # ==================== PER-GAME & AC AUTO-SWITCH ====================
 
     def set_active_game(self, app_id: Optional[str], name: str = "") -> Dict[str, Any]:
-        norm_id = str(app_id).strip() if app_id else None
-        if norm_id == self.active_game_id:
-            return {"ok": True, "switched": False}
-        prev_id = self.active_game_id
-        if prev_id:
-            self.tools.resume_if_paused(prev_id)
-        self.active_game_id = norm_id
-        self.active_game_name = name.strip()
+        with self._lock:
+            norm_id = str(app_id).strip() if app_id else None
+            if norm_id == "0":
+                norm_id = None
+            if norm_id == self.active_game_id:
+                return {"ok": True, "switched": False}
+            prev_id = self.active_game_id
+            if prev_id:
+                self.tools.resume_if_paused(prev_id)
+            self.active_game_id = norm_id
+            self.active_game_name = name.strip()
 
-        on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
-        if norm_id:
-            gp = self.settings.get("perGameProfiles", {}).get(norm_id)
-            if isinstance(gp, dict) and gp.get("enabled"):
-                prof = gp["acProfile"] if on_ac else gp["batteryProfile"]
-                r = self.apply_profile(prof, save=False)
-                self._applied_per_game_profile = True
+            on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
+            if norm_id:
+                gp = self.settings.get("perGameProfiles", {}).get(norm_id)
+                if isinstance(gp, dict) and gp.get("enabled"):
+                    prof = gp["acProfile"] if on_ac else gp["batteryProfile"]
+                    r = self.apply_profile(prof, save=False)
+                    self._applied_per_game_profile = True
+                    self.tick_rgb(force=True)
+                    return {"ok": r["ok"], "switched": True, "message": f"{self.active_game_name}: {r['message']}"}
+            if self._applied_per_game_profile:
+                self._applied_per_game_profile = False
+                global_prof = self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
+                r = self.apply_profile(global_prof, save=False)
                 self.tick_rgb(force=True)
-                return {"ok": r["ok"], "switched": True, "message": f"{self.active_game_name}: {r['message']}"}
-        if self._applied_per_game_profile:
-            self._applied_per_game_profile = False
-            global_prof = self.settings["acProfile"] if on_ac else self.settings["batteryProfile"]
-            r = self.apply_profile(global_prof, save=False)
-            self.tick_rgb(force=True)
-            return {"ok": r["ok"], "switched": True, "message": f"Default profile: {r['message']}"}
-        return {"ok": True, "switched": False}
+                return {"ok": r["ok"], "switched": True, "message": f"Default profile: {r['message']}"}
+            return {"ok": True, "switched": False}
 
     def set_per_game_enabled(self, app_id: str, name: str, enabled: bool) -> Dict[str, Any]:
-        aid = str(app_id).strip()
-        if not aid:
-            return {"ok": False, "message": "No running game detected."}
-        pg = self.settings.setdefault("perGameProfiles", {})
-        if aid not in pg:
-            pg[aid] = {
-                "appId": aid,
-                "name": name or f"App {aid}",
-                "enabled": bool(enabled),
-                "batteryProfile": copy.deepcopy(self.settings["batteryProfile"]),
-                "acProfile": copy.deepcopy(self.settings["acProfile"]),
-                "autoTdp": copy.deepcopy(self.settings["autoTdp"]),
-            }
-        else:
-            pg[aid]["enabled"] = bool(enabled)
-            if name:
-                pg[aid]["name"] = name
-        self._save_settings()
-        self.active_game_id = aid
-        self.active_game_name = pg[aid]["name"]
-        if enabled:
+        with self._lock:
+            aid = str(app_id or "").strip()
+            if not aid or aid == "0":
+                return {"ok": False, "message": "No running game detected."}
             on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
-            prof = pg[aid]["acProfile"] if on_ac else pg[aid]["batteryProfile"]
-            self.apply_profile(prof, save=False)
-            self._applied_per_game_profile = True
-            self.tick_rgb(force=True)
-            return {"ok": True, "message": f"Per-game profile ON for {pg[aid]['name']}"}
-        else:
-            self._applied_per_game_profile = False
-            on_ac = bool(self.ac_dir and self._read_int(self.ac_dir / "online", 0) == 1)
-            self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
-            self.tick_rgb(force=True)
-            return {"ok": True, "message": f"Using global profile for {pg[aid]['name']}"}
+            pg = self.settings.setdefault("perGameProfiles", {})
+            created_new = aid not in pg
+            if created_new:
+                bat_prof = copy.deepcopy(self.settings["batteryProfile"])
+                ac_prof = copy.deepcopy(self.settings["acProfile"])
+                # Snapshot the live sustained TDP so enabling Per-Game never jolts the user's current wattage
+                live_spl = self._read_current_spl()
+                target_slot = ac_prof if on_ac else bat_prof
+                if self.spl_min <= live_spl <= self.spl_max:
+                    target_slot["splW"] = live_spl
+                    target_slot["spptW"] = max(target_slot.get("spptW", live_spl), live_spl)
+                    target_slot["fpptW"] = max(target_slot.get("fpptW", live_spl), target_slot["spptW"])
+                pg[aid] = {
+                    "appId": aid,
+                    "name": name.strip() or f"App {aid}",
+                    "enabled": bool(enabled),
+                    "batteryProfile": bat_prof,
+                    "acProfile": ac_prof,
+                    "autoTdp": copy.deepcopy(self.settings["autoTdp"]),
+                }
+            else:
+                pg[aid]["enabled"] = bool(enabled)
+                if name and name.strip():
+                    pg[aid]["name"] = name.strip()
+
+            self.active_game_id = aid
+            self.active_game_name = pg[aid]["name"]
+            self._save_settings()
+            power_src_tag = "AC" if on_ac else "BAT"
+
+            if enabled:
+                self._applied_per_game_profile = True
+                if not created_new:
+                    prof = pg[aid]["acProfile"] if on_ac else pg[aid]["batteryProfile"]
+                    self.apply_profile(prof, save=False)
+                self.tick_rgb(force=True)
+                return {
+                    "ok": True,
+                    "perGameEnabled": True,
+                    "activeScopeLabel": f"{self.active_game_name} • {power_src_tag}",
+                    "message": f"Per-game profile ON for {self.active_game_name}",
+                }
+            else:
+                self._applied_per_game_profile = False
+                self.apply_profile(self.settings["acProfile"] if on_ac else self.settings["batteryProfile"], save=False)
+                self.tick_rgb(force=True)
+                return {
+                    "ok": True,
+                    "perGameEnabled": False,
+                    "activeScopeLabel": f"Global • {power_src_tag}",
+                    "message": f"Using global profile for {self.active_game_name}",
+                }
 
     def copy_slot_profile(self, direction: str) -> Dict[str, Any]:
         """Copy active Battery profile to AC profile or vice-versa (for active game or global)."""
@@ -1870,33 +1902,35 @@ class HandheldEngine:
         return default_settings()
 
     def _reload_if_changed(self) -> None:
-        try:
-            if not self.config_path.exists():
-                return
-            mt = self.config_path.stat().st_mtime
-            if mt > self._last_mtime:
-                self._last_mtime = mt
-                data = json.loads(self.config_path.read_text(encoding="utf-8"))
-                self.settings = self._merge_settings(data)
-                # External Electron Desktop update: resync expected TDP so TDP Guard doesn't false-alarm
-                self._expected_spl = self._read_current_spl()
-                self.conflict_detected = False
-                self.conflict_detail = ""
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                if not self.config_path.exists():
+                    return
+                mt = self.config_path.stat().st_mtime
+                if mt > self._last_mtime:
+                    self._last_mtime = mt
+                    data = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    self.settings = self._merge_settings(data)
+                    # External Electron Desktop update: resync expected TDP so TDP Guard doesn't false-alarm
+                    self._expected_spl = self._read_current_spl()
+                    self.conflict_detected = False
+                    self.conflict_detail = ""
+            except Exception:
+                pass
 
     def _save_settings(self) -> None:
-        try:
-            self.config_dir.mkdir(parents=True, exist_ok=True)
-            self._chown_to_user(self.config_dir)
-            tmp = self.config_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
-            self._chown_to_user(tmp)
-            os.replace(tmp, self.config_path)
-            self._chown_to_user(self.config_path)
-            self._last_mtime = self.config_path.stat().st_mtime
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                self.config_dir.mkdir(parents=True, exist_ok=True)
+                self._chown_to_user(self.config_dir)
+                tmp = self.config_path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+                self._chown_to_user(tmp)
+                os.replace(tmp, self.config_path)
+                self._chown_to_user(self.config_path)
+                self._last_mtime = self.config_path.stat().st_mtime
+            except Exception:
+                pass
 
     @staticmethod
     def _read_str(path: Path) -> str:

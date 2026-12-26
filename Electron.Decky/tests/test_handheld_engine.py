@@ -346,7 +346,7 @@ class TestHandheldEngine(unittest.TestCase):
             self.assertIsNotNone(msg_dn)
             self.assertEqual(eng._read_current_spl(), bumped - 1)
 
-            # 3. Live FPS/Watt telemetry in get_state()
+            # 3. Live FPS/Watt telemetry in get_state() + coarse Gamescope fps= instant tracking (no 10-min avg lag)
             eng.set_auto_tdp(False)
             eng.frametimes.reset()
             os.write(wfd, ("frametime_ms=18.52\n" * 20).encode())  # 54.0 FPS at 20W total = 2.70 FPS/W
@@ -354,6 +354,15 @@ class TestHandheldEngine(unittest.TestCase):
             self.assertTrue(st_ft["available"])
             self.assertGreater(st_ft["fps"], 50.0)
             self.assertGreater(st_ft["fpsPerWatt"], 2.0)
+
+            eng.frametimes.reset()
+            for _ in range(50):
+                eng.frametimes.ingest_line("fps=55.0", source="gamescope")
+            eng.frametimes.ingest_line("fps=120.0", source="gamescope")
+            coarse = eng.frametimes.poll()
+            self.assertTrue(coarse["available"])
+            self.assertAlmostEqual(float(coarse["fps"]), 120.0, places=1)
+            self.assertEqual(float(coarse["low1Fps"]), 0.0)
         finally:
             os.close(wfd)
             eng.frametimes.close()
@@ -399,8 +408,13 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertTrue(self.eng.set_rgb(mode="off")["ok"])
         self.assertEqual((rgb_dir / "brightness").read_text().strip(), "0")
 
-        # 4. Per-game AutoTDP + Copy BAT->AC + Delete profile
-        self.eng.set_per_game_enabled("1091500", "Cyberpunk 2077", True)
+        # 4. Per-game AutoTDP + live TDP snapshot on first enable + Copy BAT->AC + Delete profile
+        self.eng.set_tdp(8, 14, 19)
+        pg_res = self.eng.set_per_game_enabled("1091500", "Cyberpunk 2077", True)
+        self.assertTrue(pg_res["ok"])
+        self.assertTrue(pg_res["perGameEnabled"])
+        self.assertTrue(self.eng.get_state()["perGameEnabled"])
+        self.assertEqual(self.eng.settings["perGameProfiles"]["1091500"]["batteryProfile"]["splW"], 8)
         self.eng.set_tdp(18, 22, 26)
         self.eng.set_auto_tdp(True, target_fps=40, min_w=10, max_w=24)
         self.assertTrue(self.eng.get_state()["autoTdp"]["enabled"])

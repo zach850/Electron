@@ -216,6 +216,7 @@ interface HandheldState {
   fpsOverlay?: FpsOverlayState;
   perGameEnabled: boolean;
   activeScopeLabel: string;
+  activePresetId?: string;
   savedPerGameProfiles: SavedGameSummary[];
   presets: PresetDef[];
   frametime: FrametimeState;
@@ -361,8 +362,9 @@ interface LsfgTargetApp {
 function getRunningSteamApp(): { appId: string | null; name: string } {
   try {
     const app = Router.MainRunningApp;
-    if (app && app.appid) {
-      return { appId: String(app.appid), name: app.display_name || `App ${app.appid}` };
+    const rawId = app && app.appid ? String(app.appid).trim() : "";
+    if (rawId && rawId !== "0") {
+      return { appId: rawId, name: app.display_name || `App ${rawId}` };
     }
   } catch {
     // Running outside SteamOS router context
@@ -876,7 +878,7 @@ function Content() {
     const seq = (actionSeqByKeyRef.current.get(key) || 0) + 1;
     actionSeqByKeyRef.current.set(key, seq);
     stateEpochRef.current += 1;
-    activePatchesRef.current.set(key, { patch, until: Date.now() + (opts?.holdMs ?? 2500) });
+    activePatchesRef.current.set(key, { patch, until: Date.now() + (opts?.holdMs ?? 3000) });
     setSt((prev) => (prev ? patch(prev) : prev));
     try {
       const res = await action();
@@ -888,11 +890,22 @@ function Content() {
         refresh(true);
         return;
       }
-      if (res.message) flashStatus(res.message);
+      // Do NOT hijack/flash the Global card on instant button/toggle clicks — the control itself
+      // already provides immediate visual feedback. Only refresh secondary telemetry when needed.
       if (opts?.refreshAfter) {
-        activePatchesRef.current.delete(key);
         stateEpochRef.current += 1;
-        refresh(false);
+        const fresh = await getState().catch(() => null);
+        if (!mountedRef.current || actionSeqByKeyRef.current.get(key) !== seq) return;
+        activePatchesRef.current.delete(key);
+        if (fresh) {
+          const now = Date.now();
+          let merged = fresh;
+          for (const [k, entry] of activePatchesRef.current.entries()) {
+            if (now >= entry.until) activePatchesRef.current.delete(k);
+            else merged = entry.patch(merged);
+          }
+          setSt(merged);
+        }
       } else {
         activePatchesRef.current.set(key, { patch, until: Date.now() + 900 });
         stateEpochRef.current += 1;
@@ -928,9 +941,22 @@ function Content() {
   }
 
   const running = getRunningSteamApp();
-  const totalW = !st.onAcPower && st.batteryDrawW > 0 ? st.batteryDrawW : Math.max(6, st.apuPowerW + 5.5);
+  const activeGameId = running.appId || st.activeGameId;
+  const activeGameName = running.name || st.activeGameName || (activeGameId ? `App ${activeGameId}` : "");
+  const totalW = !st.onAcPower && st.batteryDrawW > 0 ? st.batteryDrawW : Math.max(6, st.apuPowerW + 8.5);
   const peakTemp = Math.max(st.cpuTempC, st.gpuTempC);
-  const estMinsAtDraft = st.energyNowWh > 0 ? Math.min(999, Math.round((st.energyNowWh / Math.max(6, splDraft + 5.5)) * 60)) : 0;
+  // Anchor slider runtime estimate to the handheld's real measured non-APU system overhead
+  // (screen, RAM, Wi-Fi, fans, VRM) so it stays consistent with the Global battery card!
+  const measuredOverheadW =
+    !st.onAcPower && st.batteryDrawW >= 1.5
+      ? Math.max(4.5, Math.min(22, st.batteryDrawW - st.apuPowerW))
+      : 8.5;
+  const estMinsAtDraft =
+    st.energyNowWh > 0
+      ? !st.onAcPower && st.estimatedMinutes > 0 && splDraft === st.splW
+        ? st.estimatedMinutes
+        : Math.min(999, Math.round((st.energyNowWh / Math.max(6, splDraft + measuredOverheadW)) * 60))
+      : 0;
   const isCharging = st.onAcPower && st.batteryStatus.toLowerCase() === "charging";
   const batBadgeText = st.batteryBypass
     ? `${st.batteryPct}% • Bypass`
@@ -1014,25 +1040,7 @@ function Content() {
               </div>
             </div>
 
-            {statusFlash && (
-              <div
-                style={{
-                  marginTop: "5px",
-                  paddingTop: "4px",
-                  borderTop: "1px solid #16243B",
-                  fontSize: "10px",
-                  fontWeight: 600,
-                  color: "#34D399",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                ✓ {statusFlash}
-              </div>
-            )}
-
-            {!statusFlash && (st.frametime?.available || st.autoTdp?.enabled) && (
+            {(st.frametime?.available || st.autoTdp?.enabled || statusFlash) && (
               <div
                 style={{
                   marginTop: "5px",
@@ -1046,21 +1054,30 @@ function Content() {
                   color: "#CBD5E1",
                 }}
               >
-                {st.frametime?.available ? (
-                  <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                    <strong style={{ color: "#34D399" }}>{st.frametime.fps.toFixed(0)} FPS</strong>
-                    {" "}({st.frametime.low1Fps.toFixed(0)} 1%)
+                {statusFlash ? (
+                  <span style={{ fontWeight: 600, color: "#34D399", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    ✓ {statusFlash}
                   </span>
+                ) : st.frametime?.available ? (
+                  <>
+                    <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <strong style={{ color: "#34D399" }}>{st.frametime.fps.toFixed(0)} FPS</strong>
+                      {st.frametime.low1Fps > 0 ? ` (${st.frametime.low1Fps.toFixed(0)} 1%)` : ""}
+                    </span>
+                    <span style={{ whiteSpace: "nowrap", fontWeight: 700, color: "#22D3EE", flexShrink: 0 }}>
+                      {`${st.frametime.fpsPerWatt.toFixed(2)} FPS/W`}
+                    </span>
+                  </>
                 ) : (
-                  <span style={{ color: "#94A3B8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {st.autoTdp.status}
-                  </span>
+                  <>
+                    <span style={{ color: "#94A3B8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {st.autoTdp.status}
+                    </span>
+                    <span style={{ whiteSpace: "nowrap", fontWeight: 700, color: "#22D3EE", flexShrink: 0 }}>
+                      {`${st.splW}W cap`}
+                    </span>
+                  </>
                 )}
-                <span style={{ whiteSpace: "nowrap", fontWeight: 700, color: "#22D3EE", flexShrink: 0 }}>
-                  {st.frametime?.available
-                    ? `${st.frametime.fpsPerWatt.toFixed(2)} FPS/W`
-                    : `${st.splW}W cap`}
-                </span>
               </div>
             )}
           </div>
@@ -1162,7 +1179,11 @@ function Content() {
             <PanelSectionRow>
               <TileGrid cols={2}>
                 {st.presets.map((p) => {
-                  const active = st.splW === p.splW && !st.autoTdp?.enabled;
+                  const active =
+                    !st.autoTdp?.enabled &&
+                    (st.activePresetId === p.id
+                      ? Math.abs(st.splW - p.splW) <= 1
+                      : st.splW === p.splW);
                   const meta = PRESET_ACCENTS[p.id] || { color: "#22D3EE", sub: "" };
                   return (
                     <TileBtn
@@ -1179,6 +1200,7 @@ function Content() {
                           "preset",
                           (s) => ({
                             ...s,
+                            activePresetId: p.id,
                             splW: p.splW,
                             spptW: p.spptW,
                             fpptW: p.fpptW,
@@ -1217,8 +1239,8 @@ function Content() {
             </PanelSectionRow>
           </PanelSection>
 
-          {running.appId && (
-            <PanelSection title={running.name}>
+          {activeGameId && (
+            <PanelSection title={activeGameName}>
               <PanelSectionRow>
                 <TileGrid cols={st.lsfg?.installed && lsfgTarget ? 2 : 1}>
                   <TileBtn
@@ -1228,7 +1250,7 @@ function Content() {
                       runOptimistic(
                         "pause",
                         (s) => ({ ...s, gamePaused: nextPaused }),
-                        () => togglePauseGame(running.appId!, nextPaused)
+                        () => togglePauseGame(activeGameId, nextPaused)
                       );
                     }}
                   >
@@ -1254,13 +1276,19 @@ function Content() {
                 <ToggleField
                   label="Per-Game Profile"
                   description="Saves separate Battery, AC & AutoTDP for this game"
-                  checked={st.perGameEnabled}
+                  checked={Boolean(st.perGameEnabled)}
                   onChange={(v) => {
-                    if (v === st.perGameEnabled) return;
+                    const nextVal = typeof v === "boolean" ? v : !st.perGameEnabled;
+                    if (nextVal === Boolean(st.perGameEnabled)) return;
+                    const pwrTag = st.onAcPower ? "AC" : "BAT";
                     runOptimistic(
                       "perGame",
-                      (s) => ({ ...s, perGameEnabled: v }),
-                      () => setPerGameEnabled(running.appId!, running.name, v),
+                      (s) => ({
+                        ...s,
+                        perGameEnabled: nextVal,
+                        activeScopeLabel: nextVal ? `${activeGameName} • ${pwrTag}` : `Global • ${pwrTag}`,
+                      }),
+                      () => setPerGameEnabled(activeGameId, activeGameName, nextVal),
                       { refreshAfter: true }
                     );
                   }}
@@ -1281,7 +1309,7 @@ function Content() {
             </PanelSection>
           )}
 
-          {!running.appId && lsfgTarget && st.lsfg?.installed && (
+          {!activeGameId && lsfgTarget && st.lsfg?.installed && (
             <PanelSection>
               <PanelSectionRow>
                 <TileGrid cols={1}>

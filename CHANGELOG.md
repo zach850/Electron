@@ -2,6 +2,13 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v1.9.7] — 2026-12-25
+### Fixed (`Electron.Decky`)
+- **Accurate Live Gamescope FPS in Global Card:** Separated Gamescope `stats.pipe` coarse 300-frame `fps=` summaries from per-frame `frametime` deques so the Global card tracks live framerate immediately (fixing stale multi-minute averages like `73 FPS` in a `120 FPS` game), extends coarse freshness to `10s`, drains deeper pipe backlogs, and omits placeholder `1%` lows when per-frame data isn't emitted.
+- **Consistent Battery Runtime Estimates:** Anchored the TDP slider's battery runtime estimate to real measured non-APU system draw (`batteryDrawW - apuPowerW`) and synced it directly with the Global card at the active TDP (eliminating discrepancies like `1h 02m` vs `1h 35m` at `8W`).
+- **Calm Global Card & Steady Preset Highlighting:** Stopped instant optimistic button/toggle clicks from flashing/replacing the Global card's bottom strip, held optimistic patches cleanly until follow-up `getState()` resolves, and tolerated ASUS EC `±1W` rounding on active Power Profile tiles.
+- **Reliable `Per-Game Profile` Toggle:** Added `threading.RLock` protection around `HandheldEngine` settings persistence and active-game transitions, snapshotted live TDP on first per-game enable without a redundant 180ms profile reapply, normalized `ToggleField` `onChange` inputs, filtered `"0"` app IDs, and optimistically updated the top scope badge (`Global • BAT` → `<Game> • BAT`).
+
 ## [v1.9.6] — 2026-12-24
 ### Fixed & Improved (`Electron.Decky`)
 - **Zero-Delay In-Game FPS Overlay & Optimistic QAM Controls:** Removed the blocking `mangohudctl reload-cfg` subprocess (`timeout=1.0s`) and eliminated the 0-byte `O_TRUNC` `IN_MODIFY` race in `set_fps_overlay()` (now writes atomically in-place via `O_WRONLY | O_NOFOLLOW` with comment padding so `mangoapp` reloads on the very first `inotify` event). Added instant `0ms` optimistic UI updates with epoch-based stale-poll protection across all QAM buttons and toggles.
