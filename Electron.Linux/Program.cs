@@ -879,8 +879,32 @@ internal sealed class Program
             Assert(lxSync.Ok && File.ReadAllText(lsConf).Contains("EldenRing.exe") && lxLsfg.GetStatus().Multiplier == 3,
                 "LinuxLsfgService discovers EldenRing.exe and auto-registers active_in cleanly");
             Assert(lxLsfg.ApplyPreset("vrr").Ok && lxLsfg.GetStatus().PresetId == "vrr" &&
-                   lxLsfg.UpdateSettings(hdrMode: true).Ok && File.ReadAllText(lxLsfg.WrapperPath).Contains("DXVK_HDR=1"),
-                "LinuxLsfgService VRR 3x preset & HDR DXVK_HDR=1 wrapper sync verified");
+                   lxLsfg.UpdateSettings(hdrMode: true).Ok && File.ReadAllText(lxLsfg.WrapperPath).Contains("DXVK_HDR=1") &&
+                   !File.ReadAllText(lsConf).Contains("hdr_mode") &&
+                   File.ReadAllText(lsConf).Contains("color_space = \"scrgb\"") &&
+                   File.ReadAllText(lsConf).Contains("transfer_function = \"linear\"") &&
+                   File.ReadAllText(lsConf).Contains("pacing = \"vsync\""),
+                "LinuxLsfgService VRR 3x preset & lsfg-vk 2.1.0 HDR (scrgb/linear) + DXVK_HDR=1 wrapper sync verified");
+
+            // lsfg-vk 2.1.0 filename detection (liblsfg-vk-layer.so + VkLayer_LSFGVK_frame_generation.json + lsfg-vk.dll)
+            string ls21Home = Path.Combine(tmp, "lsfg_v21_home");
+            string ls21Lib = Path.Combine(ls21Home, ".local", "lib");
+            string ls21LayerDir = Path.Combine(ls21Home, ".local", "share", "vulkan", "implicit_layer.d");
+            string ls21DllDir = Path.Combine(ls21Home, ".local", "share", "Steam", "steamapps", "common", "Lossless Scaling");
+            string ls21Conf = Path.Combine(ls21Home, ".config", "lsfg-vk", "conf.toml");
+            string ls21Proc = Path.Combine(tmp, "lsfg_v21_proc");
+            foreach (var d in new[] { ls21Lib, ls21LayerDir, ls21DllDir, Path.GetDirectoryName(ls21Conf)!, Path.Combine(ls21Proc, "9999") })
+                Directory.CreateDirectory(d);
+            File.WriteAllBytes(Path.Combine(ls21Lib, "liblsfg-vk-layer.so"), System.Text.Encoding.ASCII.GetBytes("ELF-lsfg-vk-2.1.0"));
+            File.WriteAllText(Path.Combine(ls21LayerDir, "VkLayer_LSFGVK_frame_generation.json"), "{\"layer\":{\"name\":\"VK_LAYER_LSFGVK_frame_generation\"}}");
+            File.WriteAllBytes(Path.Combine(ls21DllDir, "lsfg-vk.dll"), System.Text.Encoding.ASCII.GetBytes("MZ-v21"));
+            File.WriteAllText(Path.Combine(ls21Proc, "9999", "maps"), "7f000000-7f001000 r-xp 00000000 /home/deck/.local/lib/liblsfg-vk-layer.so\n");
+            var lxLsfg21 = new LinuxLsfgService(userHomeOverride: ls21Home, confPathOverride: ls21Conf, procRootOverride: ls21Proc, libDirsOverride: new[] { ls21Lib });
+            var st21 = lxLsfg21.GetStatus();
+            var rep21 = lxLsfg21.RepairAndVerify();
+            Assert(st21.Installed && st21.Version == 2 && st21.LibFound && st21.LayerFound && st21.DllFound && st21.ActiveInGame && st21.Issues.Count == 0 &&
+                   rep21.Ok && File.ReadAllText(ls21Conf).Contains("lsfg-vk.dll") && !File.ReadAllText(ls21Conf).Contains("hdr_mode"),
+                "LinuxLsfgService detects lsfg-vk 2.1.0 (liblsfg-vk-layer.so, VkLayer_LSFGVK, lsfg-vk.dll) with zero issues");
             Assert(lxLsfg.ApplyPreset("smooth").Ok && lxLsfg.GetStatus().PresetId == "smooth" &&
                    lxLsfg.ApplyPreset("crisp").Ok && lxLsfg.GetStatus().PresetId == "crisp" &&
                    lxLsfg.UpdateSettings(flowScalePct: 50, pacingMode: "none", allowFp16: false).Ok &&

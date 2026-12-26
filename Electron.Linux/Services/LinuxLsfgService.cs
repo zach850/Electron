@@ -92,23 +92,39 @@ public sealed class LinuxLsfgService
 
     private string? FindLib()
     {
-        foreach (var d in _libDirs)
+        foreach (var libName in new[] { "liblsfg-vk-layer.so", "liblsfg-vk.so" })
         {
-            string p = Path.Combine(d, "liblsfg-vk.so");
-            if (File.Exists(p)) return p;
+            foreach (var d in _libDirs)
+            {
+                string p = Path.Combine(d, libName);
+                if (File.Exists(p)) return p;
+            }
         }
         return null;
     }
 
     private string? FindLayer()
     {
-        string[] paths =
+        string[] layerNames =
         {
-            "/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json",
-            Path.Combine(_userHome, ".local", "share", "vulkan", "implicit_layer.d", "VkLayer_LS_frame_generation.json"),
-            "/etc/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json",
+            "VkLayer_LSFGVK_frame_generation.json",
+            "VkLayer_LS_frame_generation.json",
         };
-        return paths.FirstOrDefault(File.Exists);
+        string[] layerDirs =
+        {
+            "/usr/share/vulkan/implicit_layer.d",
+            Path.Combine(_userHome, ".local", "share", "vulkan", "implicit_layer.d"),
+            "/etc/vulkan/implicit_layer.d",
+        };
+        foreach (var name in layerNames)
+        {
+            foreach (var dir in layerDirs)
+            {
+                string p = Path.Combine(dir, name);
+                if (File.Exists(p)) return p;
+            }
+        }
+        return null;
     }
 
     private int DetectVersion()
@@ -118,6 +134,8 @@ public sealed class LinuxLsfgService
         string? lib = FindLib();
         if (lib != null)
         {
+            if (Path.GetFileName(lib).Equals("liblsfg-vk-layer.so", StringComparison.Ordinal))
+                return 2;
             try
             {
                 byte[] blob = File.ReadAllBytes(lib);
@@ -140,9 +158,15 @@ public sealed class LinuxLsfgService
         return 2;
     }
 
-    private string FindLosslessDll()
+    private string FindLosslessDll(int? version = null)
     {
-        if (!string.IsNullOrEmpty(_cachedDll) && File.Exists(_cachedDll))
+        int targetVer = version ?? DetectVersion();
+        string[] dllNames = targetVer == 2
+            ? new[] { "lsfg-vk.dll", "Lossless.dll" }
+            : new[] { "Lossless.dll", "lsfg-vk.dll" };
+
+        if (!string.IsNullOrEmpty(_cachedDll) && File.Exists(_cachedDll) &&
+            Path.GetFileName(_cachedDll).Equals(dllNames[0], StringComparison.Ordinal))
             return _cachedDll;
 
         var saDirs = new List<string>();
@@ -190,13 +214,17 @@ public sealed class LinuxLsfgService
             catch { }
         }
 
-        foreach (var sa in saDirs.Distinct(StringComparer.Ordinal))
+        var distinctSa = saDirs.Distinct(StringComparer.Ordinal).ToList();
+        foreach (var dllName in dllNames)
         {
-            string cand = Path.Combine(sa, "common", "Lossless Scaling", "Lossless.dll");
-            if (File.Exists(cand))
+            foreach (var sa in distinctSa)
             {
-                _cachedDll = cand;
-                return cand;
+                string cand = Path.Combine(sa, "common", "Lossless Scaling", dllName);
+                if (File.Exists(cand))
+                {
+                    _cachedDll = cand;
+                    return cand;
+                }
             }
         }
         return "";
@@ -245,7 +273,8 @@ public sealed class LinuxLsfgService
                     string? line;
                     while ((line = sr.ReadLine()) != null)
                     {
-                        if (line.Contains("liblsfg-vk.so", StringComparison.Ordinal))
+                        if (line.Contains("liblsfg-vk-layer.so", StringComparison.Ordinal) ||
+                            line.Contains("liblsfg-vk.so", StringComparison.Ordinal))
                             return true;
                     }
                 }
@@ -309,14 +338,16 @@ public sealed class LinuxLsfgService
         var data = ReadConf();
         string pname = ActiveProfileName(data);
         var prof = data.Profiles[pname];
-        string dll = !string.IsNullOrEmpty(data.Dll) ? data.Dll : FindLosslessDll();
+        string dll = !string.IsNullOrEmpty(data.Dll) ? data.Dll : FindLosslessDll(data.Version);
         bool dllFound = !string.IsNullOrEmpty(dll) && File.Exists(dll);
         bool confMismatch = File.Exists(_confPath) && data.FileVersion > 0 && data.FileVersion != data.Version;
 
         var issues = new List<string>();
-        if (lib == null) issues.Add("liblsfg-vk.so missing");
+        if (lib == null) issues.Add("lsfg-vk layer library missing");
         if (layer == null && lib != null) issues.Add("Vulkan implicit layer JSON missing");
-        if (!dllFound) issues.Add("Lossless.dll missing (install Lossless Scaling on Steam)");
+        if (!dllFound) issues.Add(data.Version == 2
+            ? "lsfg-vk.dll missing (select 'lsfg-vk' beta in Steam)"
+            : "Lossless.dll missing (install Lossless Scaling on Steam)");
         if (confMismatch) issues.Add($"conf.toml v{data.FileVersion} ≠ runtime v{data.Version}");
         if (wrap.Managed && data.Version == 2 && !wrap.HasProfileVar) issues.Add("~/lsfg missing LSFGVK_PROFILE");
 
@@ -392,18 +423,35 @@ public sealed class LinuxLsfgService
                 prof.PacingMode = pm;
                 if (data.Version == 1)
                     prof.ExperimentalPresentMode = pm == "none" ? "immediate" : "fifo";
+                else if (!overridePresentMode.HasValue)
+                    prof.OverridePresentMode = pm == "vsync";
             }
             if (hdrMode.HasValue)
             {
                 prof.HdrMode = hdrMode.Value;
+                if (hdrMode.Value)
+                {
+                    if (prof.ColorSpace is not ("scrgb" or "hdr10")) prof.ColorSpace = "scrgb";
+                    if (prof.TransferFunction is not ("linear" or "pq" or "hlg")) prof.TransferFunction = "linear";
+                }
+                else
+                {
+                    prof.ColorSpace = "srgb";
+                    prof.TransferFunction = "srgb";
+                }
                 if (InspectWrapper().Managed)
                     EnsureWrapper(data.Version, pname, prof.HdrMode);
             }
-            if (overridePresentMode.HasValue) prof.OverridePresentMode = overridePresentMode.Value;
+            if (overridePresentMode.HasValue)
+            {
+                prof.OverridePresentMode = overridePresentMode.Value;
+                if (data.Version == 2 && string.IsNullOrWhiteSpace(pacingMode))
+                    prof.PacingMode = overridePresentMode.Value ? "vsync" : "none";
+            }
             if (preserveSwapchain.HasValue) prof.PreserveSwapchain = preserveSwapchain.Value;
 
             if (string.IsNullOrEmpty(data.Dll))
-                data.Dll = FindLosslessDll();
+                data.Dll = FindLosslessDll(data.Version);
 
             WriteConf(data);
             return (true, label ?? $"LSFG v{data.Version} {(prof.Multiplier <= 1 ? "OFF (1×)" : $"{prof.Multiplier}×")} · Flow {(int)Math.Round(prof.FlowScale * 100)}%");
@@ -451,7 +499,7 @@ public sealed class LinuxLsfgService
                 prof.Multiplier = Math.Clamp(multiplier.Value, 2, 4);
 
             if (string.IsNullOrEmpty(data.Dll))
-                data.Dll = FindLosslessDll();
+                data.Dll = FindLosslessDll(data.Version);
 
             EnsureWrapper(data.Version, pname, prof.HdrMode);
             WriteConf(data);
@@ -487,11 +535,11 @@ public sealed class LinuxLsfgService
             if (data.FileVersion > 0 && data.FileVersion != data.Version)
                 fixes.Add($"migrated conf.toml → v{data.Version}");
 
-            string dll = FindLosslessDll();
+            string dll = FindLosslessDll(data.Version);
             if (!string.IsNullOrEmpty(dll) && data.Dll != dll)
             {
                 data.Dll = dll;
-                fixes.Add("linked Lossless.dll");
+                fixes.Add($"linked {Path.GetFileName(dll)}");
             }
             if (!data.AllowFp16)
             {
@@ -576,6 +624,8 @@ public sealed class LinuxLsfgService
         public double FlowScale { get; set; } = 0.75;
         public bool PerformanceMode { get; set; } = true;
         public bool HdrMode { get; set; }
+        public string ColorSpace { get; set; } = "srgb";
+        public string TransferFunction { get; set; } = "srgb";
         public string ExperimentalPresentMode { get; set; } = "";
         public bool OverridePresentMode { get; set; } = true;
         public bool PreserveSwapchain { get; set; }
@@ -599,7 +649,7 @@ public sealed class LinuxLsfgService
         {
             Version = ver,
             FileVersion = ver,
-            Dll = FindLosslessDll(),
+            Dll = FindLosslessDll(ver),
             AllowFp16 = true,
         };
 
@@ -684,12 +734,21 @@ public sealed class LinuxLsfgService
                         case "hdr_mode":
                             cur.HdrMode = ParseTomlBool(val, false);
                             break;
+                        case "color_space":
+                            cur.ColorSpace = UnquoteToml(val).ToLowerInvariant();
+                            if (cur.ColorSpace is "scrgb" or "hdr10") cur.HdrMode = true;
+                            break;
+                        case "transfer_function":
+                            cur.TransferFunction = UnquoteToml(val).ToLowerInvariant();
+                            if (cur.TransferFunction is "linear" or "pq" or "hlg") cur.HdrMode = true;
+                            break;
                         case "experimental_present_mode":
                             cur.ExperimentalPresentMode = UnquoteToml(val).ToLowerInvariant();
                             if (cur.ExperimentalPresentMode == "immediate") cur.PacingMode = "none";
                             break;
                         case "override_present_mode":
                             cur.OverridePresentMode = ParseTomlBool(val, true);
+                            if (!cur.OverridePresentMode) cur.PacingMode = "none";
                             break;
                         case "preserve_swapchain_image_count":
                             cur.PreserveSwapchain = ParseTomlBool(val, false);
@@ -767,12 +826,16 @@ public sealed class LinuxLsfgService
                 var cleanActive = p.ActiveIn.Where(x => !string.IsNullOrWhiteSpace(x) && !x.Trim().All(char.IsDigit)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (cleanActive.Count > 0)
                     sb.AppendLine($"active_in = [ {string.Join(", ", cleanActive.Select(QuoteToml))} ]");
-                sb.AppendLine($"pacing_mode = {QuoteToml(p.PacingMode)}");
+                bool overridePm = p.PacingMode != "none" && p.OverridePresentMode;
+                string cs = p.HdrMode ? (p.ColorSpace is "scrgb" or "hdr10" ? p.ColorSpace : "scrgb") : "srgb";
+                string tf = p.HdrMode ? (p.TransferFunction is "linear" or "pq" or "hlg" ? p.TransferFunction : "linear") : "srgb";
+                sb.AppendLine("pacing = \"vsync\"");
                 sb.AppendLine($"multiplier = {p.Multiplier}");
                 sb.AppendLine($"flow_scale = {p.FlowScale.ToString("0.##", CultureInfo.InvariantCulture)}");
                 sb.AppendLine($"performance_mode = {(p.PerformanceMode ? "true" : "false")}");
-                sb.AppendLine($"hdr_mode = {(p.HdrMode ? "true" : "false")}");
-                sb.AppendLine($"override_present_mode = {(p.OverridePresentMode ? "true" : "false")}");
+                sb.AppendLine($"color_space = {QuoteToml(cs)}");
+                sb.AppendLine($"transfer_function = {QuoteToml(tf)}");
+                sb.AppendLine($"override_present_mode = {(overridePm ? "true" : "false")}");
                 sb.AppendLine($"preserve_swapchain_image_count = {(p.PreserveSwapchain ? "true" : "false")}");
                 foreach (var kv in p.ExtraRaw.OrderBy(k => k.Key, StringComparer.Ordinal))
                     sb.AppendLine($"{kv.Key} = {kv.Value}");

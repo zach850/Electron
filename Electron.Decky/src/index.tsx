@@ -1959,9 +1959,11 @@ function Content() {
                       }}
                     >
                       {!st.lsfg.dllFound
-                        ? "⚠ Lossless.dll missing — install Lossless Scaling on Steam"
+                        ? (st.lsfg.version === 2
+                            ? "⚠ lsfg-vk.dll missing — select 'lsfg-vk' branch in Steam"
+                            : "⚠ Lossless.dll missing — install Lossless Scaling on Steam")
                         : st.lsfg.libFound === false
-                        ? "⚠ liblsfg-vk.so missing — install lsfg-vk runtime"
+                        ? "⚠ lsfg-vk layer library missing — install lsfg-vk runtime"
                         : st.lsfg.activeInGame
                         ? "Hooked in running game · sliders hot-reload live"
                         : lsfgSnap?.enabled

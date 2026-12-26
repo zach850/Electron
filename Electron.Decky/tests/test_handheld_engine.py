@@ -329,7 +329,7 @@ class TestHandheldEngine(unittest.TestCase):
         try:
             # 1. Stream heavy scene: 46 FPS (frametime ~21.74 ms) -> AutoTDP must ramp UP fast!
             eng.set_tdp(15, 20, 25)
-            eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28)
+            eng.set_auto_tdp(True, target_fps=60, min_w=8, max_w=28, lsfg_auto_sync=False)
             os.write(wfd, ("frametime_ms=21.74\n" * 20).encode())
             msg_up = eng.tick_auto_tdp()
             self.assertIsNotNone(msg_up)
@@ -1154,6 +1154,55 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertTrue(st_hdr["hdrMode"])
         self.assertFalse(st_hdr["overridePresentMode"])
         self.assertTrue(st_hdr["preserveSwapchain"])
+        # Verify v2.1.0 schema compliance: uses color_space/transfer_function instead of legacy hdr_mode, and pacing="vsync"
+        parsed_hdr = tomllib.loads(conf.read_text(encoding="utf-8"))
+        p0 = parsed_hdr["profile"][0]
+        self.assertNotIn("hdr_mode", p0)
+        self.assertEqual(p0.get("color_space"), "scrgb")
+        self.assertEqual(p0.get("transfer_function"), "linear")
+        self.assertEqual(p0.get("pacing"), "vsync")
+
+    def test_v21_lsfg_vk_layer_and_dll_discovery(self) -> None:
+        """Verify lsfg-vk 2.1.0 filenames (liblsfg-vk-layer.so, VkLayer_LSFGVK_frame_generation.json, lsfg-vk.dll) and LSFG 4.0."""
+        import tomllib
+        from handheld_tools import HandheldTools
+
+        home = self.base / "lsfg-v21"
+        lib_dir = home / ".local" / "lib"
+        layer_dir = home / ".local" / "share" / "vulkan" / "implicit_layer.d"
+        dll_dir = home / ".local" / "share" / "Steam" / "steamapps" / "common" / "Lossless Scaling"
+        for d in (lib_dir, layer_dir, dll_dir):
+            d.mkdir(parents=True)
+        (lib_dir / "liblsfg-vk-layer.so").write_bytes(b"ELF-lsfg-vk-2.1.0")
+        (layer_dir / "VkLayer_LSFGVK_frame_generation.json").write_text('{"layer":{"name":"VK_LAYER_LSFGVK_frame_generation"}}')
+        (dll_dir / "lsfg-vk.dll").write_bytes(b"MZ-lsfg-vk-dll")
+        (dll_dir / "Lossless.dll").write_bytes(b"MZ-legacy-dll")
+
+        fake_proc = self.base / "fake-proc-v21"
+        pid_dir = fake_proc / "8888"
+        pid_dir.mkdir(parents=True)
+        (pid_dir / "comm").write_text("chrome\n")
+        (pid_dir / "environ").write_bytes(b"SteamAppId=3370250765\x00")
+        (pid_dir / "maps").write_text("7f000000-7f001000 r-xp 00000000 /home/deck/.local/lib/liblsfg-vk-layer.so\n")
+
+        tools = HandheldTools(user_home=home, proc_root=str(fake_proc), lsfg_lib_dirs=[lib_dir])
+        st = tools.get_lsfg_state(active_app_id="3370250765")
+        self.assertTrue(st["installed"])
+        self.assertEqual(st["version"], 2)
+        self.assertTrue(st["libFound"])
+        self.assertTrue(st["layerFound"])
+        self.assertTrue(st["dllFound"])
+        self.assertTrue(st["activeInGame"])
+        self.assertEqual(st["issues"], [])
+
+        rep = tools.repair_lsfg()
+        self.assertTrue(rep["ok"], rep)
+        parsed = tomllib.loads((home / ".config" / "lsfg-vk" / "conf.toml").read_text(encoding="utf-8"))
+        self.assertTrue(parsed["global"]["dll"].endswith("lsfg-vk.dll"))
+        self.assertNotIn("hdr_mode", parsed["profile"][0])
+        self.assertEqual(parsed["profile"][0]["color_space"], "srgb")
+        self.assertEqual(parsed["profile"][0]["transfer_function"], "srgb")
+        self.assertEqual(parsed["profile"][0]["pacing"], "vsync")
 
 
 if __name__ == "__main__":

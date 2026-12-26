@@ -339,29 +339,38 @@ class HandheldTools:
     }
 
     def _find_lsfg_lib(self) -> Optional[Path]:
-        for d in self._lsfg_lib_dirs:
-            p = d / "liblsfg-vk.so"
-            if p.exists():
-                return p
+        for lib_name in ("liblsfg-vk-layer.so", "liblsfg-vk.so"):
+            for d in self._lsfg_lib_dirs:
+                p = d / lib_name
+                if p.exists():
+                    return p
         return None
 
     def _find_lsfg_layer(self) -> Optional[Path]:
-        layer_paths = [
-            Path("/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
-            self.user_home / ".local" / "share" / "vulkan" / "implicit_layer.d" / "VkLayer_LS_frame_generation.json",
-            Path("/etc/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json"),
-        ]
-        for p in layer_paths:
-            if p.exists():
-                return p
+        layer_names = (
+            "VkLayer_LSFGVK_frame_generation.json",
+            "VkLayer_LS_frame_generation.json",
+        )
+        layer_dirs = (
+            Path("/usr/share/vulkan/implicit_layer.d"),
+            self.user_home / ".local" / "share" / "vulkan" / "implicit_layer.d",
+            Path("/etc/vulkan/implicit_layer.d"),
+        )
+        for name in layer_names:
+            for d in layer_dirs:
+                p = d / name
+                if p.exists():
+                    return p
         return None
 
     def _detect_lsfg_version(self) -> int:
-        # 1. Check installed runtime binary first (ground truth!)
-        if (self.user_home / ".local" / "bin" / "lsfg-vk-cli").exists() or shutil.which("lsfg-vk-cli"):
+        # 1. Check user_home's lsfg-vk-cli and installed runtime library first (ground truth!)
+        if (self.user_home / ".local" / "bin" / "lsfg-vk-cli").exists():
             return 2
         lib = self._find_lsfg_lib()
         if lib is not None:
+            if lib.name == "liblsfg-vk-layer.so":
+                return 2
             try:
                 st = lib.stat()
                 key = (str(lib), st.st_mtime_ns, st.st_size)
@@ -376,7 +385,7 @@ class HandheldTools:
                     return 2
             except OSError:
                 pass
-        # 2. Fallback to existing conf.toml version
+        # 2. Check existing conf.toml version before system PATH fallback
         if self.lsfg_conf.exists():
             try:
                 v = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8")).get("version")
@@ -384,6 +393,8 @@ class HandheldTools:
                     return int(v)
             except Exception:
                 pass
+        if shutil.which("lsfg-vk-cli"):
+            return 2
         return 2
 
     def _inspect_lsfg_wrapper(self) -> Dict[str, Any]:
@@ -423,9 +434,13 @@ class HandheldTools:
             return str(info["profileName"])
         return "decky-lsfg-vk"
 
-    def _find_lossless_dll(self) -> str:
+    def _find_lossless_dll(self, ver: Optional[int] = None) -> str:
+        target_ver = int(ver) if ver in (1, 2) else self._detect_lsfg_version()
+        dll_names = ("lsfg-vk.dll", "Lossless.dll") if target_ver == 2 else ("Lossless.dll", "lsfg-vk.dll")
         if self._cached_lossless_dll and Path(self._cached_lossless_dll).is_file():
-            return self._cached_lossless_dll
+            cached_name = Path(self._cached_lossless_dll).name
+            if cached_name == dll_names[0]:
+                return self._cached_lossless_dll
         sa_dirs = list(self._discover_steamapps_dirs())
         # Also probe removable SD cards & secondary mounts on SteamOS / Bazzite
         for mount_base in (Path("/run/media"), Path("/var/mnt")):
@@ -440,11 +455,12 @@ class HandheldTools:
                         sa_dirs.append(p)
             except OSError:
                 pass
-        for sa in sa_dirs:
-            cand = sa / "common" / "Lossless Scaling" / "Lossless.dll"
-            if cand.exists():
-                self._cached_lossless_dll = str(cand)
-                return self._cached_lossless_dll
+        for dll_name in dll_names:
+            for sa in sa_dirs:
+                cand = sa / "common" / "Lossless Scaling" / dll_name
+                if cand.exists():
+                    self._cached_lossless_dll = str(cand)
+                    return self._cached_lossless_dll
         self._cached_lossless_dll = ""
         return ""
 
@@ -488,7 +504,7 @@ class HandheldTools:
         for pid in self._find_game_pids(aid):
             try:
                 maps_txt = (self.proc_root / str(pid) / "maps").read_text(encoding="utf-8", errors="ignore")
-                if "liblsfg-vk.so" in maps_txt:
+                if "liblsfg-vk-layer.so" in maps_txt or "liblsfg-vk.so" in maps_txt:
                     hooked = True
                     break
             except OSError:
@@ -527,6 +543,8 @@ class HandheldTools:
             "flow_scale": 0.75,
             "performance_mode": True,
             "hdr_mode": False,
+            "color_space": "srgb",
+            "transfer_function": "srgb",
             "experimental_present_mode": "",
             "override_present_mode": True,
             "preserve_swapchain_image_count": False,
@@ -537,7 +555,7 @@ class HandheldTools:
             return {
                 "version": ver,
                 "file_version": file_ver or ver,
-                "global": {"dll": self._find_lossless_dll(), "allow_fp16": True, "_extra": {}},
+                "global": {"dll": self._find_lossless_dll(ver), "allow_fp16": True, "_extra": {}},
                 "profiles": {target_name: copy.deepcopy(default_entry)},
             }
 
@@ -549,13 +567,14 @@ class HandheldTools:
             if file_ver not in (1, 2):
                 return make_default(0)
             g = raw.get("global", {}) if isinstance(raw.get("global"), dict) else {}
-            dll = str(g.get("dll", "") or "") or self._find_lossless_dll()
+            dll = str(g.get("dll", "") or "") or self._find_lossless_dll(ver)
             allow_fp16 = (not bool(g.get("no_fp16", False))) if file_ver == 1 else bool(g.get("allow_fp16", True))
             extra_global = {k: v for k, v in g.items() if k not in ("dll", "allow_fp16", "no_fp16")}
 
             known_prof_keys = {
                 "exe", "name", "active_in", "pacing_mode", "pacing",
                 "multiplier", "flow_scale", "performance_mode", "hdr_mode",
+                "color_space", "transfer_function",
                 "experimental_present_mode", "override_present_mode",
                 "preserve_swapchain_image_count",
             }
@@ -569,19 +588,25 @@ class HandheldTools:
                 if not name:
                     continue
                 exp_pm = str(p.get("experimental_present_mode", "") or "").strip().lower()
+                override_pm = bool(p.get("override_present_mode", True))
                 raw_pacing = str(p.get("pacing_mode", p.get("pacing", "")) or "").strip().lower()
                 if not raw_pacing:
                     raw_pacing = "none" if exp_pm == "immediate" else "vsync"
-                pacing_norm = "none" if raw_pacing in ("none", "immediate", "off") else "vsync"
+                pacing_norm = "none" if (raw_pacing in ("none", "immediate", "off") or (file_ver == 2 and not override_pm)) else "vsync"
+                color_space = str(p.get("color_space", "") or "").strip().lower() or "srgb"
+                transfer_fn = str(p.get("transfer_function", "") or "").strip().lower() or "srgb"
+                hdr_enabled = bool(p.get("hdr_mode", False)) or color_space in ("scrgb", "hdr10") or transfer_fn in ("linear", "pq", "hlg")
                 profiles[name] = {
                     "active_in": list(p.get("active_in", [])) if isinstance(p.get("active_in"), list) else ([str(p["active_in"])] if p.get("active_in") else []),
                     "pacing_mode": pacing_norm,
                     "multiplier": max(1, min(4, int(p.get("multiplier", 2)))),
                     "flow_scale": max(0.25, min(1.0, float(p.get("flow_scale", 0.75)))),
                     "performance_mode": bool(p.get("performance_mode", False)),
-                    "hdr_mode": bool(p.get("hdr_mode", False)),
+                    "hdr_mode": hdr_enabled,
+                    "color_space": color_space,
+                    "transfer_function": transfer_fn,
                     "experimental_present_mode": exp_pm,
-                    "override_present_mode": bool(p.get("override_present_mode", True)),
+                    "override_present_mode": override_pm,
                     "preserve_swapchain_image_count": bool(p.get("preserve_swapchain_image_count", False)),
                     "_extra": {k: v for k, v in p.items() if k not in known_prof_keys},
                 }
@@ -646,11 +671,11 @@ class HandheldTools:
 
         issues: List[str] = []
         if not lib_found:
-            issues.append("liblsfg-vk.so missing")
+            issues.append("lsfg-vk layer library missing")
         if not layer_found and lib_found:
             issues.append("Vulkan implicit layer JSON missing")
         if not dll_found:
-            issues.append("Lossless.dll missing")
+            issues.append("lsfg-vk.dll missing (select 'lsfg-vk' beta in Steam)" if ver == 2 else "Lossless.dll missing")
         if conf_mismatch:
             issues.append(f"conf.toml v{file_ver} ≠ runtime v{ver}")
         if wrap_info["exists"] and not wrap_info["executable"]:
@@ -724,13 +749,29 @@ class HandheldTools:
                 clean_active_in = [x for x in cfg.get("active_in", []) if isinstance(x, str) and x.strip() and not x.strip().isdigit()]
                 if clean_active_in:
                     lines.append(f"active_in = {_toml_val(clean_active_in)}")
+                # lsfg-vk 2.1.0 only accepts pacing = "vsync"; low-latency/VRR disables override_present_mode
+                is_low_lat = str(cfg.get("pacing_mode", "vsync")).lower() == "none"
+                override_pm = False if is_low_lat else bool(cfg.get("override_present_mode", True))
+                # lsfg-vk 2.1.0 replaces legacy hdr_mode with color_space + transfer_function
+                hdr_on = bool(cfg.get("hdr_mode", False))
+                cs = str(cfg.get("color_space", "srgb") or "srgb").lower()
+                tf = str(cfg.get("transfer_function", "srgb") or "srgb").lower()
+                if hdr_on:
+                    if cs not in ("scrgb", "hdr10"):
+                        cs = "scrgb"
+                    if tf not in ("linear", "pq", "hlg"):
+                        tf = "linear"
+                else:
+                    cs = "srgb"
+                    tf = "srgb"
                 lines.extend([
-                    f"pacing_mode = {_toml_val(cfg.get('pacing_mode', 'vsync'))}",
+                    f"pacing = {_toml_val('vsync')}",
                     f"multiplier = {int(cfg['multiplier'])}",
                     f"flow_scale = {float(cfg['flow_scale'])}",
                     f"performance_mode = {_toml_val(bool(cfg['performance_mode']))}",
-                    f"hdr_mode = {_toml_val(bool(cfg.get('hdr_mode', False)))}",
-                    f"override_present_mode = {_toml_val(bool(cfg.get('override_present_mode', True)))}",
+                    f"color_space = {_toml_val(cs)}",
+                    f"transfer_function = {_toml_val(tf)}",
+                    f"override_present_mode = {_toml_val(override_pm)}",
                     f"preserve_swapchain_image_count = {_toml_val(bool(cfg.get('preserve_swapchain_image_count', False)))}",
                 ])
                 for k, v in sorted(cfg.get("_extra", {}).items()):
@@ -861,15 +902,16 @@ class HandheldTools:
             }
 
         if self._find_lsfg_lib() is None:
-            return {"ok": False, "message": "liblsfg-vk.so not found — install lsfg-vk first."}
+            return {"ok": False, "message": "lsfg-vk runtime (liblsfg-vk-layer.so / liblsfg-vk.so) not found — install lsfg-vk first."}
 
         data = self._read_lsfg_data()
-        dll_path = str(data["global"].get("dll", "") or "") or self._find_lossless_dll()
+        ver = int(data["version"])
+        dll_path = str(data["global"].get("dll", "") or "") or self._find_lossless_dll(ver)
         if not dll_path or not Path(dll_path).is_file():
-            return {"ok": False, "message": "Lossless.dll not found — install Lossless Scaling on Steam."}
+            hint = "lsfg-vk.dll not found — switch Lossless Scaling to the 'lsfg-vk' branch on Steam." if ver == 2 else "Lossless.dll not found — install Lossless Scaling on Steam."
+            return {"ok": False, "message": hint}
         data["global"]["dll"] = dll_path
 
-        ver = int(data["version"])
         pname = self._active_lsfg_profile_name(data["profiles"])
         target_prof = data["profiles"][pname]
 
@@ -945,13 +987,25 @@ class HandheldTools:
                     prof["pacing_mode"] = pm
                     if ver == 1:
                         prof["experimental_present_mode"] = "immediate" if pm == "none" else "fifo"
+                    elif override_present_mode is None:
+                        prof["override_present_mode"] = (pm == "vsync")
             if hdr_mode is not None:
                 prof["hdr_mode"] = bool(hdr_mode)
+                if bool(hdr_mode):
+                    if prof.get("color_space") not in ("scrgb", "hdr10"):
+                        prof["color_space"] = "scrgb"
+                    if prof.get("transfer_function") not in ("linear", "pq", "hlg"):
+                        prof["transfer_function"] = "linear"
+                else:
+                    prof["color_space"] = "srgb"
+                    prof["transfer_function"] = "srgb"
                 wrap_info = self._inspect_lsfg_wrapper()
                 if wrap_info["managed"]:
                     self._ensure_lsfg_wrapper(ver, pname, hdr_mode=bool(hdr_mode))
             if override_present_mode is not None:
                 prof["override_present_mode"] = bool(override_present_mode)
+                if ver == 2 and pacing_mode is None:
+                    prof["pacing_mode"] = "vsync" if bool(override_present_mode) else "none"
             if preserve_swapchain is not None:
                 prof["preserve_swapchain_image_count"] = bool(preserve_swapchain)
 
@@ -986,7 +1040,7 @@ class HandheldTools:
     def repair_lsfg(self) -> Dict[str, Any]:
         """Auto-repair lsfg-vk conf.toml schema, DLL path, FP16 flag & ~/lsfg wrapper."""
         if self._find_lsfg_lib() is None:
-            return {"ok": False, "message": "liblsfg-vk.so not found — install lsfg-vk runtime first."}
+            return {"ok": False, "message": "lsfg-vk runtime (liblsfg-vk-layer.so / liblsfg-vk.so) not found — install lsfg-vk runtime first."}
         try:
             self._cached_lossless_dll = ""
             data = self._read_lsfg_data()
@@ -996,10 +1050,10 @@ class HandheldTools:
             if int(data.get("file_version", ver)) != ver:
                 fixes.append(f"migrated conf.toml → v{ver}")
 
-            dll_path = self._find_lossless_dll()
+            dll_path = self._find_lossless_dll(ver)
             if dll_path and data["global"].get("dll") != dll_path:
                 data["global"]["dll"] = dll_path
-                fixes.append("linked Lossless.dll")
+                fixes.append(f"linked {Path(dll_path).name}")
 
             if not data["global"].get("allow_fp16", True):
                 data["global"]["allow_fp16"] = True
