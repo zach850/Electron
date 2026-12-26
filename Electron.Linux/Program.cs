@@ -847,6 +847,56 @@ internal sealed class Program
             }
             Assert(linuxFuzzOk, "200-iteration Linux chaotic telemetry fuzz test passed cleanly");
 
+            // 15. Desktop & Handheld Linux Lossless Scaling (lsfg-vk v1 & v2) Service Tests
+            string lsHome = Path.Combine(tmp, "lsfg_home");
+            string lsLibDir = Path.Combine(lsHome, ".local", "lib");
+            string lsConf = Path.Combine(lsHome, ".config", "lsfg-vk", "conf.toml");
+            string lsDll = Path.Combine(lsHome, ".local", "share", "Steam", "steamapps", "common", "Lossless Scaling", "Lossless.dll");
+            string lsProc = Path.Combine(tmp, "lsfg_proc");
+            string lsGameDir = Path.Combine(tmp, "lsfg_game");
+            Directory.CreateDirectory(lsLibDir);
+            Directory.CreateDirectory(Path.GetDirectoryName(lsConf)!);
+            Directory.CreateDirectory(Path.GetDirectoryName(lsDll)!);
+            Directory.CreateDirectory(Path.Combine(lsProc, "7777"));
+            Directory.CreateDirectory(lsGameDir);
+            File.WriteAllBytes(Path.Combine(lsLibDir, "liblsfg-vk.so"), System.Text.Encoding.ASCII.GetBytes("ELF...expected 2...[[profile]]..."));
+            File.WriteAllBytes(lsDll, System.Text.Encoding.ASCII.GetBytes("MZ-dll"));
+            File.WriteAllText(Path.Combine(lsProc, "7777", "maps"), "7f000000-7f001000 r-xp 00000000 /usr/lib/liblsfg-vk.so\n");
+            File.WriteAllBytes(Path.Combine(lsGameDir, "EldenRing.exe"), new byte[1024]);
+            File.WriteAllText(lsConf, "version = 1\n\n[global]\nno_fp16 = true\n\n[[game]]\nexe = \"decky-lsfg-vk\"\nmultiplier = 2\nflow_scale = 0.8\nperformance_mode = false\nmodel = \"lsfg-4.0\"\n");
+
+            var lxLsfg = new LinuxLsfgService(userHomeOverride: lsHome, confPathOverride: lsConf, procRootOverride: lsProc, libDirsOverride: new[] { lsLibDir });
+            var lxLs0 = lxLsfg.GetStatus();
+            Assert(lxLs0.Installed && lxLs0.ConfVersionMismatch && lxLs0.ActiveInGame,
+                "LinuxLsfgService detects v1->v2 conf mismatch & live /proc/<pid>/maps liblsfg-vk.so hook");
+            var lxRep = lxLsfg.RepairAndVerify();
+            string repToml = File.ReadAllText(lsConf);
+            string wrapTxt = File.ReadAllText(lxLsfg.WrapperPath);
+            Assert(lxRep.Ok && repToml.Contains("version = 2") && repToml.Contains("allow_fp16 = true") &&
+                   repToml.Contains("model = \"lsfg-4.0\"") && wrapTxt.Contains("LSFGVK_PROFILE="),
+                "LinuxLsfgService RepairAndVerify migrates v1->v2, enables FP16, writes LSFGVK_PROFILE wrapper & preserves custom model key");
+            var lxSync = lxLsfg.SyncPerGameExe(lsGameDir, enable: true, multiplier: 3);
+            Assert(lxSync.Ok && File.ReadAllText(lsConf).Contains("EldenRing.exe") && lxLsfg.GetStatus().Multiplier == 3,
+                "LinuxLsfgService discovers EldenRing.exe and auto-registers active_in cleanly");
+            Assert(lxLsfg.ApplyPreset("vrr").Ok && lxLsfg.GetStatus().PresetId == "vrr" &&
+                   lxLsfg.UpdateSettings(hdrMode: true).Ok && File.ReadAllText(lxLsfg.WrapperPath).Contains("DXVK_HDR=1"),
+                "LinuxLsfgService VRR 3x preset & HDR DXVK_HDR=1 wrapper sync verified");
+            Assert(lxLsfg.ApplyPreset("smooth").Ok && lxLsfg.GetStatus().PresetId == "smooth" &&
+                   lxLsfg.ApplyPreset("crisp").Ok && lxLsfg.GetStatus().PresetId == "crisp" &&
+                   lxLsfg.UpdateSettings(flowScalePct: 50, pacingMode: "none", allowFp16: false).Ok &&
+                   lxLsfg.GetStatus().FlowScalePct == 50 && lxLsfg.GetStatus().PacingMode == "none" && !lxLsfg.GetStatus().AllowFp16 &&
+                   lxLsfg.ApplyPreset("off").Ok && lxLsfg.GetStatus().Multiplier == 1,
+                "LinuxLsfgService Smooth/Crisp/Off presets, Flow 50%, Pacing None & FP16 toggle verified");
+            File.Delete(lxLsfg.WrapperPath);
+            lxLsfg.EnsureWrapperReady();
+            Assert(File.Exists(lxLsfg.WrapperPath) && File.ReadAllText(lxLsfg.WrapperPath).Contains("LSFGVK_PROFILE="),
+                "LinuxLsfgService EnsureWrapperReady creates ~/lsfg before Copy ~/lsfg");
+            v17Store.Settings.PerGameExtras["steam:1245620"] = new LinuxPerGameExtraSettings { FanPreset = "cool", LsfgMode = "2x" };
+            v17Store.Save();
+            var lsReloadStore = new LinuxSettingsStore(v17CfgDir);
+            Assert(lsReloadStore.Settings.PerGameExtras.TryGetValue("steam:1245620", out var lxLsEx) && lxLsEx.LsfgMode == "2x",
+                "LinuxSettingsStore round-trips LinuxPerGameExtraSettings.LsfgMode cleanly");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

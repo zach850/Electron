@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: zach850.Electron
-PackageVersion: 2.0.0
+PackageVersion: 2.1.0
 PackageLocale: en-US
 Publisher: zach850
 PublisherUrl: https://github.com/zach850/Electron
@@ -26,6 +26,6 @@ Tags:
   - nvidia
   - amd
   - intel-arc
-ReleaseNotesUrl: https://github.com/zach850/Electron/releases/tag/v2.0.0
+ReleaseNotesUrl: https://github.com/zach850/Electron/releases/tag/v2.1.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

@@ -1,6 +1,6 @@
 pkgbase = electron-bin
 	pkgdesc = Ultra-lightweight GPU control, fan curves, handheld TDP & FPS overlay for Linux
-	pkgver = 2.0.0
+	pkgver = 2.1.0
 	pkgrel = 1
 	url = https://github.com/zach850/Electron
 	arch = x86_64
@@ -17,7 +17,7 @@ pkgbase = electron-bin
 	provides = electron-gpu
 	conflicts = electron-gpu
 	options = !strip
-	source = Electron-Linux-x64-2.0.0.tar.gz::https://github.com/zach850/Electron/releases/download/v2.0.0/Electron-Linux-x64.tar.gz
+	source = Electron-Linux-x64-2.1.0.tar.gz::https://github.com/zach850/Electron/releases/download/v2.1.0/Electron-Linux-x64.tar.gz
 	sha256sums = SKIP
 
 pkgname = electron-bin

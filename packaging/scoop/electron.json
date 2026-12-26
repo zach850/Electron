@@ -1,11 +1,11 @@
 {
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Ultra-lightweight GPU control, fan curves, and zero-injection FPS overlay for Windows.",
     "homepage": "https://github.com/zach850/Electron",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/zach850/Electron/releases/download/v2.0.0/Electron-Portable-win-x64.zip",
+            "url": "https://github.com/zach850/Electron/releases/download/v2.1.0/Electron-Portable-win-x64.zip",
             "hash": "REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS_TXT"
         }
     },

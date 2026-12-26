@@ -308,6 +308,7 @@ public partial class MainWindow : Window
         RefreshOverlayUi();
         RefreshPawnIoUi();
         RefreshNvidiaDrsUi();
+        RefreshWinLsfgUi();
     }
 
     private void RefreshNvidiaDrsUi()
@@ -350,6 +351,158 @@ public partial class MainWindow : Window
         var res = _app.NvidiaDrs.SetLowLatencyDriverMode(ChkDrsLowLat.IsChecked == true);
         ShowToast(res.Message, !res.Ok);
         RefreshNvidiaDrsUi();
+    }
+
+    private void RefreshWinLsfgUi()
+    {
+        if (WinLsfgCard == null) return;
+        var st = _app.LosslessScaling.GetStatus();
+        bool prev = _initializing;
+        _initializing = true;
+
+        if (!st.Installed)
+        {
+            TxtWinLsfgStatus.Text = "Not Installed";
+            TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(18, 30, 51));
+            BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 48, 71));
+            TxtWinLsfgSub.Text = "Install Lossless Scaling on Steam to enable 1-click LSFG 3.1 AutoScale & base-FPS cap pairing.";
+            WinLsfgControlsPanel.Visibility = Visibility.Collapsed;
+            BtnWinLsfgTray.Visibility = Visibility.Collapsed;
+            BtnWinLsfgOpen.Visibility = Visibility.Collapsed;
+            _initializing = prev;
+            return;
+        }
+
+        WinLsfgControlsPanel.Visibility = Visibility.Visible;
+        BtnWinLsfgTray.Visibility = Visibility.Visible;
+        BtnWinLsfgOpen.Visibility = Visibility.Visible;
+        BtnWinLsfgTray.Content = st.IsRunning ? "Reload Tray" : "Start Tray";
+
+        if (st.IsRunning)
+        {
+            TxtWinLsfgStatus.Text = st.Enabled ? $"● Tray Active · {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "● Running (Tray)";
+            TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(11, 34, 29));
+            BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75));
+        }
+        else
+        {
+            TxtWinLsfgStatus.Text = st.Enabled ? $"Ready · {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "Installed (Off)";
+            TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
+            BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(16, 39, 58));
+            BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(27, 65, 92));
+        }
+
+        int hz = NvidiaDrsService.GetMonitorMaxHz();
+        int vramMb = _app.LatestTelemetry.VramTotalMb;
+        string vramTip = vramMb is > 0 and <= 8500
+            ? " · 8 GB GPU tip: 75% Flow + Perf saves ~300 MB VRAM"
+            : "";
+        string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game profile(s) synced" : "Per-game AutoScale ready";
+        TxtWinLsfgSub.Text = $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}";
+
+        void StylePill(Button b, bool active, Color accent)
+        {
+            b.BorderBrush = new SolidColorBrush(active ? accent : Color.FromRgb(35, 48, 71));
+            b.Background = new SolidColorBrush(active ? Color.FromArgb(34, accent.R, accent.G, accent.B) : Color.FromRgb(18, 26, 43));
+            b.Foreground = new SolidColorBrush(active ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+
+        var cyan = Color.FromRgb(34, 211, 238);
+        var green = Color.FromRgb(52, 211, 153);
+        StylePill(BtnWinLsfgOff, !st.Enabled, Color.FromRgb(148, 163, 184));
+        StylePill(BtnWinLsfgSmooth, st.PresetId == "smooth", green);
+        StylePill(BtnWinLsfgCrisp, st.PresetId == "crisp", green);
+        StylePill(BtnWinLsfgVrr3, st.PresetId == "vrr", green);
+        StylePill(BtnWinLsfgAdaptive, st.PresetId == "adaptive", cyan);
+
+        StylePill(BtnWinLsfgFlow50, st.FlowScale == 50, cyan);
+        StylePill(BtnWinLsfgFlow75, st.FlowScale == 75, cyan);
+        StylePill(BtnWinLsfgFlow90, st.FlowScale == 90, cyan);
+        StylePill(BtnWinLsfgFlow100, st.FlowScale == 100, cyan);
+
+        ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
+        ChkWinLsfgGsync.IsChecked = st.GsyncSupport;
+        ChkWinLsfgHdr.IsChecked = st.HdrSupport;
+        ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
+
+        _initializing = prev;
+    }
+
+    private async void BtnWinLsfgPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string pid }) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        int hz = NvidiaDrsService.GetMonitorMaxHz();
+        var res = await Task.Run(() => _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload));
+        ShowToast(res.Message, !res.Ok);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgFlow_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string raw } || !int.TryParse(raw, out int flow)) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        var res = await Task.Run(() => _app.LosslessScaling.UpdateDefaultProfile(flowScale: flow, reloadIfRunning: safeReload, label: $"LSFG Flow Scale → {flow}%"));
+        ShowToast(res.Message, !res.Ok);
+        RefreshWinLsfgUi();
+    }
+
+    private async void ChkWinLsfgOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        bool perf = ChkWinLsfgPerf.IsChecked == true;
+        bool gsync = ChkWinLsfgGsync.IsChecked == true;
+        bool hdr = ChkWinLsfgHdr.IsChecked == true;
+        var res = await Task.Run(() => _app.LosslessScaling.UpdateDefaultProfile(
+            performanceMode: perf,
+            gsyncSupport: gsync,
+            hdrSupport: hdr,
+            reloadIfRunning: safeReload,
+            label: "LSFG global options saved"));
+        ShowToast(res.Message, !res.Ok);
+        RefreshWinLsfgUi();
+    }
+
+    private void ChkWinLsfgAutoTray_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _app.Store.Settings.Focus.AutoLaunchLosslessScaling = ChkWinLsfgAutoTray.IsChecked == true;
+        _app.Store.Save();
+        _app.FocusMode.UpdateConfig(_app.Store.Settings.Focus, _app.DiscoveredGames);
+        ShowToast(_app.Store.Settings.Focus.AutoLaunchLosslessScaling
+            ? "Lossless Scaling will auto-start in tray for LSFG games."
+            : "Auto-Launch Tray disabled.");
+    }
+
+    private async void BtnWinLsfgTray_Click(object sender, RoutedEventArgs e)
+    {
+        BtnWinLsfgTray.IsEnabled = false;
+        try
+        {
+            var res = await Task.Run(() =>
+            {
+                var st = _app.LosslessScaling.GetStatus();
+                return st.IsRunning ? _app.LosslessScaling.ReloadMinimized() : _app.LosslessScaling.LaunchApp(minimized: true);
+            });
+            ShowToast(res.Message, !res.Ok);
+            RefreshWinLsfgUi();
+        }
+        finally { BtnWinLsfgTray.IsEnabled = true; }
+    }
+
+    private async void BtnWinLsfgOpen_Click(object sender, RoutedEventArgs e)
+    {
+        BtnWinLsfgOpen.IsEnabled = false;
+        try
+        {
+            var res = await Task.Run(() => _app.LosslessScaling.LaunchApp(minimized: false));
+            ShowToast(res.Message, !res.Ok);
+            RefreshWinLsfgUi();
+        }
+        finally { BtnWinLsfgOpen.IsEnabled = true; }
     }
 
     private void RefreshPawnIoUi()
@@ -1429,6 +1582,7 @@ public partial class MainWindow : Window
         if (tab == "games")
         {
             RefreshNvidiaDrsUi();
+            RefreshWinLsfgUi();
             _lastActiveGameKey = BuildActiveGameKey();
             RenderGamesList();
             RenderProfileDiffCard(force: true);
@@ -3548,6 +3702,8 @@ public partial class MainWindow : Window
             var exParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(curEx.FanPreset)) exParts.Add(char.ToUpper(curEx.FanPreset[0]) + curEx.FanPreset[1..]);
             if (curEx.FpsCap > 0) exParts.Add($"{curEx.FpsCap} FPS");
+            if (!string.IsNullOrWhiteSpace(curEx.LsfgMode))
+                exParts.Add(curEx.LsfgMode.Equals("adaptive", StringComparison.OrdinalIgnoreCase) ? "LSFG Adapt" : $"LSFG {curEx.LsfgMode.ToUpperInvariant()}");
             bool isExpanded = string.Equals(_expandedGameExtrasKey, exeKey, StringComparison.OrdinalIgnoreCase);
             var exBtn = new Button
             {
@@ -3559,7 +3715,7 @@ public partial class MainWindow : Window
                 BorderBrush = new SolidColorBrush(isExpanded || exParts.Count > 0 ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71)),
                 Background = new SolidColorBrush(isExpanded || exParts.Count > 0 ? Color.FromArgb(30, 34, 211, 238) : Color.FromRgb(18, 26, 43)),
                 Foreground = new SolidColorBrush(exParts.Count > 0 ? Color.FromRgb(34, 211, 238) : Color.FromRgb(148, 163, 184)),
-                ToolTip = "Per-game Fan Preset & Driver FPS Cap (auto-reverts on exit)",
+                ToolTip = "Per-game Fan Preset, Driver FPS Cap & Lossless Scaling AutoScale",
             };
             string capKey = exeKey;
             exBtn.Click += (_, _) =>
@@ -3571,7 +3727,7 @@ public partial class MainWindow : Window
             return pills;
         }
 
-        Border? BuildExtrasDrawer(string exeKey, string gameName)
+        Border? BuildExtrasDrawer(string exeKey, string gameName, string? installDir = null)
         {
             if (!string.Equals(_expandedGameExtrasKey, exeKey, StringComparison.OrdinalIgnoreCase))
                 return null;
@@ -3579,18 +3735,43 @@ public partial class MainWindow : Window
             var cur = _app.Store.Settings.PerGameExtras.TryGetValue(exeKey, out var ex) && ex != null
                 ? ex
                 : new PerGameExtraSettings();
-            int vrrCap = Math.Max(57, NvidiaDrsService.GetMonitorMaxHz() - 3);
+            int monHz = NvidiaDrsService.GetMonitorMaxHz();
+            int vrrCap = Math.Max(57, monHz - 3);
+            bool canCap = _app.NvidiaDrs.IsAvailable || (_app.Nvml.GpuVendor == "amd" && _app.Nvml.IsDirectNvmlReady);
+            bool lsfgInstalled = _app.LosslessScaling.GetStatus().Installed;
 
-            void SaveExtras(string fan, int cap)
+            string ResolveGameExeTarget() =>
+                LosslessScalingService.DiscoverPrimaryGameExe(installDir, exeKey);
+
+            async void SaveExtras(string fan, int cap, string lsfg, bool syncLsfgXml = false)
             {
-                var next = new PerGameExtraSettings { FanPreset = fan, FpsCap = cap };
+                var next = new PerGameExtraSettings { FanPreset = fan, FpsCap = cap, LsfgMode = lsfg };
                 if (!next.HasAnyOverride) _app.Store.Settings.PerGameExtras.Remove(exeKey);
                 else _app.Store.Settings.PerGameExtras[exeKey] = next;
                 _app.Store.Save();
+
                 RenderGamesList();
-                ShowToast($"{gameName} extras saved (auto-applies on launch, reverts on exit).");
+                string toast = $"{gameName} extras saved (auto-applies on launch, reverts on exit).";
+                if (syncLsfgXml && lsfgInstalled)
+                {
+                    bool safeReload = !_app.FocusMode.IsSessionActive;
+                    string targetExe = ResolveGameExeTarget();
+                    var lsRes = await Task.Run(() => _app.LosslessScaling.SyncPerGameProfile(
+                        gameName,
+                        targetExe,
+                        lsfg,
+                        monitorHz: monHz,
+                        reloadIfRunning: safeReload));
+                    toast = cap > 0 && LosslessScalingService.IsActiveMode(lsfg)
+                        ? $"{lsRes.Message} + {cap} FPS base cap"
+                        : lsRes.Message;
+                    RefreshWinLsfgUi();
+                }
+
+                ShowToast(toast);
             }
 
+            var stack = new StackPanel();
             var bar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             bar.Children.Add(new TextBlock { Text = "Fans:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
             foreach (var fp in new (string Id, string Lbl)[] { ("", "Keep"), ("auto", "Auto"), ("silent", "Silent"), ("balanced", "Balanced"), ("cool", "Cool") })
@@ -3607,14 +3788,21 @@ public partial class MainWindow : Window
                     Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
                 };
                 string fId = fp.Id;
-                b.Click += (_, _) => SaveExtras(fId, cur.FpsCap);
+                b.Click += (_, _) => SaveExtras(fId, cur.FpsCap, cur.LsfgMode ?? "");
                 bar.Children.Add(b);
             }
 
-            if (_app.NvidiaDrs.IsAvailable || (_app.Nvml.GpuVendor == "amd" && _app.Nvml.IsDirectNvmlReady))
+            if (canCap)
             {
                 bar.Children.Add(new TextBlock { Text = "FPS Cap:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
                 var capOpts = new List<(int Val, string Lbl)> { (0, "Off"), (60, "60"), (120, "120"), (144, "144"), (240, "240") };
+                int lsMult = LosslessScalingService.ParseMultiplier(cur.LsfgMode);
+                if (lsMult >= 2)
+                {
+                    int recBase = LosslessScalingService.ComputeRecommendedBaseFpsCap(monHz, lsMult);
+                    if (!capOpts.Any(o => o.Val == recBase))
+                        capOpts.Insert(1, (recBase, $"LSFG Base ({recBase})"));
+                }
                 if (!capOpts.Any(o => o.Val == vrrCap)) capOpts.Add((vrrCap, $"VRR ({vrrCap})"));
                 foreach (var co in capOpts)
                 {
@@ -3630,9 +3818,49 @@ public partial class MainWindow : Window
                         Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
                     };
                     int cVal = co.Val;
-                    b.Click += (_, _) => SaveExtras(cur.FanPreset ?? "", cVal);
+                    b.Click += (_, _) => SaveExtras(cur.FanPreset ?? "", cVal, cur.LsfgMode ?? "");
                     bar.Children.Add(b);
                 }
+            }
+            stack.Children.Add(bar);
+
+            if (lsfgInstalled)
+            {
+                var lsBar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+                lsBar.Children.Add(new TextBlock { Text = "LSFG AutoScale:", FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+                foreach (var lm in new (string Id, string Lbl)[] { ("", "Keep"), ("off", "Off"), ("2x", "2×"), ("3x", "3×"), ("4x", "4×"), ("adaptive", "Adaptive") })
+                {
+                    bool on = string.Equals(cur.LsfgMode ?? "", lm.Id, StringComparison.OrdinalIgnoreCase);
+                    var b = new Button
+                    {
+                        Content = lm.Lbl,
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(7, 2, 7, 2),
+                        FontSize = 10.5,
+                        Margin = new Thickness(0, 0, 4, 2),
+                        BorderBrush = new SolidColorBrush(on ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71)),
+                        Foreground = new SolidColorBrush(on ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184)),
+                    };
+                    string mId = lm.Id;
+                    b.Click += (_, _) =>
+                    {
+                        int nextCap = cur.FpsCap;
+                        int prevMult = LosslessScalingService.ParseMultiplier(cur.LsfgMode);
+                        int prevRecBase = prevMult >= 2 ? LosslessScalingService.ComputeRecommendedBaseFpsCap(monHz, prevMult) : -1;
+                        bool wasAutoCap = nextCap == 0 || (prevRecBase > 0 && nextCap == prevRecBase);
+
+                        int mult = LosslessScalingService.ParseMultiplier(mId);
+                        if (canCap && wasAutoCap)
+                        {
+                            nextCap = mult >= 2
+                                ? LosslessScalingService.ComputeRecommendedBaseFpsCap(monHz, mult)
+                                : 0;
+                        }
+                        SaveExtras(cur.FanPreset ?? "", nextCap, mId, syncLsfgXml: true);
+                    };
+                    lsBar.Children.Add(b);
+                }
+                stack.Children.Add(lsBar);
             }
 
             return new Border
@@ -3643,7 +3871,7 @@ public partial class MainWindow : Window
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10, 6, 10, 4),
                 Margin = new Thickness(0, 8, 0, 0),
-                Child = bar,
+                Child = stack,
             };
         }
 
@@ -3714,7 +3942,7 @@ public partial class MainWindow : Window
             topRow.Children.Add(titleStack);
             root.Children.Add(topRow);
 
-            var extrasDrawer = BuildExtrasDrawer(exeKey, game.Name);
+            var extrasDrawer = BuildExtrasDrawer(exeKey, game.Name, game.InstallDir);
             if (extrasDrawer != null) root.Children.Add(extrasDrawer);
 
             // Only show an upscaler row when the game is Mod-Safe, matches the active GPU vendor,

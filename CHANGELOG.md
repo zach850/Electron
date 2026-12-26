@@ -2,6 +2,19 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v2.1.0] — 2026-12-26
+### Added — Frictionless Lossless Scaling (LSFG) for Windows & Non-Handheld Linux
+- **Windows Lossless Scaling (`LSFG 3.1`) Integration (`Electron.Windows`):**
+  - Added native `LosslessScalingService` reading/writing `%LocalAppData%\Lossless Scaling\Settings.xml` atomically (with a one-time `.electron.bak` safety backup) and auto-discovering `LosslessScaling.exe` across Steam libraries.
+  - Added the **Lossless Scaling Frame Generation (LSFG 3.1)** card on the **Games** tab with 1-tap presets (**`Off` · `Smooth 2×` · `Crisp 2×` · `VRR 3×` · `Adaptive`**), Flow Scale (`50% | 75% | 90% | 100%`), `Performance Mode`, `G-Sync / VRR`, `HDR Support`, `Auto-Launch Tray`, `Start/Reload Tray` + `Open App` window restore, and an automatic **8 GB GPU VRAM tip** (for cards like RTX 3070).
+  - Added per-game **`LSFG AutoScale`** pills (`Keep | Off | 2× | 3× | 4× | Adaptive`) inside every game's `⚙` drawer: clones your `Default` profile into a game-specific `<Profile>` with nested `*Shipping*.exe` auto-discovery (`DiscoverPrimaryGameExe`), automatically pairs & updates VRR-safe **Base FPS Caps** via NVAPI DRS / AMD FRTC (`2× → 3× → Off` auto-recalculates/clears without touching custom caps), and silently launches Lossless Scaling minimized to tray on game launch.
+- **Desktop Linux `lsfg-vk` Integration (`Electron.Linux`):**
+  - Added native `LinuxLsfgService` with lossless v1/v2 `~/.config/lsfg-vk/conf.toml` hot-reload (preserving custom keys like `model = "lsfg-4.0"`), automatic primary `.exe` discovery & `active_in` registration (zero Steam launch options required on v2), live `/proc/<pid>/maps` hook detection (`● LIVE`), `EnsureWrapperReady()` + `Verify & Fix` auto-repair, and `DXVK_HDR` wrapper sync.
+  - Added the matching **Lossless Scaling Frame Generation (`lsfg-vk`)** card (`Off · Smooth 2× · Crisp 2× · VRR 3×`, Flow `50–100%`, `Pacing: VSync / VRR Low-Lat`, `Perf`, `FP16`, `HDR`, `Verify & Fix`, `Copy ~/lsfg`) and per-game `LSFG` pills (`Keep | Off | 2× | 3× | 4×`) with automatic launch-time apply & exit revert in `LinuxPerGameProfileService`.
+
+### Fixed (`Electron.Decky`)
+- **Fixed `v2.0.0` CI / Linux `+x` Wrapper Auto-Repair Regression:** Fixed `_ensure_lsfg_wrapper()` skipping `os.chmod(wrapper, 0o755)` when an existing Electron-managed `~/lsfg` script had matching content but lost its executable permission bit (which blocked the `v2.0.0` Decky CI build and GitHub Release).
+
 ## [v2.0.0] — 2026-12-25
 ### Added — Handheld Sub-Second AutoTDP, Docked Profiles & Full Multi-Vendor Parity
 - **Sub-Second Handheld Frametimes & Menu-Aware AutoTDP (`Electron.Decky`):**

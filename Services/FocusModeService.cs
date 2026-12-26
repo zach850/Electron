@@ -19,6 +19,7 @@ public sealed class FocusModeService : IDisposable
     private readonly SettingsStore _store;
     private readonly SessionLoggerService _sessionLogger;
     private readonly NvidiaDrsService? _nvidiaDrs;
+    private readonly LosslessScalingService? _losslessScaling;
     private readonly Action<bool> _setCornerHud;
     private readonly Action<string>? _onProfileApplied;
     private readonly HashSet<string> _watchedExes = new(StringComparer.OrdinalIgnoreCase);
@@ -51,12 +52,13 @@ public sealed class FocusModeService : IDisposable
     public string? ActiveGameName => _activeGameName;
     public IReadOnlyList<string> LastActions => _lastActions;
 
-    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null, NvidiaDrsService? nvidiaDrs = null)
+    public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null, NvidiaDrsService? nvidiaDrs = null, LosslessScalingService? losslessScaling = null)
     {
         _nvml = nvml;
         _store = store;
         _sessionLogger = sessionLogger;
         _nvidiaDrs = nvidiaDrs;
+        _losslessScaling = losslessScaling;
         _config = config;
         _setCornerHud = setCornerHud;
         _onProfileApplied = onProfileApplied;
@@ -316,6 +318,14 @@ public sealed class FocusModeService : IDisposable
                         _lastActions.Add($"FPS Cap → {ex.FpsCap}");
                     }
                 }
+            }
+            if (LosslessScalingService.IsActiveMode(ex.LsfgMode) &&
+                _config.AutoLaunchLosslessScaling &&
+                _losslessScaling != null)
+            {
+                var lsRes = _losslessScaling.EnsureRunningMinimized();
+                if (lsRes.Ok)
+                    _lastActions.Add($"LSFG ({ex.LsfgMode.ToUpperInvariant()}) → Tray Active");
             }
         }
 

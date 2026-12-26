@@ -301,6 +301,7 @@ public sealed class FocusModeConfig
     public bool AutoSwitchPowerPlan { get; set; } = true;
     public bool BoostGamePriority { get; set; } = false; // Optional: blocked by EAC/Vanguard on multiplayer titles
     public bool AutoShowCornerHud { get; set; }
+    public bool AutoLaunchLosslessScaling { get; set; } = true;
     public string AutoGpuProfileId { get; set; } = "stock";
     public List<string> CustomExes { get; set; } = new();
 }
@@ -445,9 +446,14 @@ public sealed class PerGameExtraSettings
 {
     /// <summary>"" = Keep Current | "auto" | "silent" | "balanced" | "cool"</summary>
     public string FanPreset { get; set; } = "";
-    /// <summary>0 = Keep Current / Uncapped, else target FPS cap (e.g. 120, 144, 240, 357).</summary>
+    /// <summary>0 = Keep Current / Uncapped, else target FPS cap (e.g. 60, 72, 120, 144, 240).</summary>
     public int FpsCap { get; set; }
-    public bool HasAnyOverride => !string.IsNullOrWhiteSpace(FanPreset) || FpsCap > 0;
+    /// <summary>"" = Keep | "off" | "2x" | "3x" | "4x" | "adaptive"</summary>
+    public string LsfgMode { get; set; } = "";
+    public bool HasAnyOverride =>
+        !string.IsNullOrWhiteSpace(FanPreset) ||
+        FpsCap > 0 ||
+        !string.IsNullOrWhiteSpace(LsfgMode);
 }
 
 public sealed class CustomGpuProfile

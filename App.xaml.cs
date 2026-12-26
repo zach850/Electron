@@ -35,6 +35,7 @@ public partial class App : System.Windows.Application
     public SessionLoggerService SessionLogger { get; private set; } = null!;
     public GameOptimizerService GameOptimizer { get; private set; } = null!;
     public NvidiaDrsService NvidiaDrs { get; private set; } = null!;
+    public LosslessScalingService LosslessScaling { get; private set; } = null!;
     public AdaptiveCrashGuardService CrashGuard { get; private set; } = null!;
     public UpscalerVaultService UpscalerVault { get; private set; } = null!;
     public HardwareSpecsService HardwareSpecs { get; private set; } = null!;
@@ -174,6 +175,7 @@ public partial class App : System.Windows.Application
         SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(SyncPresentMonDemand);
         GameOptimizer = new GameOptimizerService();
         NvidiaDrs = new NvidiaDrsService();
+        LosslessScaling = new LosslessScalingService();
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         ProfileDiff = new ProfileDiffService(Store.DataDirectory);
@@ -207,7 +209,8 @@ public partial class App : System.Windows.Application
                 OptimizationGoal = appliedId;
                 ProfileChanged?.Invoke(appliedId);
             }),
-            NvidiaDrs);
+            NvidiaDrs,
+            LosslessScaling);
         // Start watching built-in games (bf6, Discovery-d, custom EXEs) immediately before disk scan completes!
         FocusMode.UpdateConfig(Store.Settings.Focus, DiscoveredGames);
         FocusMode.GameSessionStarted += game => CrashGuard.NotifyGameLaunched(game);

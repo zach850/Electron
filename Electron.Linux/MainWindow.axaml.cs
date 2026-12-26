@@ -300,6 +300,7 @@ public partial class MainWindow : Window
         SliderPcRamp.Value = Math.Clamp(pcInit.RampDelaySeconds, 0, 8);
         UpdatePcFanLabels();
         RefreshSilentCrashBanner();
+        RefreshLinuxLsfgUi();
 
         var pc = _app.PcFans.Config;
         SliderPcLow.Value = Math.Clamp(pc.FanLowPct, SliderPcLow.Minimum, SliderPcLow.Maximum);
@@ -472,6 +473,7 @@ public partial class MainWindow : Window
             RenderProfileDiffCard(force: true);
             RenderGamesList();
             RefreshGamesFocusBanner();
+            RefreshLinuxLsfgUi();
             if (_app.PerGameProfiles.IsSessionActive && System.Threading.Interlocked.CompareExchange(ref _perGamePolling, 1, 0) == 0)
             {
                 Task.Run(() =>
@@ -610,6 +612,151 @@ public partial class MainWindow : Window
     {
         _app.PerGameProfiles.DismissSilentCrashPrompt();
         RefreshSilentCrashBanner();
+    }
+
+    private bool _updatingLinuxLsfgUi;
+
+    private void RefreshLinuxLsfgUi()
+    {
+        if (LinuxLsfgCard == null) return;
+        var st = _app.Lsfg.GetStatus();
+        _updatingLinuxLsfgUi = true;
+        try
+        {
+            if (!st.Installed)
+            {
+                TxtLinuxLsfgTitle.Text = "Lossless Scaling Frame Generation (lsfg-vk)";
+                TxtLinuxLsfgStatus.Text = "Not Installed";
+                TxtLinuxLsfgStatus.Foreground = BrushHex("#94A3B8");
+                BadgeLinuxLsfgStatus.Background = BrushHex("#121E33");
+                BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#233047");
+                TxtLinuxLsfgSub.Text = "Install lsfg-vk + Lossless Scaling on Steam to unlock native Vulkan 2×–4× Frame Gen.";
+                LinuxLsfgControlsPanel.IsVisible = false;
+                BtnLinuxLsfgRepair.IsVisible = false;
+                BtnLinuxLsfgCopy.IsVisible = false;
+                return;
+            }
+
+            TxtLinuxLsfgTitle.Text = $"Lossless Scaling Frame Generation (lsfg-vk v{st.Version})";
+            LinuxLsfgControlsPanel.IsVisible = true;
+            BtnLinuxLsfgRepair.IsVisible = true;
+            BtnLinuxLsfgCopy.IsVisible = true;
+            BtnLinuxLsfgRepair.Content = st.Issues.Count > 0 ? "Fix Issues" : "Verify";
+
+            if (st.ActiveInGame)
+            {
+                TxtLinuxLsfgStatus.Text = $"● LIVE · {(st.Multiplier <= 1 ? "1×" : $"{st.Multiplier}×")}";
+                TxtLinuxLsfgStatus.Foreground = BrushHex("#34D399");
+                BadgeLinuxLsfgStatus.Background = BrushHex("#0B221D");
+                BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#155E4B");
+            }
+            else if (st.Issues.Count > 0)
+            {
+                TxtLinuxLsfgStatus.Text = !st.DllFound ? "⚠ Missing DLL" : "⚠ Setup Issue";
+                TxtLinuxLsfgStatus.Foreground = BrushHex("#FBBF24");
+                BadgeLinuxLsfgStatus.Background = BrushHex("#271B09");
+                BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#D97706");
+            }
+            else
+            {
+                TxtLinuxLsfgStatus.Text = st.Multiplier <= 1 ? $"Ready (Off)" : $"Ready · {st.Multiplier}×";
+                TxtLinuxLsfgStatus.Foreground = BrushHex("#22D3EE");
+                BadgeLinuxLsfgStatus.Background = BrushHex("#10273A");
+                BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#1B415C");
+            }
+
+            string regNote = st.Issues.Count > 0
+                ? $"⚠ {st.Issues[0]}"
+                : (st.RegisteredGameCount > 0
+                    ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
+                    : "Changes hot-reload live mid-game");
+            TxtLinuxLsfgSub.Text = $"{regNote} · Profile '{st.ProfileName}' · FP16 {(st.AllowFp16 ? "ON" : "OFF")}";
+
+            void StylePill(Button b, bool active, string hex)
+            {
+                b.BorderBrush = BrushHex(active ? hex : "#233047");
+                b.Background = BrushHex(active ? "#15263B" : "#121A2B");
+                b.Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8");
+            }
+
+            StylePill(BtnLxLsfgOff, st.Multiplier <= 1, "#94A3B8");
+            StylePill(BtnLxLsfgSmooth, st.PresetId == "smooth", "#34D399");
+            StylePill(BtnLxLsfgCrisp, st.PresetId == "crisp", "#34D399");
+            StylePill(BtnLxLsfgVrr3, st.PresetId == "vrr", "#34D399");
+
+            StylePill(BtnLxLsfgFlow50, st.FlowScalePct == 50, "#22D3EE");
+            StylePill(BtnLxLsfgFlow75, st.FlowScalePct == 75, "#22D3EE");
+            StylePill(BtnLxLsfgFlow90, st.FlowScalePct == 90, "#22D3EE");
+            StylePill(BtnLxLsfgFlow100, st.FlowScalePct == 100, "#22D3EE");
+
+            StylePill(BtnLxLsfgPaceVsync, st.PacingMode != "none", "#22D3EE");
+            StylePill(BtnLxLsfgPaceNone, st.PacingMode == "none", "#22D3EE");
+
+            ChkLxLsfgPerf.IsChecked = st.PerformanceMode;
+            ChkLxLsfgFp16.IsChecked = st.AllowFp16;
+            ChkLxLsfgHdr.IsChecked = st.HdrMode;
+        }
+        finally
+        {
+            _updatingLinuxLsfgUi = false;
+        }
+    }
+
+    private void BtnLinuxLsfgPreset_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string pid }) return;
+        var res = _app.Lsfg.ApplyPreset(pid);
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void BtnLinuxLsfgFlow_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string raw } || !int.TryParse(raw, out int pct)) return;
+        var res = _app.Lsfg.UpdateSettings(flowScalePct: pct);
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void BtnLinuxLsfgPacing_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string pm }) return;
+        var res = _app.Lsfg.UpdateSettings(pacingMode: pm, label: pm == "none" ? "LSFG Pacing → None (VRR Low-Latency)" : "LSFG Pacing → VSync (Smooth)");
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void ChkLinuxLsfgOption_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_updatingLinuxLsfgUi) return;
+        var res = _app.Lsfg.UpdateSettings(
+            performanceMode: ChkLxLsfgPerf.IsChecked == true,
+            allowFp16: ChkLxLsfgFp16.IsChecked == true,
+            hdrMode: ChkLxLsfgHdr.IsChecked == true);
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void BtnLinuxLsfgRepair_Click(object? s, RoutedEventArgs e)
+    {
+        var res = _app.Lsfg.RepairAndVerify();
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private async void BtnLinuxLsfgCopy_Click(object? s, RoutedEventArgs e)
+    {
+        try
+        {
+            _app.Lsfg.EnsureWrapperReady();
+            var clip = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clip != null)
+            {
+                await clip.SetTextAsync("~/lsfg %command%");
+                ShowToast("Copied '~/lsfg %command%' (wrapper ~/lsfg verified).");
+            }
+        }
+        catch { }
     }
 
     private async void BtnExportBackup_Click(object? s, RoutedEventArgs e)
@@ -2205,13 +2352,14 @@ public partial class MainWindow : Window
                 pills.Children.Add(btn);
             }
 
-            // Compact Per-Game Fans preset toggle button
+            // Compact Per-Game Extras toggle button (Fans + LSFG)
             string gKey = LinuxPerGameProfileService.GetGameKey(g);
             var ex = _app.PerGameProfiles.GetExtras(g);
             bool exOpen = string.Equals(_expandedGameExtrasKey, gKey, StringComparison.OrdinalIgnoreCase);
-            string exLbl = !string.IsNullOrWhiteSpace(ex.FanPreset)
-                ? char.ToUpper(ex.FanPreset[0]) + ex.FanPreset[1..]
-                : "⚙";
+            var exParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(ex.FanPreset)) exParts.Add(char.ToUpper(ex.FanPreset[0]) + ex.FanPreset[1..]);
+            if (!string.IsNullOrWhiteSpace(ex.LsfgMode)) exParts.Add($"LSFG {ex.LsfgMode.ToUpperInvariant()}");
+            string exLbl = exParts.Count > 0 ? string.Join(" · ", exParts) : "⚙";
             var exBtn = new Button
             {
                 Content = exLbl,
@@ -2223,7 +2371,7 @@ public partial class MainWindow : Window
                 Foreground = BrushHex(ex.HasAnyOverride ? "#22D3EE" : "#94A3B8"),
             };
             exBtn.Classes.Add("ghost");
-            ToolTip.SetTip(exBtn, "Per-game GPU Fan Preset (auto-reverts on exit)");
+            ToolTip.SetTip(exBtn, "Per-game GPU Fan Preset & Lossless Scaling (lsfg-vk)");
             exBtn.Click += (_, _) =>
             {
                 _expandedGameExtrasKey = string.Equals(_expandedGameExtrasKey, gKey, StringComparison.OrdinalIgnoreCase) ? null : gKey;
@@ -2250,6 +2398,7 @@ public partial class MainWindow : Window
 
             if (exOpen)
             {
+                var drawerStack = new StackPanel { Spacing = 6 };
                 var bar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 bar.Children.Add(new TextBlock { Text = "Fans:", FontSize = 11, Foreground = BrushHex("#94A3B8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
                 var capGame = g;
@@ -2269,12 +2418,46 @@ public partial class MainWindow : Window
                     string fId = fp.Id;
                     fb.Click += (_, _) =>
                     {
-                        _app.PerGameProfiles.SetExtras(capGame, new LinuxPerGameExtraSettings { FanPreset = fId, FpsCap = ex.FpsCap });
+                        _app.PerGameProfiles.SetExtras(capGame, new LinuxPerGameExtraSettings { FanPreset = fId, FpsCap = ex.FpsCap, LsfgMode = ex.LsfgMode });
                         RenderGamesList();
                         ShowToast($"{capGame.Name} fan preset saved (auto-applies on launch, reverts on exit).");
                     };
                     bar.Children.Add(fb);
                 }
+                drawerStack.Children.Add(bar);
+
+                if (_app.Lsfg.GetStatus().Installed)
+                {
+                    var lsBar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                    lsBar.Children.Add(new TextBlock { Text = "LSFG:", FontSize = 11, Foreground = BrushHex("#94A3B8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+                    foreach (var lm in new (string Id, string Lbl)[] { ("", "Keep"), ("off", "Off"), ("2x", "2×"), ("3x", "3×"), ("4x", "4×") })
+                    {
+                        bool on = string.Equals(ex.LsfgMode ?? "", lm.Id, StringComparison.OrdinalIgnoreCase);
+                        var lb = new Button
+                        {
+                            Content = lm.Lbl,
+                            Padding = new Thickness(7, 2),
+                            FontSize = 10.5,
+                            Margin = new Thickness(0, 0, 4, 2),
+                            BorderBrush = BrushHex(on ? "#34D399" : "#233047"),
+                            Foreground = BrushHex(on ? "#F8FAFC" : "#94A3B8"),
+                        };
+                        lb.Classes.Add("ghost");
+                        string mId = lm.Id;
+                        lb.Click += (_, _) =>
+                        {
+                            _app.PerGameProfiles.SetExtras(capGame, new LinuxPerGameExtraSettings { FanPreset = ex.FanPreset ?? "", FpsCap = ex.FpsCap, LsfgMode = mId });
+                            int mult = LinuxLsfgService.ParseMultiplier(mId);
+                            var syncRes = _app.Lsfg.SyncPerGameExe(capGame.InstallDir, enable: mult >= 2, multiplier: mult >= 2 ? mult : null);
+                            RenderGamesList();
+                            RefreshLinuxLsfgUi();
+                            ShowToast($"{capGame.Name}: {syncRes.Message}");
+                        };
+                        lsBar.Children.Add(lb);
+                    }
+                    drawerStack.Children.Add(lsBar);
+                }
+
                 cardRoot.Children.Add(new Border
                 {
                     Background = BrushHex("#0D1524"),
@@ -2282,7 +2465,7 @@ public partial class MainWindow : Window
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(8),
                     Padding = new Thickness(10, 6),
-                    Child = bar,
+                    Child = drawerStack,
                 });
             }
 

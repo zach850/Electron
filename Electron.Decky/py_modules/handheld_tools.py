@@ -783,6 +783,11 @@ class HandheldTools:
                 desired = self._build_lsfg_wrapper_script(ver, profile_name, hdr_mode=hdr_mode)
                 if content != desired:
                     need_write = True
+                elif not os.access(wrapper, os.X_OK):
+                    try:
+                        os.chmod(wrapper, 0o755)
+                    except OSError as exc:
+                        return False, f"Cannot chmod +x ~/lsfg: {exc}"
             else:
                 if "exec" not in content:
                     return False, '~/lsfg is missing exec "$@" — refusing to risk game launch.'

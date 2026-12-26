@@ -792,6 +792,83 @@ try
     Assert(b580 == (120, 190, 228, 2850) && a770 == (135, 225, 252, 2400) && a380 == (45, 75, 90, 2250),
         "IntelArcBackend.CalibrateArcTier resolves Battlemage B580 & Alchemist A770/A380 power & clock tiers");
 
+    // =========================================================================
+    // 12. WINDOWS LOSSLESS SCALING (LSFG 3.1) SETTINGS.XML & BASE-CAP ENGINE
+    // =========================================================================
+    Assert(LosslessScalingService.ComputeRecommendedBaseFpsCap(120, 2) == 60 &&
+           LosslessScalingService.ComputeRecommendedBaseFpsCap(144, 2) == 72 &&
+           LosslessScalingService.ComputeRecommendedBaseFpsCap(240, 2) == 118 &&
+           LosslessScalingService.ComputeRecommendedBaseFpsCap(144, 3) == 47,
+        "LosslessScalingService computes VRR-safe base FPS caps cleanly across 120/144/240 Hz");
+
+    string lsXml = Path.Combine(tmpRoot, "LosslessScaling", "Settings.xml");
+    Directory.CreateDirectory(Path.GetDirectoryName(lsXml)!);
+    File.WriteAllText(lsXml,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><Settings><Hotkey>S</Hotkey><MinimizeToTray>false</MinimizeToTray><GameProfiles><Profile><Title>Default</Title><AutoScale>false</AutoScale><AutoScaleDelay>0</AutoScaleDelay><LSFG3Mode1>FIXED</LSFG3Mode1><LSFG3Multiplier>2</LSFG3Multiplier><LSFG3Target>360</LSFG3Target><LSFGFlowScale>100</LSFGFlowScale><LSFGSize>PERFORMANCE</LSFGSize><FrameGeneration>Off</FrameGeneration><GsyncSupport>true</GsyncSupport><HdrSupport>false</HdrSupport><CaptureApi>DXGI</CaptureApi></Profile></GameProfiles></Settings>");
+    var lsSvc = new LosslessScalingService(settingsXmlOverride: lsXml, exePathOverride: lsXml);
+    var ls0 = lsSvc.GetStatus();
+    Assert(ls0.Installed && !ls0.Enabled && ls0.FlowScale == 100 && ls0.PresetId == "off",
+        "LosslessScalingService parses real Lossless Scaling v3.x Settings.xml schema accurately");
+
+    var lsSmooth = lsSvc.ApplyPreset("smooth", monitorHz: 144);
+    var ls1 = lsSvc.GetStatus();
+    Assert(lsSmooth.Ok && File.Exists(lsXml + ".electron.bak") &&
+           ls1.Enabled && ls1.FrameGenType == "LSFG3" && ls1.Mode == "FIXED" &&
+           ls1.Multiplier == 2 && ls1.FlowScale == 75 && ls1.PerformanceMode && ls1.MinimizeToTray && ls1.PresetId == "smooth",
+        "LosslessScalingService Smooth 2x preset writes valid LSFG3 XML, creates one-time .bak & enables tray mode");
+
+    var lsAdapt = lsSvc.ApplyPreset("adaptive", monitorHz: 165);
+    var ls2 = lsSvc.GetStatus();
+    Assert(lsAdapt.Ok && ls2.Mode == "ADAPTIVE" && ls2.AdaptiveTargetFps == 162 && ls2.PresetId == "adaptive",
+        "LosslessScalingService Adaptive preset sets target = MonitorHz - 3 (162 FPS)");
+
+    var lsGame = lsSvc.SyncPerGameProfile("Elden Ring", @"C:\Games\EldenRing\eldenring.exe", "2x", monitorHz: 144);
+    string lsXmlTxt = File.ReadAllText(lsXml);
+    Assert(lsGame.Ok && lsXmlTxt.Contains("eldenring.exe") && lsXmlTxt.Contains("<AutoScale>true</AutoScale>") &&
+           lsXmlTxt.Contains("<Hotkey>S</Hotkey>") && lsSvc.GetStatus().GameProfileCount == 1,
+        "LosslessScalingService clones Default profile into per-game AutoScale profile while preserving user Hotkey");
+
+    var lsRem = lsSvc.SyncPerGameProfile("Elden Ring", @"C:\Games\EldenRing\eldenring.exe", "", monitorHz: 144);
+    Assert(lsRem.Ok && lsSvc.GetStatus().GameProfileCount == 0,
+        "LosslessScalingService cleanly removes per-game profile when reset to Keep");
+
+    // Verify Crisp 2x (DEFAULT quality), VRR 3x (65% Flow), Flow 90%, HDR/G-Sync toggles & DiscoverPrimaryGameExe
+    Assert(lsSvc.ApplyPreset("crisp", monitorHz: 144).Ok && !lsSvc.GetStatus().PerformanceMode && lsSvc.GetStatus().FlowScale == 100 &&
+           File.ReadAllText(lsXml).Contains("<LSFGSize>DEFAULT</LSFGSize>"),
+        "Crisp 2x button writes <LSFGSize>DEFAULT</LSFGSize> & 100% Flow Scale");
+    Assert(lsSvc.ApplyPreset("vrr", monitorHz: 144).Ok && lsSvc.GetStatus().Multiplier == 3 && lsSvc.GetStatus().FlowScale == 65 && lsSvc.GetStatus().PresetId == "vrr",
+        "VRR 3x button writes 3x multiplier & 65% Flow Scale");
+    Assert(lsSvc.UpdateDefaultProfile(flowScale: 90, hdrSupport: true, gsyncSupport: false).Ok &&
+           lsSvc.GetStatus().FlowScale == 90 && lsSvc.GetStatus().HdrSupport && !lsSvc.GetStatus().GsyncSupport,
+        "Flow 90% & HDR/G-Sync toggle buttons persist accurately to Settings.xml");
+    Assert(lsSvc.ApplyPreset("off").Ok && !lsSvc.GetStatus().Enabled && lsSvc.GetStatus().FrameGenType == "Off",
+        "Off button sets <FrameGeneration>Off</FrameGeneration>");
+
+    string fakeUeDir = Path.Combine(tmpRoot, "FakeUEGame");
+    string fakeBinDir = Path.Combine(fakeUeDir, "Binaries", "Win64");
+    Directory.CreateDirectory(fakeBinDir);
+    File.WriteAllBytes(Path.Combine(fakeUeDir, "CrashReportClient.exe"), new byte[4096]);
+    File.WriteAllBytes(Path.Combine(fakeBinDir, "MyGame-Win64-Shipping.exe"), new byte[2048]);
+    string discoveredExe = LosslessScalingService.DiscoverPrimaryGameExe(fakeUeDir, "FakeUEGame");
+    Assert(discoveredExe.EndsWith("MyGame-Win64-Shipping.exe", StringComparison.OrdinalIgnoreCase),
+        $"DiscoverPrimaryGameExe skips CrashReportClient & finds nested Shipping exe ({Path.GetFileName(discoveredExe)})");
+
+    // Verify live detection on this PC if Lossless Scaling is installed & Settings.xml is readable (read-only!)
+    var realLsCheck = new LosslessScalingService();
+    string realExe = realLsCheck.FindExePath();
+    if (!string.IsNullOrEmpty(realExe))
+    {
+        var realSt = realLsCheck.GetStatus();
+        Assert(realSt.Installed && realSt.FlowScale is >= 25 and <= 100,
+            $"Live Lossless Scaling detection verified on this PC ({Path.GetFileName(realExe)}, HasXml={realSt.HasSettingsXml}, Flow={realSt.FlowScale}%, FG={realSt.FrameGenType})");
+    }
+
+    store.Settings.PerGameExtras["eldenring.exe"] = new PerGameExtraSettings { FanPreset = "balanced", FpsCap = 60, LsfgMode = "2x" };
+    store.Save();
+    var lsStoreReload = new SettingsStore(cfgDir);
+    Assert(lsStoreReload.Settings.PerGameExtras.TryGetValue("eldenring.exe", out var lsEx) && lsEx.LsfgMode == "2x" && lsEx.FpsCap == 60,
+        "SettingsStore round-trips PerGameExtraSettings.LsfgMode cleanly");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

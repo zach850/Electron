@@ -1,0 +1,710 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Xml.Linq;
+using ElectronNative.Models;
+using Microsoft.Win32;
+
+namespace ElectronNative.Services;
+
+public sealed class WindowsLsfgStatus
+{
+    public bool Installed { get; init; }
+    public bool IsRunning { get; init; }
+    public string ExePath { get; init; } = "";
+    public string SettingsXmlPath { get; init; } = "";
+    public bool HasSettingsXml { get; init; }
+    public bool Enabled { get; init; }
+    public string FrameGenType { get; init; } = "Off"; // Off | LSFG3 | LSFG2 | LSFG1
+    public string Mode { get; init; } = "FIXED";       // FIXED | ADAPTIVE
+    public int Multiplier { get; init; } = 2;
+    public int AdaptiveTargetFps { get; init; } = 120;
+    public int FlowScale { get; init; } = 75;
+    public bool PerformanceMode { get; init; } = true;
+    public bool GsyncSupport { get; init; } = true;
+    public bool HdrSupport { get; init; }
+    public bool MinimizeToTray { get; init; }
+    public string CaptureApi { get; init; } = "DXGI";
+    public string PresetId { get; init; } = "off";
+    public int GameProfileCount { get; init; }
+}
+
+/// <summary>
+/// Native, zero-injection Windows integration for the official Steam Lossless Scaling app.
+/// Reads and atomically updates %LocalAppData%\Lossless Scaling\Settings.xml (matching the exact
+/// Lossless Scaling v3.x XmlSerializer schema), manages per-game AutoScale profiles, computes
+/// optimal VRR/fixed base FPS caps, and launches Lossless Scaling silently minimized to tray.
+/// </summary>
+public sealed class LosslessScalingService
+{
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private const int SW_RESTORE = 9;
+
+    private static readonly HashSet<string> IgnoredExeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "unins000.exe", "uninstall.exe", "crashreporter.exe", "crashreportclient.exe",
+        "ue4prereqsetup_x64.exe", "ueprereqsetup_x64.exe", "vc_redist.x64.exe",
+        "dxsetup.exe", "dotnetfx35.exe", "easyanticheat_eos_setup.exe", "unitycrashhandler64.exe",
+    };
+
+    private readonly string _settingsXmlPath;
+    private string? _cachedExePath;
+
+    public LosslessScalingService(string? settingsXmlOverride = null, string? exePathOverride = null)
+    {
+        _settingsXmlPath = !string.IsNullOrWhiteSpace(settingsXmlOverride)
+            ? settingsXmlOverride
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Lossless Scaling",
+                "Settings.xml");
+        if (!string.IsNullOrWhiteSpace(exePathOverride))
+            _cachedExePath = exePathOverride;
+    }
+
+    public string SettingsXmlPath => _settingsXmlPath;
+
+    public string FindExePath()
+    {
+        if (!string.IsNullOrWhiteSpace(_cachedExePath) && File.Exists(_cachedExePath))
+            return _cachedExePath;
+
+        var candidates = new List<string>();
+        try
+        {
+            string? steamPath =
+                Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null)?.ToString() ??
+                Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", null)?.ToString();
+            if (!string.IsNullOrWhiteSpace(steamPath))
+            {
+                string norm = steamPath.Replace('/', '\\');
+                candidates.Add(Path.Combine(norm, "steamapps", "common", "Lossless Scaling", "LosslessScaling.exe"));
+                string vdf = Path.Combine(norm, "steamapps", "libraryfolders.vdf");
+                if (File.Exists(vdf))
+                {
+                    string txt = File.ReadAllText(vdf);
+                    foreach (Match m in Regex.Matches(txt, "\"path\"\\s+\"([^\"]+)\""))
+                    {
+                        string lib = m.Groups[1].Value.Replace("\\\\", "\\");
+                        candidates.Add(Path.Combine(lib, "steamapps", "common", "Lossless Scaling", "LosslessScaling.exe"));
+                    }
+                }
+            }
+        }
+        catch { }
+
+        candidates.Add(@"C:\Program Files (x86)\Steam\steamapps\common\Lossless Scaling\LosslessScaling.exe");
+        candidates.Add(@"C:\Program Files\Steam\steamapps\common\Lossless Scaling\LosslessScaling.exe");
+        candidates.Add(@"D:\SteamLibrary\steamapps\common\Lossless Scaling\LosslessScaling.exe");
+        candidates.Add(@"E:\SteamLibrary\steamapps\common\Lossless Scaling\LosslessScaling.exe");
+
+        foreach (string c in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (File.Exists(c))
+                {
+                    _cachedExePath = c;
+                    return c;
+                }
+            }
+            catch { }
+        }
+        return "";
+    }
+
+    public static bool IsProcessRunning()
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName("LosslessScaling");
+            bool any = procs.Length > 0;
+            foreach (var p in procs) { try { p.Dispose(); } catch { } }
+            return any;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Computes the ideal base FPS cap for fixed LSFG multiplication on a given monitor refresh rate.
+    /// Leaves VRR headroom (Hz - 3) and ensures the base framerate stays comfortable (>= 40 FPS).
+    /// </summary>
+    public static int ComputeRecommendedBaseFpsCap(int monitorHz, int multiplier)
+    {
+        int hz = Math.Clamp(monitorHz > 0 ? monitorHz : 120, 60, 500);
+        int mult = Math.Clamp(multiplier, 2, 4);
+        int targetOut = Math.Max(60, hz - 3);
+        int rawBase = targetOut / mult;
+        // Snap cleanly to common silky-smooth pacing targets when very close (e.g. 58..61 -> 60)
+        if (rawBase is >= 58 and <= 61 && mult * 60 <= hz) return 60;
+        if (rawBase is >= 70 and <= 73 && mult * 72 <= hz) return 72;
+        return Math.Clamp(rawBase, 40, 180);
+    }
+
+    public static int ParseMultiplier(string? lsfgMode) => (lsfgMode ?? "").Trim().ToLowerInvariant() switch
+    {
+        "2x" => 2,
+        "3x" => 3,
+        "4x" => 4,
+        _ => 0,
+    };
+
+    public static bool IsActiveMode(string? lsfgMode)
+    {
+        string m = (lsfgMode ?? "").Trim().ToLowerInvariant();
+        return m is "2x" or "3x" or "4x" or "adaptive";
+    }
+
+    /// <summary>
+    /// Resolves the best full .exe path inside a game's install directory (preferring exact hint,
+    /// then *Shipping*.exe, then largest non-redist .exe) so Lossless Scaling's AutoScale filter always hits.
+    /// </summary>
+    public static string DiscoverPrimaryGameExe(string? installDir, string? hintExeOrName)
+    {
+        string hint = (hintExeOrName ?? "").Trim();
+        if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
+        {
+            if (hint.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                string direct = Path.Combine(installDir, hint);
+                if (File.Exists(direct)) return direct;
+                try
+                {
+                    var exact = Directory.EnumerateFiles(installDir, hint, SearchOption.AllDirectories).FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(exact)) return exact;
+                }
+                catch { }
+            }
+
+            try
+            {
+                var exes = new List<FileInfo>();
+                void Scan(string dir, int depth)
+                {
+                    if (depth > 3) return;
+                    foreach (var f in Directory.EnumerateFiles(dir, "*.exe"))
+                    {
+                        string fn = Path.GetFileName(f);
+                        if (IgnoredExeNames.Contains(fn)) continue;
+                        try { exes.Add(new FileInfo(f)); } catch { }
+                    }
+                    if (depth < 3)
+                    {
+                        foreach (var sub in Directory.EnumerateDirectories(dir))
+                        {
+                            string sn = Path.GetFileName(sub);
+                            if (sn.Equals("_CommonRedist", StringComparison.OrdinalIgnoreCase) ||
+                                sn.Equals("Redist", StringComparison.OrdinalIgnoreCase)) continue;
+                            Scan(sub, depth + 1);
+                        }
+                    }
+                }
+                Scan(installDir, 0);
+                var best = exes
+                    .OrderByDescending(f => f.Name.Contains("Shipping", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenByDescending(f => f.Length)
+                    .FirstOrDefault();
+                if (best != null) return best.FullName;
+            }
+            catch { }
+        }
+        return hint;
+    }
+
+    public WindowsLsfgStatus GetStatus()
+    {
+        string exe = FindExePath();
+        bool hasXml = File.Exists(_settingsXmlPath);
+        bool installed = !string.IsNullOrEmpty(exe) || hasXml;
+        bool running = installed && IsProcessRunning();
+
+        if (!installed)
+        {
+            return new WindowsLsfgStatus
+            {
+                Installed = false,
+                IsRunning = false,
+                SettingsXmlPath = _settingsXmlPath,
+            };
+        }
+
+        string fg = "Off";
+        string mode = "FIXED";
+        int mult = 2;
+        int target = Math.Max(60, NvidiaDrsService.GetMonitorMaxHz() - 3);
+        int flow = 75;
+        bool perf = true;
+        bool gsync = true;
+        bool hdr = false;
+        bool minTray = false;
+        string capApi = "DXGI";
+        int customCount = 0;
+
+        if (hasXml)
+        {
+            try
+            {
+                var doc = XDocument.Load(_settingsXmlPath);
+                var root = doc.Root;
+                if (root != null)
+                {
+                    minTray = ReadBool(root, "MinimizeToTray", false);
+                    var profiles = root.Element("GameProfiles")?.Elements("Profile").ToList() ?? new List<XElement>();
+                    customCount = profiles.Count(p => !string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+                    var def = profiles.FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase))
+                              ?? profiles.FirstOrDefault();
+                    if (def != null)
+                    {
+                        fg = ReadStr(def, "FrameGeneration", "Off");
+                        mode = ReadStr(def, "LSFG3Mode1", "FIXED").ToUpperInvariant();
+                        mult = Math.Clamp(ReadInt(def, "LSFG3Multiplier", 2), 2, 4);
+                        target = Math.Clamp(ReadInt(def, "LSFG3Target", target), 30, 500);
+                        flow = Math.Clamp(ReadInt(def, "LSFGFlowScale", 75), 25, 100);
+                        perf = string.Equals(ReadStr(def, "LSFGSize", "PERFORMANCE"), "PERFORMANCE", StringComparison.OrdinalIgnoreCase);
+                        gsync = ReadBool(def, "GsyncSupport", true);
+                        hdr = ReadBool(def, "HdrSupport", false);
+                        capApi = ReadStr(def, "CaptureApi", "DXGI");
+                    }
+                }
+            }
+            catch { }
+        }
+
+        bool enabled = !string.Equals(fg, "Off", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(fg);
+        string preset = !enabled ? "off"
+            : mode == "ADAPTIVE" ? "adaptive"
+            : (mult == 2 && flow == 75 && perf) ? "smooth"
+            : (mult == 2 && flow == 100 && !perf) ? "crisp"
+            : (mult == 3 && flow == 65 && perf) ? "vrr"
+            : "custom";
+
+        return new WindowsLsfgStatus
+        {
+            Installed = true,
+            IsRunning = running,
+            ExePath = exe,
+            SettingsXmlPath = _settingsXmlPath,
+            HasSettingsXml = hasXml,
+            Enabled = enabled,
+            FrameGenType = fg,
+            Mode = mode,
+            Multiplier = mult,
+            AdaptiveTargetFps = target,
+            FlowScale = flow,
+            PerformanceMode = perf,
+            GsyncSupport = gsync,
+            HdrSupport = hdr,
+            MinimizeToTray = minTray,
+            CaptureApi = capApi,
+            PresetId = preset,
+            GameProfileCount = customCount,
+        };
+    }
+
+    public (bool Ok, string Message) ApplyPreset(string presetId, int monitorHz = 0, bool reloadIfRunning = false)
+    {
+        int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
+        int adaptiveTarget = Math.Max(60, hz - 3);
+        string pid = (presetId ?? "").Trim().ToLowerInvariant();
+        return pid switch
+        {
+            "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, label: "LSFG Off"),
+            "smooth" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "Smooth 2× (75% · Perf · G-Sync)"),
+            "crisp" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "Crisp 2× (100% · Quality · G-Sync)"),
+            "vrr" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "VRR 3× (65% · Perf · G-Sync)"),
+            "adaptive" => UpdateDefaultProfile(enabled: true, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"Adaptive ({adaptiveTarget} FPS target)"),
+            _ => (false, $"Unknown LSFG preset: {presetId}"),
+        };
+    }
+
+    public (bool Ok, string Message) UpdateDefaultProfile(
+        bool? enabled = null,
+        string? mode = null,
+        int? multiplier = null,
+        int? adaptiveTargetFps = null,
+        int? flowScale = null,
+        bool? performanceMode = null,
+        bool? gsyncSupport = null,
+        bool? hdrSupport = null,
+        bool? minimizeToTray = null,
+        bool reloadIfRunning = false,
+        string? label = null)
+    {
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            if (minimizeToTray.HasValue)
+            {
+                SetElement(root, "MinimizeToTray", minimizeToTray.Value ? "true" : "false");
+                SetElement(root, "CloseToTray", minimizeToTray.Value ? "true" : "false");
+            }
+
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            var def = profilesEl.Elements("Profile")
+                .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+            if (def == null)
+            {
+                def = CreateDefaultProfileElement();
+                profilesEl.AddFirst(def);
+            }
+
+            ApplyFieldsToProfile(def, enabled, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+
+            return (true, $"{label ?? "Lossless Scaling updated"}{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to update Lossless Scaling Settings.xml: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Creates, updates, or removes an AutoScale per-game Profile inside Lossless Scaling's Settings.xml.
+    /// Clones the user's Default profile so GPU, CaptureApi, Cursor &amp; Display settings stay intact.
+    /// </summary>
+    public (bool Ok, string Message) SyncPerGameProfile(
+        string gameTitle,
+        string exePathOrName,
+        string lsfgMode,
+        int? flowScale = null,
+        bool? performanceMode = null,
+        int monitorHz = 0,
+        bool reloadIfRunning = false)
+    {
+        if (string.IsNullOrWhiteSpace(gameTitle) || string.IsNullOrWhiteSpace(exePathOrName))
+            return (false, "Missing game title or executable path.");
+
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+
+            var def = profilesEl.Elements("Profile")
+                .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+            if (def == null)
+            {
+                def = CreateDefaultProfileElement();
+                profilesEl.AddFirst(def);
+            }
+
+            string targetExeName = Path.GetFileName(exePathOrName);
+            var existing = profilesEl.Elements("Profile").FirstOrDefault(p =>
+            {
+                string t = ReadStr(p, "Title", "");
+                if (string.Equals(t, "Default", StringComparison.OrdinalIgnoreCase)) return false;
+                string pathVal = ReadStr(p, "Path", "");
+                if (!string.IsNullOrWhiteSpace(pathVal) &&
+                    (string.Equals(pathVal, exePathOrName, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(Path.GetFileName(pathVal), targetExeName, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+                return string.Equals(t, gameTitle, StringComparison.OrdinalIgnoreCase);
+            });
+
+            string modeNorm = (lsfgMode ?? "").Trim().ToLowerInvariant();
+            if (!IsActiveMode(modeNorm))
+            {
+                if (existing != null)
+                {
+                    if (modeNorm == "off")
+                    {
+                        SetElement(existing, "AutoScale", "false");
+                        SetElement(existing, "FrameGeneration", "Off");
+                    }
+                    else
+                    {
+                        existing.Remove();
+                    }
+                    SaveDocumentAtomically(doc);
+                    if (reloadIfRunning && IsProcessRunning())
+                        ReloadMinimized();
+                }
+                return (true, $"LSFG AutoScale disabled for {gameTitle}");
+            }
+
+            // Ensure MinimizeToTray so background launches never steal focus from the game!
+            SetElement(root, "MinimizeToTray", "true");
+            SetElement(root, "CloseToTray", "true");
+
+            var prof = existing ?? new XElement(def);
+            if (existing == null)
+                profilesEl.Add(prof);
+
+            SetElement(prof, "Title", gameTitle);
+            SetElement(prof, "Path", exePathOrName);
+            SetElement(prof, "AutoScale", "true");
+            SetElement(prof, "AutoScaleDelay", "3");
+
+            int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
+            bool adaptive = modeNorm == "adaptive";
+            int mult = ParseMultiplier(modeNorm);
+            if (mult < 2) mult = 2;
+
+            ApplyFieldsToProfile(
+                prof,
+                enabled: true,
+                mode: adaptive ? "ADAPTIVE" : "FIXED",
+                multiplier: adaptive ? null : mult,
+                adaptiveTargetFps: adaptive ? Math.Max(60, hz - 3) : null,
+                flowScale: flowScale,
+                performanceMode: performanceMode,
+                gsyncSupport: true,
+                hdrSupport: null);
+
+            SaveDocumentAtomically(doc);
+
+            if (reloadIfRunning && IsProcessRunning())
+                ReloadMinimized();
+
+            string desc = adaptive ? $"Adaptive ({Math.Max(60, hz - 3)} FPS)" : $"{mult}× Fixed";
+            return (true, $"LSFG {desc} AutoScale synced for {gameTitle}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to sync Lossless Scaling profile: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) EnsureRunningMinimized()
+    {
+        if (IsProcessRunning())
+            return (true, "Lossless Scaling is already running.");
+        return LaunchApp(minimized: true);
+    }
+
+    public (bool Ok, string Message) LaunchApp(bool minimized = false)
+    {
+        string exe = FindExePath();
+        if (string.IsNullOrEmpty(exe))
+            return (false, "LosslessScaling.exe not found — install Lossless Scaling on Steam.");
+
+        try
+        {
+            if (!minimized && IsProcessRunning())
+            {
+                // If already running with a visible/minimized window handle, restore & bring to front cleanly.
+                bool restored = false;
+                var procs = Process.GetProcessesByName("LosslessScaling");
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero)
+                        {
+                            ShowWindow(p.MainWindowHandle, SW_RESTORE);
+                            SetForegroundWindow(p.MainWindowHandle);
+                            restored = true;
+                        }
+                    }
+                    catch { }
+                    finally { try { p.Dispose(); } catch { } }
+                }
+                if (restored)
+                    return (true, "Lossless Scaling brought to front.");
+                // Hidden in tray (hWnd == 0): restart visibly so Open App always shows the GUI
+                KillRunningInstances();
+            }
+
+            if (minimized)
+            {
+                // Make sure MinimizeToTray is enabled so it sits quietly in tray
+                try
+                {
+                    if (File.Exists(_settingsXmlPath))
+                    {
+                        var doc = XDocument.Load(_settingsXmlPath);
+                        if (doc.Root != null && !ReadBool(doc.Root, "MinimizeToTray", false))
+                        {
+                            SetElement(doc.Root, "MinimizeToTray", "true");
+                            SetElement(doc.Root, "CloseToTray", "true");
+                            SaveDocumentAtomically(doc);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
+                UseShellExecute = true,
+                WindowStyle = minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal,
+            };
+            Process.Start(psi);
+            WaitForRunningState(wantRunning: true, timeoutMs: 1200);
+            return (true, minimized ? "Lossless Scaling launched minimized in tray." : "Lossless Scaling opened.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not start Lossless Scaling: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) ReloadMinimized()
+    {
+        try
+        {
+            KillRunningInstances();
+            return LaunchApp(minimized: true);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Reload failed: {ex.Message}");
+        }
+    }
+
+    private static void KillRunningInstances()
+    {
+        var procs = Process.GetProcessesByName("LosslessScaling");
+        foreach (var p in procs)
+        {
+            try
+            {
+                // Kill directly instead of CloseMainWindow so Lossless Scaling does NOT overwrite our newly saved Settings.xml on exit!
+                p.Kill(entireProcessTree: false);
+                p.WaitForExit(1500);
+            }
+            catch { }
+            finally { try { p.Dispose(); } catch { } }
+        }
+    }
+
+    private static void WaitForRunningState(bool wantRunning, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (IsProcessRunning() == wantRunning) return;
+            Thread.Sleep(50);
+        }
+    }
+
+    private XDocument LoadOrCreateDocument()
+    {
+        if (File.Exists(_settingsXmlPath))
+        {
+            try
+            {
+                var doc = XDocument.Load(_settingsXmlPath);
+                if (doc.Root != null) return doc;
+            }
+            catch { }
+        }
+        return new XDocument(
+            new XDeclaration("1.0", "utf-8", null),
+            new XElement("Settings",
+                new XElement("MinimizeToTray", "true"),
+                new XElement("CloseToTray", "true"),
+                new XElement("GameProfiles", CreateDefaultProfileElement())));
+    }
+
+    private static XElement CreateDefaultProfileElement() => new("Profile",
+        new XElement("Title", "Default"),
+        new XElement("AutoScale", "false"),
+        new XElement("AutoScaleDelay", "0"),
+        new XElement("ScalingMode", "Auto"),
+        new XElement("ScalingFitMode", "AspectRatio"),
+        new XElement("ScalingType", "Off"),
+        new XElement("LSFG3Mode1", "FIXED"),
+        new XElement("LSFG3Multiplier", "2"),
+        new XElement("LSFG3Target", "120"),
+        new XElement("LSFGFlowScale", "75"),
+        new XElement("LSFGSize", "PERFORMANCE"),
+        new XElement("FrameGeneration", "Off"),
+        new XElement("SyncMode", "OFF"),
+        new XElement("MaxFrameLatency", "2"),
+        new XElement("GsyncSupport", "true"),
+        new XElement("HdrSupport", "false"),
+        new XElement("DrawFps", "false"),
+        new XElement("CaptureApi", "DXGI"),
+        new XElement("QueueTarget", "1"));
+
+    private static void ApplyFieldsToProfile(
+        XElement prof,
+        bool? enabled,
+        string? mode,
+        int? multiplier,
+        int? adaptiveTargetFps,
+        int? flowScale,
+        bool? performanceMode,
+        bool? gsyncSupport,
+        bool? hdrSupport)
+    {
+        if (enabled.HasValue)
+            SetElement(prof, "FrameGeneration", enabled.Value ? "LSFG3" : "Off");
+        if (!string.IsNullOrWhiteSpace(mode))
+        {
+            string m = mode.Trim().ToUpperInvariant();
+            if (m is "FIXED" or "ADAPTIVE")
+                SetElement(prof, "LSFG3Mode1", m);
+        }
+        if (multiplier.HasValue)
+            SetElement(prof, "LSFG3Multiplier", Math.Clamp(multiplier.Value, 2, 4).ToString());
+        if (adaptiveTargetFps.HasValue)
+            SetElement(prof, "LSFG3Target", Math.Clamp(adaptiveTargetFps.Value, 30, 500).ToString());
+        if (flowScale.HasValue)
+            SetElement(prof, "LSFGFlowScale", Math.Clamp(flowScale.Value, 25, 100).ToString());
+        if (performanceMode.HasValue)
+            SetElement(prof, "LSFGSize", performanceMode.Value ? "PERFORMANCE" : "DEFAULT");
+        if (gsyncSupport.HasValue)
+            SetElement(prof, "GsyncSupport", gsyncSupport.Value ? "true" : "false");
+        if (hdrSupport.HasValue)
+            SetElement(prof, "HdrSupport", hdrSupport.Value ? "true" : "false");
+    }
+
+    private void SaveDocumentAtomically(XDocument doc)
+    {
+        string? dir = Path.GetDirectoryName(_settingsXmlPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        // One-time safety backup of the user's original Lossless Scaling Settings.xml
+        string bakPath = _settingsXmlPath + ".electron.bak";
+        if (File.Exists(_settingsXmlPath) && !File.Exists(bakPath))
+        {
+            try { File.Copy(_settingsXmlPath, bakPath, overwrite: false); } catch { }
+        }
+
+        string tmpPath = _settingsXmlPath + ".electron.tmp";
+        doc.Save(tmpPath);
+        File.Move(tmpPath, _settingsXmlPath, overwrite: true);
+    }
+
+    private static string ReadStr(XElement parent, string name, string fallback) =>
+        parent.Element(name)?.Value?.Trim() is { Length: > 0 } v ? v : fallback;
+
+    private static bool ReadBool(XElement parent, string name, bool fallback) =>
+        bool.TryParse(parent.Element(name)?.Value?.Trim(), out bool b) ? b : fallback;
+
+    private static int ReadInt(XElement parent, string name, int fallback) =>
+        int.TryParse(parent.Element(name)?.Value?.Trim(), out int n) ? n : fallback;
+
+    private static void SetElement(XElement parent, string name, string value)
+    {
+        var el = parent.Element(name);
+        if (el != null) el.Value = value;
+        else parent.Add(new XElement(name, value));
+    }
+}

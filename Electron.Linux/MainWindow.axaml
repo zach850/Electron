@@ -744,6 +744,56 @@
               </DockPanel>
             </Border>
 
+            <!-- Lossless Scaling Frame Generation (lsfg-vk v1 & v2 — Live Hot-Reload + Auto active_in) -->
+            <Border x:Name="LinuxLsfgCard" Classes="card" BorderBrush="#193A48">
+              <StackPanel Spacing="10">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Border x:Name="BadgeLinuxLsfgStatus" Background="#121E33" BorderBrush="#233047" BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                      <TextBlock x:Name="TxtLinuxLsfgStatus" Text="Checking..." FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                    </Border>
+                    <Button x:Name="BtnLinuxLsfgRepair" Content="Verify &amp; Fix" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgRepair_Click"/>
+                    <Button x:Name="BtnLinuxLsfgCopy" Content="Copy ~/lsfg" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgCopy_Click" ToolTip.Tip="Copy '~/lsfg %command%' for Steam Launch Options"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock x:Name="TxtLinuxLsfgTitle" Text="Lossless Scaling Frame Generation (lsfg-vk)" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                    <TextBlock x:Name="TxtLinuxLsfgSub" Text="Live hot-reload conf.toml &amp; automatic per-game .exe activation (NVIDIA, AMD &amp; Intel)." FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
+                  </StackPanel>
+                </DockPanel>
+
+                <StackPanel x:Name="LinuxLsfgControlsPanel" Spacing="10">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                      <TextBlock Text="Flow:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                      <Button x:Name="BtnLxLsfgFlow50" Content="50%" Classes="ghost" Padding="8,3" FontSize="11" Tag="50" Click="BtnLinuxLsfgFlow_Click"/>
+                      <Button x:Name="BtnLxLsfgFlow75" Content="75%" Classes="ghost" Padding="8,3" FontSize="11" Tag="75" Click="BtnLinuxLsfgFlow_Click"/>
+                      <Button x:Name="BtnLxLsfgFlow90" Content="90%" Classes="ghost" Padding="8,3" FontSize="11" Tag="90" Click="BtnLinuxLsfgFlow_Click"/>
+                      <Button x:Name="BtnLxLsfgFlow100" Content="100%" Classes="ghost" Padding="8,3" FontSize="11" Tag="100" Click="BtnLinuxLsfgFlow_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                      <Button x:Name="BtnLxLsfgOff" Content="Off" Classes="ghost" Padding="10,4" FontSize="11.5" Tag="off" Click="BtnLinuxLsfgPreset_Click"/>
+                      <Button x:Name="BtnLxLsfgSmooth" Content="Smooth 2×" Classes="ghost" Padding="10,4" FontSize="11.5" Tag="smooth" Click="BtnLinuxLsfgPreset_Click" ToolTip.Tip="2× · 75% Flow · Perf · VSync · FP16"/>
+                      <Button x:Name="BtnLxLsfgCrisp" Content="Crisp 2×" Classes="ghost" Padding="10,4" FontSize="11.5" Tag="crisp" Click="BtnLinuxLsfgPreset_Click" ToolTip.Tip="2× · 90% Flow · Quality · VSync · FP16"/>
+                      <Button x:Name="BtnLxLsfgVrr3" Content="VRR 3×" Classes="ghost" Padding="10,4" FontSize="11.5" Tag="vrr" Click="BtnLinuxLsfgPreset_Click" ToolTip.Tip="3× · 65% Flow · Perf · Pacing None (VRR) · FP16"/>
+                    </StackPanel>
+                  </DockPanel>
+
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                      <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,4,0"/>
+                      <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="8,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
+                      <Button x:Name="BtnLxLsfgPaceNone" Content="VRR Low-Lat" Classes="ghost" Padding="8,3" FontSize="11" Tag="none" Click="BtnLinuxLsfgPacing_Click"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                      <CheckBox x:Name="ChkLxLsfgPerf" Content="Performance Mode" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                      <CheckBox x:Name="ChkLxLsfgFp16" Content="FP16" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                      <CheckBox x:Name="ChkLxLsfgHdr" Content="HDR" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                    </StackPanel>
+                  </DockPanel>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
             <!-- Crash Guard v2: Silent Crash 1-Click Step-Back Banner -->
             <Border x:Name="SilentCrashBanner" IsVisible="False" Background="#271B09" BorderBrush="#D97706" BorderThickness="1" CornerRadius="10" Padding="14,10">
               <DockPanel>

@@ -1,0 +1,849 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ElectronLinux.Services;
+
+public sealed class LinuxLsfgStatus
+{
+    public bool Installed { get; init; }
+    public int Version { get; init; } // 1 or 2
+    public bool LibFound { get; init; }
+    public bool LayerFound { get; init; }
+    public bool DllFound { get; init; }
+    public bool WrapperReady { get; init; }
+    public bool ConfVersionMismatch { get; init; }
+    public bool ActiveInGame { get; init; }
+    public string ProfileName { get; init; } = "electron-lsfg";
+    public int Multiplier { get; init; } = 1;
+    public int FlowScalePct { get; init; } = 75;
+    public bool PerformanceMode { get; init; } = true;
+    public bool AllowFp16 { get; init; } = true;
+    public string PacingMode { get; init; } = "vsync"; // vsync | none
+    public bool HdrMode { get; init; }
+    public bool OverridePresentMode { get; init; } = true;
+    public bool PreserveSwapchain { get; init; }
+    public string PresetId { get; init; } = "off";
+    public int RegisteredGameCount { get; init; }
+    public List<string> Issues { get; init; } = new();
+}
+
+/// <summary>
+/// Native desktop &amp; handheld Linux lsfg-vk (v1 &amp; v2) engine for Electron.Linux.
+/// Manages ~/.config/lsfg-vk/conf.toml losslessly (preserving custom keys like model="lsfg-4.0"),
+/// writes ~/lsfg with LSFGVK_PROFILE + LSFGVK_CONFIG + DXVK_HDR sync, auto-registers per-game
+/// executables in active_in so Steam/Proton games activate automatically with zero launch-option edits,
+/// detects live liblsfg-vk.so hooks via /proc/&lt;pid&gt;/maps, and repairs broken setups in 1 click.
+/// </summary>
+public sealed class LinuxLsfgService
+{
+    private readonly string _userHome;
+    private readonly string _confPath;
+    private readonly string _procRoot;
+    private readonly List<string> _libDirs;
+    private string _cachedDll = "";
+
+    private static readonly HashSet<string> IgnoredExeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "unins000.exe", "uninstall.exe", "crashreporter.exe", "crashreportclient.exe",
+        "ue4prereqsetup_x64.exe", "ueprereqsetup_x64.exe", "vc_redist.x64.exe",
+        "dxsetup.exe", "dotnetfx35.exe", "easyanticheat_eos_setup.exe", "unitycrashhandler64.exe",
+    };
+
+    public LinuxLsfgService(
+        string? userHomeOverride = null,
+        string? confPathOverride = null,
+        string? procRootOverride = null,
+        IEnumerable<string>? libDirsOverride = null)
+    {
+        _userHome = !string.IsNullOrWhiteSpace(userHomeOverride)
+            ? userHomeOverride
+            : LinuxEnvironment.GetUserHome();
+        _confPath = !string.IsNullOrWhiteSpace(confPathOverride)
+            ? confPathOverride
+            : Path.Combine(_userHome, ".config", "lsfg-vk", "conf.toml");
+        _procRoot = !string.IsNullOrWhiteSpace(procRootOverride) ? procRootOverride : "/proc";
+        _libDirs = libDirsOverride != null
+            ? libDirsOverride.ToList()
+            : new List<string>
+            {
+                Path.Combine(_userHome, ".local", "lib"),
+                "/usr/lib64",
+                "/usr/lib",
+                "/usr/lib/x86_64-linux-gnu",
+            };
+    }
+
+    public string ConfPath => _confPath;
+    public string WrapperPath => Path.Combine(_userHome, "lsfg");
+
+    public static int ParseMultiplier(string? lsfgMode) => (lsfgMode ?? "").Trim().ToLowerInvariant() switch
+    {
+        "off" or "1x" => 1,
+        "2x" => 2,
+        "3x" => 3,
+        "4x" => 4,
+        _ => 0,
+    };
+
+    private string? FindLib()
+    {
+        foreach (var d in _libDirs)
+        {
+            string p = Path.Combine(d, "liblsfg-vk.so");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    private string? FindLayer()
+    {
+        string[] paths =
+        {
+            "/usr/share/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json",
+            Path.Combine(_userHome, ".local", "share", "vulkan", "implicit_layer.d", "VkLayer_LS_frame_generation.json"),
+            "/etc/vulkan/implicit_layer.d/VkLayer_LS_frame_generation.json",
+        };
+        return paths.FirstOrDefault(File.Exists);
+    }
+
+    private int DetectVersion()
+    {
+        if (File.Exists(Path.Combine(_userHome, ".local", "bin", "lsfg-vk-cli")) || File.Exists("/usr/bin/lsfg-vk-cli"))
+            return 2;
+        string? lib = FindLib();
+        if (lib != null)
+        {
+            try
+            {
+                byte[] blob = File.ReadAllBytes(lib);
+                string ascii = Encoding.Latin1.GetString(blob);
+                if (ascii.Contains("expected 1", StringComparison.Ordinal)) return 1;
+                if (ascii.Contains("expected 2", StringComparison.Ordinal) || ascii.Contains("[[profile]]", StringComparison.Ordinal)) return 2;
+            }
+            catch { }
+        }
+        if (File.Exists(_confPath))
+        {
+            try
+            {
+                string txt = File.ReadAllText(_confPath);
+                var m = Regex.Match(txt, @"^\s*version\s*=\s*([12])\b", RegexOptions.Multiline);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int fv)) return fv;
+            }
+            catch { }
+        }
+        return 2;
+    }
+
+    private string FindLosslessDll()
+    {
+        if (!string.IsNullOrEmpty(_cachedDll) && File.Exists(_cachedDll))
+            return _cachedDll;
+
+        var saDirs = new List<string>();
+        string[] roots =
+        {
+            Path.Combine(_userHome, ".local", "share", "Steam"),
+            Path.Combine(_userHome, ".steam", "steam"),
+            Path.Combine(_userHome, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
+        };
+        foreach (var r in roots)
+        {
+            string sa = Path.Combine(r, "steamapps");
+            if (Directory.Exists(sa)) saDirs.Add(sa);
+            string vdf = Path.Combine(sa, "libraryfolders.vdf");
+            if (File.Exists(vdf))
+            {
+                try
+                {
+                    foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                    {
+                        string lib = m.Groups[1].Value.Replace("\\\\", "/");
+                        string libSa = Path.Combine(lib, "steamapps");
+                        if (Directory.Exists(libSa)) saDirs.Add(libSa);
+                    }
+                }
+                catch { }
+            }
+        }
+        foreach (var mountBase in new[] { "/run/media", "/var/mnt" })
+        {
+            if (!Directory.Exists(mountBase)) continue;
+            try
+            {
+                foreach (var d1 in Directory.GetDirectories(mountBase))
+                {
+                    string sa1 = Path.Combine(d1, "steamapps");
+                    if (Directory.Exists(sa1)) saDirs.Add(sa1);
+                    foreach (var d2 in Directory.GetDirectories(d1))
+                    {
+                        string sa2 = Path.Combine(d2, "steamapps");
+                        if (Directory.Exists(sa2)) saDirs.Add(sa2);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        foreach (var sa in saDirs.Distinct(StringComparer.Ordinal))
+        {
+            string cand = Path.Combine(sa, "common", "Lossless Scaling", "Lossless.dll");
+            if (File.Exists(cand))
+            {
+                _cachedDll = cand;
+                return cand;
+            }
+        }
+        return "";
+    }
+
+    private (bool Exists, bool Managed, bool HasProfileVar, string ProfileName) InspectWrapper()
+    {
+        if (!File.Exists(WrapperPath)) return (false, false, false, "");
+        try
+        {
+            string txt = File.ReadAllText(WrapperPath);
+            bool managed = txt.Contains("# Managed by Electron", StringComparison.Ordinal);
+            var m2 = Regex.Match(txt, "LSFGVK_PROFILE=[\"']?(?:\\$\\{LSFGVK_PROFILE:-)?([^\"'\\s}]+)");
+            var m1 = Regex.Match(txt, "LSFG_PROCESS=[\"']?(?:\\$\\{LSFG_PROCESS:-)?([^\"'\\s}]+)");
+            if (m2.Success) return (true, managed, true, m2.Groups[1].Value.Trim());
+            if (m1.Success) return (true, managed, true, m1.Groups[1].Value.Trim());
+            return (true, managed, false, "");
+        }
+        catch
+        {
+            return (true, false, false, "");
+        }
+    }
+
+    private string ResolveProfileName()
+    {
+        var w = InspectWrapper();
+        if (!string.IsNullOrWhiteSpace(w.ProfileName)) return w.ProfileName;
+        return "decky-lsfg-vk";
+    }
+
+    public bool IsHookedInAnyRunningGame()
+    {
+        if (!Directory.Exists(_procRoot)) return false;
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(_procRoot))
+            {
+                string name = Path.GetFileName(dir);
+                if (name.Length == 0 || !char.IsDigit(name[0])) continue;
+                string maps = Path.Combine(dir, "maps");
+                if (!File.Exists(maps)) continue;
+                try
+                {
+                    using var sr = new StreamReader(maps);
+                    string? line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        if (line.Contains("liblsfg-vk.so", StringComparison.Ordinal))
+                            return true;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>
+    /// Best-effort discovery of a game's primary Windows .exe inside its Steam/Heroic install directory
+    /// so lsfg-vk v2 can auto-activate via active_in with zero Steam Launch Options required.
+    /// </summary>
+    public static string? DiscoverPrimaryGameExe(string? installDir)
+    {
+        if (string.IsNullOrWhiteSpace(installDir) || !Directory.Exists(installDir))
+            return null;
+        try
+        {
+            var exes = new List<FileInfo>();
+            void Scan(string dir, int depth)
+            {
+                if (depth > 3) return;
+                foreach (var f in Directory.EnumerateFiles(dir, "*.exe"))
+                {
+                    string fn = Path.GetFileName(f);
+                    if (IgnoredExeNames.Contains(fn)) continue;
+                    try { exes.Add(new FileInfo(f)); } catch { }
+                }
+                if (depth < 3)
+                {
+                    foreach (var sub in Directory.EnumerateDirectories(dir))
+                    {
+                        string sn = Path.GetFileName(sub);
+                        if (sn.Equals("_CommonRedist", StringComparison.OrdinalIgnoreCase) ||
+                            sn.Equals("Redist", StringComparison.OrdinalIgnoreCase)) continue;
+                        Scan(sub, depth + 1);
+                    }
+                }
+            }
+            Scan(installDir, 0);
+            var best = exes
+                .OrderByDescending(f => f.Name.Contains("Shipping", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(f => f.Length)
+                .FirstOrDefault();
+            return best?.Name;
+        }
+        catch { return null; }
+    }
+
+    public LinuxLsfgStatus GetStatus()
+    {
+        string? lib = FindLib();
+        string? layer = FindLayer();
+        var wrap = InspectWrapper();
+        bool installed = lib != null || layer != null || File.Exists(_confPath) || wrap.Exists;
+        if (!installed)
+            return new LinuxLsfgStatus { Installed = false };
+
+        var data = ReadConf();
+        string pname = ActiveProfileName(data);
+        var prof = data.Profiles[pname];
+        string dll = !string.IsNullOrEmpty(data.Dll) ? data.Dll : FindLosslessDll();
+        bool dllFound = !string.IsNullOrEmpty(dll) && File.Exists(dll);
+        bool confMismatch = File.Exists(_confPath) && data.FileVersion > 0 && data.FileVersion != data.Version;
+
+        var issues = new List<string>();
+        if (lib == null) issues.Add("liblsfg-vk.so missing");
+        if (layer == null && lib != null) issues.Add("Vulkan implicit layer JSON missing");
+        if (!dllFound) issues.Add("Lossless.dll missing (install Lossless Scaling on Steam)");
+        if (confMismatch) issues.Add($"conf.toml v{data.FileVersion} ≠ runtime v{data.Version}");
+        if (wrap.Managed && data.Version == 2 && !wrap.HasProfileVar) issues.Add("~/lsfg missing LSFGVK_PROFILE");
+
+        int flowPct = (int)Math.Round(prof.FlowScale * 100.0);
+        string preset = prof.Multiplier <= 1 ? "off"
+            : (prof.Multiplier == 2 && flowPct == 75 && prof.PerformanceMode && prof.PacingMode == "vsync" && data.AllowFp16) ? "smooth"
+            : (prof.Multiplier == 2 && flowPct == 90 && !prof.PerformanceMode && prof.PacingMode == "vsync" && data.AllowFp16) ? "crisp"
+            : (prof.Multiplier == 3 && flowPct == 65 && prof.PerformanceMode && prof.PacingMode == "none" && data.AllowFp16) ? "vrr"
+            : "custom";
+
+        return new LinuxLsfgStatus
+        {
+            Installed = true,
+            Version = data.Version,
+            LibFound = lib != null,
+            LayerFound = layer != null,
+            DllFound = dllFound,
+            WrapperReady = wrap.Exists,
+            ConfVersionMismatch = confMismatch,
+            ActiveInGame = IsHookedInAnyRunningGame(),
+            ProfileName = pname,
+            Multiplier = prof.Multiplier,
+            FlowScalePct = flowPct,
+            PerformanceMode = prof.PerformanceMode,
+            AllowFp16 = data.AllowFp16,
+            PacingMode = prof.PacingMode,
+            HdrMode = prof.HdrMode,
+            OverridePresentMode = prof.OverridePresentMode,
+            PreserveSwapchain = prof.PreserveSwapchain,
+            PresetId = preset,
+            RegisteredGameCount = prof.ActiveIn.Count,
+            Issues = issues,
+        };
+    }
+
+    public (bool Ok, string Message) ApplyPreset(string presetId)
+    {
+        string pid = (presetId ?? "").Trim().ToLowerInvariant();
+        return pid switch
+        {
+            "off" => UpdateSettings(multiplier: 1, label: "LSFG Off (1×)"),
+            "smooth" => UpdateSettings(multiplier: 2, flowScalePct: 75, performanceMode: true, allowFp16: true, pacingMode: "vsync", label: "Smooth 2× (75% · Perf · VSync · FP16)"),
+            "crisp" => UpdateSettings(multiplier: 2, flowScalePct: 90, performanceMode: false, allowFp16: true, pacingMode: "vsync", label: "Crisp 2× (90% · Quality · VSync · FP16)"),
+            "vrr" => UpdateSettings(multiplier: 3, flowScalePct: 65, performanceMode: true, allowFp16: true, pacingMode: "none", label: "VRR 3× (65% · Perf · Low-Lat · FP16)"),
+            _ => (false, $"Unknown LSFG preset: {presetId}"),
+        };
+    }
+
+    public (bool Ok, string Message) UpdateSettings(
+        int? multiplier = null,
+        int? flowScalePct = null,
+        bool? performanceMode = null,
+        bool? allowFp16 = null,
+        string? pacingMode = null,
+        bool? hdrMode = null,
+        bool? overridePresentMode = null,
+        bool? preserveSwapchain = null,
+        string? label = null)
+    {
+        try
+        {
+            var data = ReadConf();
+            string pname = ActiveProfileName(data);
+            var prof = data.Profiles[pname];
+
+            if (multiplier.HasValue) prof.Multiplier = Math.Clamp(multiplier.Value, 1, 4);
+            if (flowScalePct.HasValue) prof.FlowScale = Math.Round(Math.Clamp(flowScalePct.Value, 25, 100) / 100.0, 2);
+            if (performanceMode.HasValue) prof.PerformanceMode = performanceMode.Value;
+            if (allowFp16.HasValue) data.AllowFp16 = allowFp16.Value;
+            if (!string.IsNullOrWhiteSpace(pacingMode))
+            {
+                string pm = pacingMode.Trim().ToLowerInvariant() == "none" ? "none" : "vsync";
+                prof.PacingMode = pm;
+                if (data.Version == 1)
+                    prof.ExperimentalPresentMode = pm == "none" ? "immediate" : "fifo";
+            }
+            if (hdrMode.HasValue)
+            {
+                prof.HdrMode = hdrMode.Value;
+                if (InspectWrapper().Managed)
+                    EnsureWrapper(data.Version, pname, prof.HdrMode);
+            }
+            if (overridePresentMode.HasValue) prof.OverridePresentMode = overridePresentMode.Value;
+            if (preserveSwapchain.HasValue) prof.PreserveSwapchain = preserveSwapchain.Value;
+
+            if (string.IsNullOrEmpty(data.Dll))
+                data.Dll = FindLosslessDll();
+
+            WriteConf(data);
+            return (true, label ?? $"LSFG v{data.Version} {(prof.Multiplier <= 1 ? "OFF (1×)" : $"{prof.Multiplier}×")} · Flow {(int)Math.Round(prof.FlowScale * 100)}%");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"lsfg-vk update failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Registers or unregisters a game's executable basename in lsfg-vk v2 active_in so the game
+    /// auto-activates Frame Generation without needing Steam Launch Options!
+    /// </summary>
+    public (bool Ok, string Message) SyncPerGameExe(string? exeOrInstallDir, bool enable, int? multiplier = null)
+    {
+        try
+        {
+            var data = ReadConf();
+            string pname = ActiveProfileName(data);
+            var prof = data.Profiles[pname];
+
+            string? exe = null;
+            if (!string.IsNullOrWhiteSpace(exeOrInstallDir))
+            {
+                exe = Directory.Exists(exeOrInstallDir)
+                    ? DiscoverPrimaryGameExe(exeOrInstallDir)
+                    : Path.GetFileName(exeOrInstallDir);
+            }
+
+            if (data.Version == 2 && !string.IsNullOrWhiteSpace(exe) && !exe.All(char.IsDigit))
+            {
+                if (enable)
+                {
+                    if (!prof.ActiveIn.Any(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase)))
+                        prof.ActiveIn.Add(exe);
+                }
+                else
+                {
+                    prof.ActiveIn.RemoveAll(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+
+            if (enable && multiplier.HasValue && multiplier.Value >= 2)
+                prof.Multiplier = Math.Clamp(multiplier.Value, 2, 4);
+
+            if (string.IsNullOrEmpty(data.Dll))
+                data.Dll = FindLosslessDll();
+
+            EnsureWrapper(data.Version, pname, prof.HdrMode);
+            WriteConf(data);
+            return (true, enable
+                ? (exe != null ? $"LSFG auto-registered {exe} (zero launch opts needed)" : "LSFG profile updated (use ~/lsfg %command%)")
+                : "LSFG per-game registration removed");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to sync lsfg-vk per-game config: {ex.Message}");
+        }
+    }
+
+    public void EnsureWrapperReady()
+    {
+        try
+        {
+            var data = ReadConf();
+            string pname = ActiveProfileName(data);
+            var prof = data.Profiles[pname];
+            EnsureWrapper(data.Version, pname, prof.HdrMode);
+        }
+        catch { }
+    }
+
+    public (bool Ok, string Message) RepairAndVerify()
+    {
+        try
+        {
+            _cachedDll = "";
+            var data = ReadConf();
+            var fixes = new List<string>();
+            if (data.FileVersion > 0 && data.FileVersion != data.Version)
+                fixes.Add($"migrated conf.toml → v{data.Version}");
+
+            string dll = FindLosslessDll();
+            if (!string.IsNullOrEmpty(dll) && data.Dll != dll)
+            {
+                data.Dll = dll;
+                fixes.Add("linked Lossless.dll");
+            }
+            if (!data.AllowFp16)
+            {
+                data.AllowFp16 = true;
+                fixes.Add("enabled FP16");
+            }
+
+            string pname = ActiveProfileName(data);
+            var prof = data.Profiles[pname];
+            EnsureWrapper(data.Version, pname, prof.HdrMode);
+            fixes.Add("verified ~/lsfg");
+            WriteConf(data);
+
+            return (true, $"LSFG v{data.Version} verified ({string.Join(", ", fixes)})");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"LSFG repair failed: {ex.Message}");
+        }
+    }
+
+    private void EnsureWrapper(int ver, string profileName, bool hdrMode)
+    {
+        var wrap = InspectWrapper();
+        if (wrap.Exists && !wrap.Managed)
+            return;
+
+        string dxvkHdr = hdrMode ? "1" : "0";
+        string script = ver == 1
+            ? string.Join('\n',
+                "#!/bin/sh",
+                "# Managed by Electron (lsfg-vk v1)",
+                "export ENABLE_GAMESCOPE_WSI=0",
+                $"export DXVK_HDR={dxvkHdr}",
+                $"export LSFG_PROCESS={profileName}",
+                "exec \"$@\"",
+                "")
+            : string.Join('\n',
+                "#!/bin/sh",
+                "# Managed by Electron (lsfg-vk v2)",
+                "export ENABLE_GAMESCOPE_WSI=0",
+                $"export DXVK_HDR={dxvkHdr}",
+                $"export LSFGVK_CONFIG=\"{_confPath}\"",
+                $"export LSFGVK_PROFILE=\"${{LSFGVK_PROFILE:-{profileName}}}\"",
+                "exec \"$@\"",
+                "");
+
+        string tmp = WrapperPath + ".electron.tmp";
+        File.WriteAllText(tmp, script, new UTF8Encoding(false));
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                File.SetUnixFileMode(tmp,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
+            catch { }
+        }
+        File.Move(tmp, WrapperPath, overwrite: true);
+    }
+
+    // ==================== LOSSLESS TOML READER / WRITER (ZERO EXTERNAL DEPS) ====================
+
+    private sealed class LsfgConfData
+    {
+        public int Version { get; set; } = 2;
+        public int FileVersion { get; set; }
+        public string Dll { get; set; } = "";
+        public bool AllowFp16 { get; set; } = true;
+        public Dictionary<string, string> ExtraGlobalRaw { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, LsfgProfileEntry> Profiles { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class LsfgProfileEntry
+    {
+        public string Name { get; set; } = "decky-lsfg-vk";
+        public List<string> ActiveIn { get; } = new();
+        public string PacingMode { get; set; } = "vsync";
+        public int Multiplier { get; set; } = 2;
+        public double FlowScale { get; set; } = 0.75;
+        public bool PerformanceMode { get; set; } = true;
+        public bool HdrMode { get; set; }
+        public string ExperimentalPresentMode { get; set; } = "";
+        public bool OverridePresentMode { get; set; } = true;
+        public bool PreserveSwapchain { get; set; }
+        public Dictionary<string, string> ExtraRaw { get; } = new(StringComparer.Ordinal);
+    }
+
+    private string ActiveProfileName(LsfgConfData data)
+    {
+        string target = ResolveProfileName();
+        if (data.Profiles.ContainsKey(target)) return target;
+        if (data.Profiles.Count > 0) return data.Profiles.Keys.First();
+        data.Profiles[target] = new LsfgProfileEntry { Name = target };
+        return target;
+    }
+
+    private LsfgConfData ReadConf()
+    {
+        int ver = DetectVersion();
+        string targetName = ResolveProfileName();
+        var data = new LsfgConfData
+        {
+            Version = ver,
+            FileVersion = ver,
+            Dll = FindLosslessDll(),
+            AllowFp16 = true,
+        };
+
+        if (!File.Exists(_confPath))
+        {
+            data.Profiles[targetName] = new LsfgProfileEntry { Name = targetName };
+            return data;
+        }
+
+        try
+        {
+            string section = "root";
+            LsfgProfileEntry? cur = null;
+            var pendingList = new List<LsfgProfileEntry>();
+            int fileVer = 0;
+
+            foreach (string rawLine in File.ReadAllLines(_confPath))
+            {
+                string line = StripTomlComment(rawLine).Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+
+                if (line.Equals("[global]", StringComparison.OrdinalIgnoreCase))
+                {
+                    section = "global";
+                    cur = null;
+                    continue;
+                }
+                if (line.Equals("[[profile]]", StringComparison.OrdinalIgnoreCase) ||
+                    line.Equals("[[game]]", StringComparison.OrdinalIgnoreCase))
+                {
+                    section = "entry";
+                    cur = new LsfgProfileEntry();
+                    pendingList.Add(cur);
+                    continue;
+                }
+
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line[..eq].Trim();
+                string val = line[(eq + 1)..].Trim();
+
+                if (section == "root")
+                {
+                    if (key == "version" && int.TryParse(val, out int fv) && fv is 1 or 2)
+                        fileVer = fv;
+                }
+                else if (section == "global")
+                {
+                    if (key == "dll") data.Dll = UnquoteToml(val);
+                    else if (key == "allow_fp16") data.AllowFp16 = ParseTomlBool(val, true);
+                    else if (key == "no_fp16") data.AllowFp16 = !ParseTomlBool(val, false);
+                    else data.ExtraGlobalRaw[key] = val;
+                }
+                else if (section == "entry" && cur != null)
+                {
+                    switch (key)
+                    {
+                        case "name":
+                        case "exe":
+                            cur.Name = UnquoteToml(val);
+                            break;
+                        case "active_in":
+                            cur.ActiveIn.Clear();
+                            foreach (var item in ParseTomlStringArray(val))
+                                if (!string.IsNullOrWhiteSpace(item)) cur.ActiveIn.Add(item);
+                            break;
+                        case "pacing_mode":
+                        case "pacing":
+                            string pm = UnquoteToml(val).ToLowerInvariant();
+                            cur.PacingMode = pm is "none" or "immediate" or "off" ? "none" : "vsync";
+                            break;
+                        case "multiplier":
+                            if (int.TryParse(val, out int mult)) cur.Multiplier = Math.Clamp(mult, 1, 4);
+                            break;
+                        case "flow_scale":
+                            if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double fs))
+                                cur.FlowScale = Math.Clamp(fs, 0.25, 1.0);
+                            break;
+                        case "performance_mode":
+                            cur.PerformanceMode = ParseTomlBool(val, false);
+                            break;
+                        case "hdr_mode":
+                            cur.HdrMode = ParseTomlBool(val, false);
+                            break;
+                        case "experimental_present_mode":
+                            cur.ExperimentalPresentMode = UnquoteToml(val).ToLowerInvariant();
+                            if (cur.ExperimentalPresentMode == "immediate") cur.PacingMode = "none";
+                            break;
+                        case "override_present_mode":
+                            cur.OverridePresentMode = ParseTomlBool(val, true);
+                            break;
+                        case "preserve_swapchain_image_count":
+                            cur.PreserveSwapchain = ParseTomlBool(val, false);
+                            break;
+                        default:
+                            cur.ExtraRaw[key] = val;
+                            break;
+                    }
+                }
+            }
+
+            if (fileVer is 1 or 2) data.FileVersion = fileVer;
+            foreach (var p in pendingList)
+            {
+                if (!string.IsNullOrWhiteSpace(p.Name))
+                    data.Profiles[p.Name] = p;
+            }
+        }
+        catch { }
+
+        if (!data.Profiles.ContainsKey(targetName))
+            data.Profiles[targetName] = new LsfgProfileEntry { Name = targetName };
+        return data;
+    }
+
+    private void WriteConf(LsfgConfData data)
+    {
+        var sb = new StringBuilder();
+        if (data.Version == 1)
+        {
+            sb.AppendLine("version = 1");
+            sb.AppendLine();
+            sb.AppendLine("[global]");
+            if (!string.IsNullOrEmpty(data.Dll))
+                sb.AppendLine($"dll = {QuoteToml(data.Dll)}");
+            if (!data.AllowFp16)
+                sb.AppendLine("no_fp16 = true");
+            foreach (var kv in data.ExtraGlobalRaw.OrderBy(k => k.Key, StringComparer.Ordinal))
+                sb.AppendLine($"{kv.Key} = {kv.Value}");
+
+            foreach (var p in data.Profiles.Values.OrderBy(x => x.Name, StringComparer.Ordinal))
+            {
+                sb.AppendLine();
+                sb.AppendLine("[[game]]");
+                sb.AppendLine($"exe = {QuoteToml(p.Name)}");
+                sb.AppendLine($"multiplier = {p.Multiplier}");
+                sb.AppendLine($"flow_scale = {p.FlowScale.ToString("0.##", CultureInfo.InvariantCulture)}");
+                sb.AppendLine($"performance_mode = {(p.PerformanceMode ? "true" : "false")}");
+                sb.AppendLine($"hdr_mode = {(p.HdrMode ? "true" : "false")}");
+                string epm = !string.IsNullOrEmpty(p.ExperimentalPresentMode)
+                    ? p.ExperimentalPresentMode
+                    : (p.PacingMode == "none" ? "immediate" : "");
+                if (!string.IsNullOrEmpty(epm))
+                    sb.AppendLine($"experimental_present_mode = {QuoteToml(epm)}");
+                foreach (var kv in p.ExtraRaw.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.AppendLine($"{kv.Key} = {kv.Value}");
+            }
+        }
+        else
+        {
+            sb.AppendLine("version = 2");
+            sb.AppendLine();
+            sb.AppendLine("[global]");
+            if (!string.IsNullOrEmpty(data.Dll))
+                sb.AppendLine($"dll = {QuoteToml(data.Dll)}");
+            sb.AppendLine($"allow_fp16 = {(data.AllowFp16 ? "true" : "false")}");
+            foreach (var kv in data.ExtraGlobalRaw.OrderBy(k => k.Key, StringComparer.Ordinal))
+                sb.AppendLine($"{kv.Key} = {kv.Value}");
+
+            foreach (var p in data.Profiles.Values.OrderBy(x => x.Name, StringComparer.Ordinal))
+            {
+                sb.AppendLine();
+                sb.AppendLine("[[profile]]");
+                sb.AppendLine($"name = {QuoteToml(p.Name)}");
+                var cleanActive = p.ActiveIn.Where(x => !string.IsNullOrWhiteSpace(x) && !x.Trim().All(char.IsDigit)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (cleanActive.Count > 0)
+                    sb.AppendLine($"active_in = [ {string.Join(", ", cleanActive.Select(QuoteToml))} ]");
+                sb.AppendLine($"pacing_mode = {QuoteToml(p.PacingMode)}");
+                sb.AppendLine($"multiplier = {p.Multiplier}");
+                sb.AppendLine($"flow_scale = {p.FlowScale.ToString("0.##", CultureInfo.InvariantCulture)}");
+                sb.AppendLine($"performance_mode = {(p.PerformanceMode ? "true" : "false")}");
+                sb.AppendLine($"hdr_mode = {(p.HdrMode ? "true" : "false")}");
+                sb.AppendLine($"override_present_mode = {(p.OverridePresentMode ? "true" : "false")}");
+                sb.AppendLine($"preserve_swapchain_image_count = {(p.PreserveSwapchain ? "true" : "false")}");
+                foreach (var kv in p.ExtraRaw.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.AppendLine($"{kv.Key} = {kv.Value}");
+            }
+        }
+
+        string? dir = Path.GetDirectoryName(_confPath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        string tmp = _confPath + ".tmp";
+        File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
+        File.Move(tmp, _confPath, overwrite: true);
+    }
+
+    private static string StripTomlComment(string line)
+    {
+        bool inStr = false;
+        char quote = '\0';
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (inStr)
+            {
+                if (c == '\\' && quote == '"') { i++; continue; }
+                if (c == quote) inStr = false;
+            }
+            else
+            {
+                if (c is '"' or '\'') { inStr = true; quote = c; }
+                else if (c == '#') return line[..i];
+            }
+        }
+        return line;
+    }
+
+    private static string QuoteToml(string s) =>
+        "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    private static string UnquoteToml(string s)
+    {
+        s = s.Trim();
+        if (s.Length >= 2 && ((s[0] == '"' && s[^1] == '"') || (s[0] == '\'' && s[^1] == '\'')))
+            return s[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\");
+        return s;
+    }
+
+    private static bool ParseTomlBool(string s, bool fallback) => s.Trim().ToLowerInvariant() switch
+    {
+        "true" => true,
+        "false" => false,
+        _ => fallback,
+    };
+
+    private static List<string> ParseTomlStringArray(string s)
+    {
+        var list = new List<string>();
+        s = s.Trim();
+        if (s.StartsWith('[') && s.EndsWith(']'))
+        {
+            foreach (Match m in Regex.Matches(s, "\"((?:\\\\.|[^\"\\\\])*)\"|'([^']*)'"))
+            {
+                string val = m.Groups[1].Success
+                    ? m.Groups[1].Value.Replace("\\\"", "\"").Replace("\\\\", "\\")
+                    : m.Groups[2].Value;
+                list.Add(val);
+            }
+        }
+        else
+        {
+            string single = UnquoteToml(s);
+            if (!string.IsNullOrEmpty(single)) list.Add(single);
+        }
+        return list;
+    }
+}

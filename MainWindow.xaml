@@ -771,6 +771,51 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Lossless Scaling Frame Generation (LSFG 3.1 — Native Settings.xml + Auto-Tray Sync) -->
+                            <Border x:Name="WinLsfgCard" Style="{StaticResource CardBorder}" BorderBrush="#193A48" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,10">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                            <Border x:Name="BadgeWinLsfgStatus" Background="#121E33" BorderBrush="#233047" BorderThickness="1" CornerRadius="6" Padding="8,3" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                <TextBlock x:Name="TxtWinLsfgStatus" Text="Checking..." FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                                            </Border>
+                                            <Button x:Name="BtnWinLsfgTray" Content="Start Tray" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Click="BtnWinLsfgTray_Click"/>
+                                            <Button x:Name="BtnWinLsfgOpen" Content="Open App" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Click="BtnWinLsfgOpen_Click"/>
+                                        </StackPanel>
+                                        <StackPanel>
+                                            <TextBlock Text="Lossless Scaling Frame Generation (LSFG 3.1)" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="TxtWinLsfgSub" Text="Frictionless per-game AutoScale sync &amp; base-FPS cap pairing (zero DLL injection)." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+
+                                    <StackPanel x:Name="WinLsfgControlsPanel">
+                                        <DockPanel Margin="0,0,0,10">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="Flow:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                                                <Button x:Name="BtnWinLsfgFlow50" Content="50%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="50" Click="BtnWinLsfgFlow_Click"/>
+                                                <Button x:Name="BtnWinLsfgFlow75" Content="75%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="75" Click="BtnWinLsfgFlow_Click"/>
+                                                <Button x:Name="BtnWinLsfgFlow90" Content="90%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="90" Click="BtnWinLsfgFlow_Click"/>
+                                                <Button x:Name="BtnWinLsfgFlow100" Content="100%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Tag="100" Click="BtnWinLsfgFlow_Click"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button x:Name="BtnWinLsfgOff" Content="Off" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Tag="off" Click="BtnWinLsfgPreset_Click"/>
+                                                <Button x:Name="BtnWinLsfgSmooth" Content="Smooth 2×" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Tag="smooth" Click="BtnWinLsfgPreset_Click" ToolTip="LSFG 3.1 Fixed 2× · 75% Flow · Performance · G-Sync"/>
+                                                <Button x:Name="BtnWinLsfgCrisp" Content="Crisp 2×" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Tag="crisp" Click="BtnWinLsfgPreset_Click" ToolTip="LSFG 3.1 Fixed 2× · 100% Flow · Default Quality · G-Sync"/>
+                                                <Button x:Name="BtnWinLsfgVrr3" Content="VRR 3×" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Margin="0,0,6,0" Tag="vrr" Click="BtnWinLsfgPreset_Click" ToolTip="LSFG 3.1 Fixed 3× · 65% Flow · Performance · G-Sync"/>
+                                                <Button x:Name="BtnWinLsfgAdaptive" Content="Adaptive" Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11.5" Tag="adaptive" Click="BtnWinLsfgPreset_Click" ToolTip="LSFG 3.1 Adaptive target = Monitor Hz − 3"/>
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <UniformGrid Columns="4">
+                                            <CheckBox x:Name="ChkWinLsfgPerf" Content="Performance Mode" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed" ToolTip="Lighter optical-flow model (recommended on 8 GB GPUs like RTX 3070)"/>
+                                            <CheckBox x:Name="ChkWinLsfgGsync" Content="G-Sync / VRR" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
+                                            <CheckBox x:Name="ChkWinLsfgHdr" Content="HDR Support" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
+                                            <CheckBox x:Name="ChkWinLsfgAutoTray" Content="Auto-Launch Tray" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkWinLsfgAutoTray_Changed" Unchecked="ChkWinLsfgAutoTray_Changed" ToolTip="Silently starts Lossless Scaling in tray when launching any LSFG-enabled game"/>
+                                        </UniformGrid>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Measured In-Game A/B Profile Comparison (Only appears when 2+ profiles are recorded for the active game) -->
                             <Border x:Name="ProfileDiffCard" Visibility="Collapsed" Style="{StaticResource CardBorder}" BorderBrush="#1B3B52" Margin="0,0,0,18">
                                 <StackPanel>

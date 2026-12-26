@@ -14,6 +14,7 @@ public partial class App : Application
     public LinuxGpuService Gpu { get; private set; } = null!;
     public LinuxHwmonFanService PcFans { get; private set; } = null!;
     public LinuxMangoHudService MangoHud { get; private set; } = null!;
+    public LinuxLsfgService Lsfg { get; private set; } = null!;
     public LinuxGameScannerService GameScanner { get; private set; } = null!;
     public LinuxHealthAuditService HealthAudit { get; private set; } = null!;
     public LinuxHardwareSpecsService HardwareSpecs { get; private set; } = null!;
@@ -33,6 +34,7 @@ public partial class App : Application
         Gpu = new LinuxGpuService(CpuSensors, handheld: Handheld);
         PcFans = new LinuxHwmonFanService();
         MangoHud = new LinuxMangoHudService();
+        Lsfg = new LinuxLsfgService();
         GameScanner = new LinuxGameScannerService();
         HealthAudit = new LinuxHealthAuditService(Gpu, Handheld);
         HardwareSpecs = new LinuxHardwareSpecsService();
@@ -41,7 +43,7 @@ public partial class App : Application
         {
             Store.Settings.ActiveProfileId = appliedId;
             ProfileDiff.NotifyProfileSwitched(appliedId);
-        });
+        }, Lsfg);
 
         // Sync saved fan curve points (never force fan takeover until user picks a preset or already enabled)
         var savedGpuFan = Store.Settings.GpuFanCurve;

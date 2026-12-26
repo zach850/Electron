@@ -28,6 +28,7 @@ public sealed class LinuxPerGameProfileService
     private readonly LinuxGpuService _gpu;
     private readonly LinuxSettingsStore _store;
     private readonly Action<string>? _onProfileApplied;
+    private readonly LinuxLsfgService? _lsfg;
 
     private List<LinuxGameInfo> _games = new();
     private volatile string? _activeGameKey;
@@ -36,6 +37,8 @@ public sealed class LinuxPerGameProfileService
     private string _preGameProfileId = "stock";
     private bool _appliedFanPreset;
     private FanCurveConfig? _savedFanCurve;
+    private bool _appliedLsfgOverride;
+    private int _savedLsfgMultiplier;
     private (string Game, string ProfileId, string ProfileLabel, int CoreVf, DateTime ExitedAtUtc)? _recentUnprovenExit;
 
     // Lightweight Post-Match Telemetry Card accumulator (zero extra timers!)
@@ -52,11 +55,12 @@ public sealed class LinuxPerGameProfileService
     public event Action? SessionsChanged;
     public event Action<LinuxSilentCrashPrompt?>? SilentCrashPromptChanged;
 
-    public LinuxPerGameProfileService(LinuxGpuService gpu, LinuxSettingsStore store, Action<string>? onProfileApplied = null)
+    public LinuxPerGameProfileService(LinuxGpuService gpu, LinuxSettingsStore store, Action<string>? onProfileApplied = null, LinuxLsfgService? lsfg = null)
     {
         _gpu = gpu;
         _store = store;
         _onProfileApplied = onProfileApplied;
+        _lsfg = lsfg;
     }
 
     public void UpdateGames(List<LinuxGameInfo> games) => _games = games ?? new();
@@ -224,6 +228,17 @@ public sealed class LinuxPerGameProfileService
                     ApplyGpuFanPreset(ex.FanPreset);
                     _appliedFanPreset = true;
                 }
+                int lsMult = LinuxLsfgService.ParseMultiplier(ex.LsfgMode);
+                if (lsMult >= 1 && _lsfg != null)
+                {
+                    var lsSt = _lsfg.GetStatus();
+                    if (lsSt.Installed)
+                    {
+                        _savedLsfgMultiplier = lsSt.Multiplier;
+                        if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
+                            _appliedLsfgOverride = true;
+                    }
+                }
 
                 _activeGameKey = key;
                 _activeGameName = matched.Name;
@@ -252,6 +267,12 @@ public sealed class LinuxPerGameProfileService
                 if (!_savedFanCurve.Enabled) _gpu.RestoreGpuBiosFan();
                 _appliedFanPreset = false;
                 _savedFanCurve = null;
+            }
+            if (_appliedLsfgOverride && _lsfg != null)
+            {
+                _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
+                _appliedLsfgOverride = false;
+                _savedLsfgMultiplier = 0;
             }
             _activeGameKey = null;
             _activeGameName = null;

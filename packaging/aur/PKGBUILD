@@ -1,6 +1,6 @@
 # Maintainer: zach850 <https://github.com/zach850/Electron>
 pkgname=electron-bin
-pkgver=2.0.0
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="Ultra-lightweight GPU control, fan curves, handheld TDP & FPS overlay for Linux"
 arch=('x86_64')

@@ -291,7 +291,11 @@ public sealed class LinuxPerGameExtraSettings
 {
     public string FanPreset { get; set; } = ""; // "" | "auto" | "silent" | "balanced" | "cool"
     public int FpsCap { get; set; } // 0 = Default
-    public bool HasAnyOverride => !string.IsNullOrWhiteSpace(FanPreset) || FpsCap > 0;
+    public string LsfgMode { get; set; } = ""; // "" | "off" | "2x" | "3x" | "4x"
+    public bool HasAnyOverride =>
+        !string.IsNullOrWhiteSpace(FanPreset) ||
+        FpsCap > 0 ||
+        !string.IsNullOrWhiteSpace(LsfgMode);
 }
 
 public sealed class LinuxGameSessionRecord

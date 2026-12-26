@@ -2,13 +2,13 @@
 # Replace InstallerSha256 with the value from SHA256SUMS.txt published on the GitHub Release before submitting to microsoft/winget-pkgs.
 
 PackageIdentifier: zach850.Electron
-PackageVersion: 2.0.0
+PackageVersion: 2.1.0
 InstallerType: portable
 Commands:
   - electron
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/zach850/Electron/releases/download/v2.0.0/Electron-Standalone-win-x64.exe
+    InstallerUrl: https://github.com/zach850/Electron/releases/download/v2.1.0/Electron-Standalone-win-x64.exe
     InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS_TXT
 ManifestType: installer
 ManifestVersion: 1.6.0
