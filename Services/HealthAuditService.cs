@@ -661,21 +661,27 @@ public sealed class HealthAuditService
             bool is8GbTier = liveTelemetry is { VramTotalMb: > 0 and <= 8500 };
             bool spilloverAction = vramSnap.ActiveGameSharedSpilloverMb >= 300;
             bool bgWarn = vramSnap.TotalBackgroundDedicatedMb >= (is8GbTier ? 450 : 800);
+            bool canOffloadMore = vramSnap.HasDualGpu && vramSnap.OffloadedAppCount < vramSnap.EligibleAppCount;
             string hogList = vramSnap.TopBackgroundHogs.Count > 0
                 ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.DedicatedMb} MB"))
                 : "None";
 
-            string vramStatus = spilloverAction ? "action" : (bgWarn ? "warn" : "optimal");
+            string vramStatus = spilloverAction ? "warn" : (bgWarn ? "warn" : "optimal");
             string curVramVal = spilloverAction
                 ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameSharedSpilloverMb} MB RAM spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
                 : (vramSnap.TotalBackgroundDedicatedMb > 0
                     ? $"0 MB spillover · Desktop apps {vramSnap.TotalBackgroundDedicatedMb} MB ({hogList})"
                     : "0 MB RAM spillover · Clean VRAM");
+            string fixGuide = canOffloadMore
+                ? $"Click Fix to route browsers, WebView2, Discord & Steam UI to {vramSnap.IgpuName} (then restart those apps once), or drop in-game Textures 1 notch."
+                : (vramSnap.HasDualGpu
+                    ? $"Desktop apps are configured for {vramSnap.IgpuName} — restart already-open apps ({hogList}) once or reboot so they release {vramSnap.DgpuName} VRAM, or drop in-game Textures 1 notch."
+                    : $"Drop in-game Textures 1 notch or close heavy background apps ({hogList}) while gaming.");
             items.Add(new HealthCheckItem
             {
                 Id = "vram-spillover",
                 Title = "Live VRAM Spillover & Background GPU Hogs",
-                Category = "GPU",
+                Category = "Performance",
                 Status = vramStatus,
                 CurrentValue = curVramVal,
                 RecommendedValue = "0 MB PCIe spillover · <400 MB background VRAM",
@@ -684,8 +690,8 @@ public sealed class HealthAuditService
                     : (bgWarn
                         ? $"Background desktop apps ({hogList}) are holding {vramSnap.TotalBackgroundDedicatedMb} MB of dedicated GPU VRAM."
                         : "Zero active game PCIe RAM spillover detected."),
-                TransparencyNote = "Read-only Windows GPU Process Memory counters (Dedicated + Shared Usage).",
-                CanAutoFix = false,
+                TransparencyNote = fixGuide,
+                CanAutoFix = (spilloverAction || bgWarn) && canOffloadMore,
                 RequiresRestart = false,
             });
         }
@@ -1124,6 +1130,7 @@ public sealed class HealthAuditService
                     return (true, $"Cleaned {deleted} stale shader cache files ({freedMb} MB freed).");
 
                 case "igpu-offload":
+                case "vram-spillover":
                     var off = _vramGuard.ApplyIgpuOffload();
                     return (off.Ok, off.Message);
 

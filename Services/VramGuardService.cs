@@ -48,10 +48,10 @@ public sealed class VramGuardService
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
-    // Safe, non-game desktop apps that routinely hold 100–800 MB of dGPU VRAM via Chromium/Electron HW acceleration
+    // Safe, non-game desktop apps that routinely hold 100–800 MB of dGPU VRAM via Chromium/Electron/WebView2 HW acceleration
     public static readonly HashSet<string> OffloadableDesktopApps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "zen.exe",
+        "brave.exe", "chrome.exe", "msedge.exe", "msedgewebview2.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "zen.exe",
         "Discord.exe", "Spotify.exe", "Slack.exe", "ms-teams.exe", "Teams.exe",
         "Code.exe", "Cursor.exe", "steamwebhelper.exe", "Obsidian.exe",
     };
@@ -439,6 +439,22 @@ public sealed class VramGuardService
                     .FirstOrDefault(File.Exists);
                 if (!string.IsNullOrEmpty(latest))
                     found.Add(LosslessScalingService.CanonicalizePathCase(latest));
+            }
+        }
+        catch { }
+
+        // Installed Microsoft Edge WebView2 runtimes (often holds 200–400 MB of dGPU VRAM via Widgets/launchers)
+        try
+        {
+            string wvRoot = Path.Combine(pf86, "Microsoft", "EdgeWebView", "Application");
+            if (Directory.Exists(wvRoot))
+            {
+                foreach (var verDir in Directory.EnumerateDirectories(wvRoot).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase).Take(3))
+                {
+                    string exe = Path.Combine(verDir, "msedgewebview2.exe");
+                    if (File.Exists(exe))
+                        found.Add(LosslessScalingService.CanonicalizePathCase(exe));
+                }
             }
         }
         catch { }
