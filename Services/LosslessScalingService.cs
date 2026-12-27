@@ -203,6 +203,49 @@ public sealed class LosslessScalingService
     }
 
     /// <summary>
+    /// Converts a Windows file path (e.g. lowercase steam registry paths like c:\program files (x86)\...)
+    /// to its exact on-disk filesystem casing so Lossless Scaling's AutoScale path matcher always hits.
+    /// </summary>
+    public static string CanonicalizePathCase(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return path;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (!File.Exists(full) && !Directory.Exists(full))
+                return path;
+
+            string root = Path.GetPathRoot(full) ?? "";
+            if (root.Length >= 2 && root[1] == ':')
+                root = char.ToUpperInvariant(root[0]) + root[1..];
+
+            string rel = full[root.Length..];
+            string[] parts = rel.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            string cur = root;
+            foreach (string part in parts)
+            {
+                if (!Directory.Exists(cur))
+                {
+                    cur = Path.Combine(cur, part);
+                    continue;
+                }
+                string? matched = null;
+                try
+                {
+                    matched = Directory.EnumerateFileSystemEntries(cur, part).FirstOrDefault();
+                }
+                catch { }
+                cur = !string.IsNullOrEmpty(matched) ? matched : Path.Combine(cur, part);
+            }
+            return cur;
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    /// <summary>
     /// Resolves the best full .exe path inside a game's install directory (preferring exact hint,
     /// then *Shipping*.exe, then largest non-redist .exe) so Lossless Scaling's AutoScale filter always hits.
     /// </summary>
@@ -214,11 +257,11 @@ public sealed class LosslessScalingService
             if (hint.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             {
                 string direct = Path.Combine(installDir, hint);
-                if (File.Exists(direct)) return direct;
+                if (File.Exists(direct)) return CanonicalizePathCase(direct);
                 try
                 {
                     var exact = Directory.EnumerateFiles(installDir, hint, SearchOption.AllDirectories).FirstOrDefault();
-                    if (!string.IsNullOrWhiteSpace(exact)) return exact;
+                    if (!string.IsNullOrWhiteSpace(exact)) return CanonicalizePathCase(exact);
                 }
                 catch { }
             }
@@ -251,11 +294,11 @@ public sealed class LosslessScalingService
                     .OrderByDescending(f => f.Name.Contains("Shipping", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
                     .ThenByDescending(f => f.Length)
                     .FirstOrDefault();
-                if (best != null) return best.FullName;
+                if (best != null) return CanonicalizePathCase(best.FullName);
             }
             catch { }
         }
-        return hint;
+        return CanonicalizePathCase(hint);
     }
 
     public WindowsLsfgStatus GetStatus()
@@ -377,6 +420,40 @@ public sealed class LosslessScalingService
         string targetModel = ResolvePreferredModel(explicitModel: model);
         string mLbl = targetModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
         return UpdateDefaultProfile(enabled: true, model: targetModel, reloadIfRunning: reloadIfRunning, label: $"Frame Gen Model → {mLbl}");
+    }
+
+    public (bool Ok, string Message) SetCaptureApi(string captureApi, bool reloadIfRunning = false)
+    {
+        string api = string.Equals(captureApi?.Trim(), "WGC", StringComparison.OrdinalIgnoreCase) ? "WGC" : "DXGI";
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            if (!profilesEl.Elements("Profile").Any())
+                profilesEl.Add(CreateDefaultProfileElement());
+
+            foreach (var p in profilesEl.Elements("Profile"))
+            {
+                SetElement(p, "CaptureApi", api);
+                if (api == "WGC")
+                    SetElement(p, "QueueTarget", "0");
+            }
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+            return (true, $"Lossless Scaling Capture API → {api}{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to set Capture API: {ex.Message}");
+        }
     }
 
     public (bool Ok, string Message) UpdateDefaultProfile(
@@ -505,10 +582,17 @@ public sealed class LosslessScalingService
             if (existing == null)
                 profilesEl.Add(prof);
 
+            string canonicalExePath = CanonicalizePathCase(exePathOrName);
             SetElement(prof, "Title", gameTitle);
-            SetElement(prof, "Path", exePathOrName);
+            SetElement(prof, "Path", canonicalExePath);
             SetElement(prof, "AutoScale", "true");
             SetElement(prof, "AutoScaleDelay", "3");
+            // On Windows 11 24H2+ (build >= 26100), WGC + QueueTarget 0 is Lossless Scaling v3.3's recommended default
+            if (existing == null && Environment.OSVersion.Version.Build >= 26100)
+            {
+                SetElement(prof, "CaptureApi", "WGC");
+                SetElement(prof, "QueueTarget", "0");
+            }
 
             int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
             bool adaptive = modeNorm == "adaptive";

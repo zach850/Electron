@@ -430,6 +430,10 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgFlow90, st.FlowScale == 90, cyan);
         StylePill(BtnWinLsfgFlow100, st.FlowScale == 100, cyan);
 
+        bool isWgc = string.Equals(st.CaptureApi, "WGC", StringComparison.OrdinalIgnoreCase);
+        StylePill(BtnWinLsfgCapWgc, isWgc, cyan);
+        StylePill(BtnWinLsfgCapDxgi, !isWgc, cyan);
+
         ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
         ChkWinLsfgPerf.IsEnabled = !is40;
         ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1 only)" : "Performance Mode";
@@ -446,6 +450,15 @@ public partial class MainWindow : Window
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         var res = await Task.Run(() => _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload));
+        ShowToast(res.Message, !res.Ok);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgCapture_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string api }) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        var res = await Task.Run(() => _app.LosslessScaling.SetCaptureApi(api, reloadIfRunning: safeReload));
         ShowToast(res.Message, !res.Ok);
         RefreshWinLsfgUi();
     }
@@ -3782,8 +3795,8 @@ public partial class MainWindow : Window
                         monitorHz: monHz,
                         reloadIfRunning: safeReload));
                     toast = cap > 0 && LosslessScalingService.IsActiveMode(lsfg)
-                        ? $"{lsRes.Message} + {cap} FPS base cap"
-                        : lsRes.Message;
+                        ? $"{lsRes.Message} + {cap} FPS cap (use Borderless Windowed in-game)"
+                        : (LosslessScalingService.IsActiveMode(lsfg) ? $"{lsRes.Message} (use Borderless Windowed in-game)" : lsRes.Message);
                     RefreshWinLsfgUi();
                 }
 

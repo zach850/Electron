@@ -2,6 +2,12 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v2.1.2] — 2026-12-26
+### Fixed & Improved (`Electron.Windows`)
+- **Exact On-Disk `<Path>` Canonicalization for Lossless Scaling AutoScale:** Added `LosslessScalingService.CanonicalizePathCase()` so Steam's lowercase registry paths (`c:\program files (x86)\steam\...`) are converted to exact on-disk Windows casing (`C:\Program Files (x86)\Steam\...`) in `Settings.xml`, ensuring Lossless Scaling AutoScale reliably matches every game.
+- **1-Click `Capture: WGC | DXGI` Selector + Win11 24H2+ Defaults:** Added `WGC | DXGI` pills on the Windows Games tab LSFG card (syncing across `Default` and per-game profiles) and auto-defaulted newly synced AutoScale profiles on Windows 11 24H2+ (`build >= 26100`) to **`WGC` + `QueueTarget 0`** for DX12 & HDR games.
+- Added a Borderless Windowed reminder in the toast when enabling per-game LSFG AutoScale.
+
 ## [v2.1.1] — 2026-12-26
 ### Upgraded — First-Class `LSFG 4.0` Support Across Windows, Linux & Handheld
 - **Windows (`Electron.Windows`):** Auto-detects **Lossless Scaling `v3.3+`**, defaults presets & per-game AutoScale profiles to **`LSFG 4.0`** (`<FrameGeneration>LSFG4</FrameGeneration>`) with cleaner HUD detection, lower ghosting, and faster 3×/4×/Adaptive scaling, and adds a 1-click **`Model: 4.0 | 3.1`** switcher (keeping **`LSFG 3.1` + Performance Mode** one click away for lighter `2×` runs).

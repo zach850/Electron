@@ -820,6 +820,15 @@ try
     Assert(lsSvc.SetModel("LSFG3").Ok && lsSvc.GetStatus().FrameGenType == "LSFG3" && lsSvc.GetStatus().PreferredModel == "LSFG3" &&
            lsSvc.SetModel("LSFG4").Ok && lsSvc.GetStatus().FrameGenType == "LSFG4" && lsSvc.GetStatus().PreferredModel == "LSFG4",
         "LosslessScalingService 1-click LSFG 4.0 / 3.1 model switcher persists accurately");
+    Assert(lsSvc.SetCaptureApi("WGC").Ok && lsSvc.GetStatus().CaptureApi == "WGC" &&
+           lsSvc.SetCaptureApi("DXGI").Ok && lsSvc.GetStatus().CaptureApi == "DXGI",
+        "LosslessScalingService 1-click WGC / DXGI Capture API toggle persists cleanly");
+    string lowerTmpExe = Path.Combine(tmpRoot, "CaseCheck", "MyTestGame.exe");
+    Directory.CreateDirectory(Path.GetDirectoryName(lowerTmpExe)!);
+    File.WriteAllBytes(lowerTmpExe, new byte[64]);
+    string canonPath = LosslessScalingService.CanonicalizePathCase(lowerTmpExe.ToLowerInvariant());
+    Assert(canonPath.EndsWith(@"CaseCheck\MyTestGame.exe", StringComparison.Ordinal) && char.IsUpper(canonPath[0]),
+        $"LosslessScalingService.CanonicalizePathCase restores exact on-disk casing ({Path.GetFileName(canonPath)})");
 
     var lsAdapt = lsSvc.ApplyPreset("adaptive", monitorHz: 165);
     var ls2 = lsSvc.GetStatus();
