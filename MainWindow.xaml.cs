@@ -382,8 +382,26 @@ public partial class MainWindow : Window
         TxtWinLsfgTitle.Text = $"Lossless Scaling Frame Generation ({(is40 ? "LSFG 4.0" : "LSFG 3.1")})";
         BtnWinLsfgModel40.Visibility = st.SupportsLsfg4 ? Visibility.Visible : Visibility.Collapsed;
 
+        var liveT = _app.LatestTelemetry;
+        bool lsfgLive = liveT.IsLsfgActive && liveT.FpsBaseCurrent > 0;
+        bool lsfgStarved = lsfgLive && liveT.GpuLoadPercent >= 96;
+
         string activeTag = st.Enabled ? $"{(is40 ? "4.0" : "3.1")} {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "";
-        if (st.IsRunning)
+        if (lsfgStarved)
+        {
+            TxtWinLsfgStatus.Text = $"⚠ {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS · GPU {liveT.GpuLoadPercent}%";
+            TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(39, 27, 9));
+            BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(217, 119, 6));
+        }
+        else if (lsfgLive)
+        {
+            TxtWinLsfgStatus.Text = $"● Scaling {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS";
+            TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(11, 34, 29));
+            BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75));
+        }
+        else if (st.IsRunning)
         {
             TxtWinLsfgStatus.Text = st.Enabled ? $"● Tray Active · {activeTag}" : "● Running (Tray)";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
@@ -399,12 +417,14 @@ public partial class MainWindow : Window
         }
 
         int hz = NvidiaDrsService.GetMonitorMaxHz();
-        int vramMb = _app.LatestTelemetry.VramTotalMb;
+        int vramMb = liveT.VramTotalMb;
         string vramTip = vramMb is > 0 and <= 8500
             ? (is40 ? " · 8 GB GPU tip: 75% Flow (or 3.1 Perf at 2×)" : " · 8 GB GPU tip: 75% Flow + Perf saves ~300 MB VRAM")
             : "";
         string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game profile(s) synced" : "Per-game AutoScale ready";
-        TxtWinLsfgSub.Text = $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}";
+        TxtWinLsfgSub.Text = lsfgStarved
+            ? $"⚠ GPU pegged at {liveT.GpuLoadPercent}% — cap base FPS (45–60) for 15–20% headroom or switch to LSFG 3.1 Perf."
+            : $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}";
 
         void StylePill(Button b, bool active, Color accent)
         {
@@ -1060,8 +1080,11 @@ public partial class MainWindow : Window
     private void OnTelemetryUpdated(TelemetrySnapshot t)
     {
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
+        string fpsPillText = t.IsLsfgActive && t.FpsBaseCurrent > 0
+            ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS (LSFG)"
+            : $"{t.FpsCurrent:F0} FPS";
         SetText(TopGpuPill, t.FpsCurrent > 0
-            ? $"{t.FpsCurrent:F0} FPS • {shortGpu} • {t.TempC}°C"
+            ? $"{fpsPillText} • {shortGpu} • {t.TempC}°C"
             : $"{shortGpu} • {t.TempC}°C");
         SetText(SideFooterMeta, $"v{UpdateCheckService.CurrentVersion} • Driver {t.DriverVersion} • {t.SelfRamMb:F0} MB");
 
@@ -1119,6 +1142,11 @@ public partial class MainWindow : Window
                 RenderGamesList();
                 RenderProfileDiffCard(force: true);
                 RefreshFocusLiveStatus();
+                RefreshWinLsfgUi();
+            }
+            else if (t.IsLsfgActive)
+            {
+                RefreshWinLsfgUi();
             }
         }
 

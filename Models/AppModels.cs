@@ -46,6 +46,8 @@ public sealed class TelemetrySnapshot
 
     // Built-in Native Kernel ETW real-time FPS / Frametime / GPU Busy / Presentation Mode metrics
     public double FpsCurrent { get; init; }
+    public double FpsBaseCurrent { get; init; }
+    public bool IsLsfgActive { get; init; }
     public double FpsOnePercentLow { get; init; }
     public double FpsZeroPointOnePercentLow { get; init; }
     public double FrametimeMs { get; init; }

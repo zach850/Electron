@@ -882,6 +882,56 @@ try
     Assert(lsStoreReload.Settings.PerGameExtras.TryGetValue("eldenring.exe", out var lsEx) && lsEx.LsfgMode == "2x" && lsEx.FpsCap == 60,
         "SettingsStore round-trips PerGameExtraSettings.LsfgMode cleanly");
 
+    // 13. LOSSLESS SCALING ETW OUTPUT FPS DETECTION, HUD READOUT & GPU STARVATION DIAGNOSTICS (v2.1.3)
+    Assert(FpsMonitorService.IsLosslessScalingExe("LosslessScaling.exe") &&
+           FpsMonitorService.IsIgnoredDesktopApp("LosslessScaling.exe") &&
+           !FpsMonitorService.IsLosslessScalingExe("SHProto-Win64-Shipping.exe"),
+        "LosslessScaling.exe is recognized for LSFG output tracking while remaining excluded from primary game selection");
+    Assert(FpsMonitorService.ShouldTreatAsActiveLsfgOutput(45, 90, 60) &&
+           FpsMonitorService.ShouldTreatAsActiveLsfgOutput(60, 72, 40) &&
+           !FpsMonitorService.ShouldTreatAsActiveLsfgOutput(60, 12, 20) &&
+           !FpsMonitorService.ShouldTreatAsActiveLsfgOutput(45, 90, 5) &&
+           !FpsMonitorService.ShouldTreatAsActiveLsfgOutput(0, 90, 60),
+        "ShouldTreatAsActiveLsfgOutput detects genuine 1.2x-4x frame gen and ignores idle WinUI repaints");
+
+    var lsfgSnap = new TelemetrySnapshot
+    {
+        GpuName = "NVIDIA GeForce RTX 3070",
+        GpuLoadPercent = 98,
+        VramUsedMb = 6200,
+        VramTotalMb = 8192,
+        FpsCurrent = 90,
+        FpsBaseCurrent = 45,
+        IsLsfgActive = true,
+        PresentMode = "HW Flip · LSFG",
+    };
+    var normalSnap = new TelemetrySnapshot
+    {
+        GpuName = "NVIDIA GeForce RTX 3070",
+        GpuLoadPercent = 80,
+        VramUsedMb = 5200,
+        VramTotalMb = 8192,
+        FpsCurrent = 60,
+        FpsBaseCurrent = 0,
+        IsLsfgActive = false,
+    };
+    Assert(NativeCornerHud.FormatFpsReadout(lsfgSnap, includeUnit: true) == "45→90 FPS" &&
+           NativeCornerHud.FormatFpsReadout(lsfgSnap, includeUnit: false) == "45→90" &&
+           NativeCornerHud.FormatFpsReadout(normalSnap, includeUnit: true) == "60 FPS",
+        "NativeCornerHud formats Base→Output FPS cleanly when LSFG is active and standard FPS otherwise");
+
+    var lsfgDiags = NvmlService.Diagnose(lsfgSnap);
+    var normalDiags = NvmlService.Diagnose(normalSnap);
+    Assert(lsfgDiags.Any(d => d.Title.Contains("LSFG GPU Starvation", StringComparison.OrdinalIgnoreCase)) &&
+           !normalDiags.Any(d => d.Title.Contains("LSFG", StringComparison.OrdinalIgnoreCase)),
+        "NvmlService.Diagnose flags LSFG GPU starvation at >=96% GPU load without false positives");
+
+    var lsfgPlan = new GameOptimizerService().BuildPlan(
+        new ActiveGameInfo { Name = "SILENT HILL 2", ExeName = "SHProto-Win64-Shipping.exe" },
+        lsfgSnap, "balanced-uv");
+    Assert(lsfgPlan.BottleneckBadge == "LSFG STARVED" && lsfgPlan.BottleneckSeverity == "warn",
+        $"GameOptimizerService flags LSFG STARVED when GPU is maxed out during scaling ({lsfgPlan.BottleneckBadge})");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

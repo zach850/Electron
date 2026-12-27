@@ -598,6 +598,8 @@ public sealed class NvmlService : IDisposable
                     RamUsedGb = ramUsed,
                     RamTotalGb = ramTotal,
                     FpsCurrent = fpsFallback.Fps,
+                    FpsBaseCurrent = fpsFallback.BaseFps,
+                    IsLsfgActive = fpsFallback.IsLsfgActive,
                     FpsOnePercentLow = fpsFallback.OnePercentLow,
                     FpsZeroPointOnePercentLow = fpsFallback.ZeroPointOnePercentLow,
                     FrametimeMs = fpsFallback.FrametimeMs,
@@ -624,6 +626,8 @@ public sealed class NvmlService : IDisposable
                 RamUsedGb = ramUsed,
                 RamTotalGb = ramTotal,
                 FpsCurrent = fpsNoGpu.Fps,
+                FpsBaseCurrent = fpsNoGpu.BaseFps,
+                IsLsfgActive = fpsNoGpu.IsLsfgActive,
                 FpsOnePercentLow = fpsNoGpu.OnePercentLow,
                 FpsZeroPointOnePercentLow = fpsNoGpu.ZeroPointOnePercentLow,
                 FrametimeMs = fpsNoGpu.FrametimeMs,
@@ -748,6 +752,8 @@ public sealed class NvmlService : IDisposable
             RamUsedGb = ramUsed,
             RamTotalGb = ramTotal,
             FpsCurrent = fps.Fps,
+            FpsBaseCurrent = fps.BaseFps,
+            IsLsfgActive = fps.IsLsfgActive,
             FpsOnePercentLow = fps.OnePercentLow,
             FpsZeroPointOnePercentLow = fps.ZeroPointOnePercentLow,
             FrametimeMs = fps.FrametimeMs,
@@ -1409,6 +1415,17 @@ public sealed class NvmlService : IDisposable
         var list = new List<BottleneckDiagnostic>();
         double vramPct = t.VramTotalMb > 0 ? (t.VramUsedMb * 100.0 / t.VramTotalMb) : 0;
         double ramPct = t.RamTotalGb > 0 ? (t.RamUsedGb * 100.0 / t.RamTotalGb) : 0;
+
+        if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
+        {
+            list.Add(new BottleneckDiagnostic
+            {
+                Severity = "warn",
+                Title = $"LSFG GPU Starvation (GPU {t.GpuLoadPercent}%)",
+                Detail = $"GPU is maxed out while Lossless Scaling is active ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS), starving frame pacing.",
+                Action = "Cap base FPS (~45–60) so GPU sits at 75–85%, or switch to LSFG 3.1 Performance Mode.",
+            });
+        }
 
         if (vramPct >= 90)
         {

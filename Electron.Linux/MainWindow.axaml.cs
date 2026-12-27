@@ -51,6 +51,8 @@ public partial class MainWindow : Window
     private int _perGameTick;
     private int _perGamePolling;
     private DateTime _lastGamesScanUtc = DateTime.UtcNow;
+    private volatile bool _cachedLsfgActive;
+    private volatile int _cachedLsfgMult = 1;
 
     public MainWindow() : this((App)Application.Current!) { }
 
@@ -342,7 +344,10 @@ public partial class MainWindow : Window
         }
 
         if (_miniHud != null)
+        {
+            _miniHud.SetLsfgState(_cachedLsfgActive, _cachedLsfgMult);
             _miniHud.UpdateTelemetry(t, _latestHh);
+        }
 
         _app.PcFans.Tick(t.TempC, t.CpuTempC, t.CpuTempAvailable);
         _app.PerGameProfiles.RecordSessionSample(t);
@@ -366,7 +371,13 @@ public partial class MainWindow : Window
         {
             Task.Run(() =>
             {
-                try { _app.PerGameProfiles.PollTick(); }
+                try
+                {
+                    _app.PerGameProfiles.PollTick();
+                    var ls = _app.Lsfg.GetStatus();
+                    _cachedLsfgActive = ls.ActiveInGame && ls.Multiplier >= 2;
+                    _cachedLsfgMult = ls.Multiplier;
+                }
                 finally { System.Threading.Interlocked.Exchange(ref _perGamePolling, 0); }
             });
         }
@@ -644,7 +655,18 @@ public partial class MainWindow : Window
             BtnLinuxLsfgCopy.IsVisible = true;
             BtnLinuxLsfgRepair.Content = st.Issues.Count > 0 ? "Fix Issues" : "Verify";
 
-            if (st.ActiveInGame)
+            _cachedLsfgActive = st.ActiveInGame && st.Multiplier >= 2;
+            _cachedLsfgMult = st.Multiplier;
+            bool lsfgStarved = st.ActiveInGame && st.Multiplier >= 2 && _latest.GpuLoadPercent >= 96;
+
+            if (lsfgStarved)
+            {
+                TxtLinuxLsfgStatus.Text = $"⚠ LIVE · {st.Multiplier}× · GPU {_latest.GpuLoadPercent}%";
+                TxtLinuxLsfgStatus.Foreground = BrushHex("#FBBF24");
+                BadgeLinuxLsfgStatus.Background = BrushHex("#271B09");
+                BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#D97706");
+            }
+            else if (st.ActiveInGame)
             {
                 TxtLinuxLsfgStatus.Text = $"● LIVE · {(st.Multiplier <= 1 ? "1×" : $"{st.Multiplier}×")}";
                 TxtLinuxLsfgStatus.Foreground = BrushHex("#34D399");
@@ -666,12 +688,16 @@ public partial class MainWindow : Window
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#1B415C");
             }
 
-            string regNote = st.Issues.Count > 0
-                ? $"⚠ {st.Issues[0]}"
-                : (st.RegisteredGameCount > 0
-                    ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
-                    : "Changes hot-reload live mid-game");
-            TxtLinuxLsfgSub.Text = $"{regNote} · Profile '{st.ProfileName}' · FP16 {(st.AllowFp16 ? "ON" : "OFF")}";
+            string regNote = lsfgStarved
+                ? $"⚠ GPU pegged at {_latest.GpuLoadPercent}% — cap base FPS (15–20% headroom) or switch to LSFG 3.1 Perf"
+                : (st.Issues.Count > 0
+                    ? $"⚠ {st.Issues[0]}"
+                    : (st.RegisteredGameCount > 0
+                        ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
+                        : "Changes hot-reload live mid-game"));
+            TxtLinuxLsfgSub.Text = lsfgStarved
+                ? regNote
+                : $"{regNote} · Profile '{st.ProfileName}' · FP16 {(st.AllowFp16 ? "ON" : "OFF")}";
 
             void StylePill(Button b, bool active, string hex)
             {
@@ -2045,6 +2071,7 @@ public partial class MainWindow : Window
     {
         if (_miniHud == null) return;
         _miniHud.SetActiveProfileLabel(ResolveLinuxProfileLabel(_app.Store.Settings.ActiveProfileId));
+        _miniHud.SetLsfgState(_cachedLsfgActive, _cachedLsfgMult);
         _miniHud.ApplyStyle(_app.Store.Settings.MangoHud);
         _miniHud.UpdateTelemetry(_latest, _latestHh);
     }

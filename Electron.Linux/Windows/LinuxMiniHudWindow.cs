@@ -43,6 +43,8 @@ public sealed class LinuxMiniHudWindow : Window
     private bool _showBattery = true;
     private bool _showFans = true;
     private string _activeProfileLabel = "Stock";
+    private bool _lsfgActive;
+    private int _lsfgMultiplier = 1;
     private bool _userDragged;
 
     public LinuxMiniHudWindow()
@@ -125,6 +127,18 @@ public sealed class LinuxMiniHudWindow : Window
         _activeProfileLabel = string.IsNullOrWhiteSpace(label) ? "Stock" : label.Trim();
     }
 
+    public void SetLsfgState(bool active, int multiplier)
+    {
+        _lsfgActive = active && multiplier >= 2;
+        _lsfgMultiplier = Math.Clamp(multiplier, 1, 4);
+    }
+
+    public static string FormatLsfgBadge(bool active, int multiplier, int gpuLoadPercent)
+    {
+        if (!active || multiplier < 2) return "";
+        return gpuLoadPercent >= 96 ? $"⚠ LSFG {multiplier}×" : $"LSFG {multiplier}×";
+    }
+
     public void ApplyStyle(MangoHudSettings cfg)
     {
         bool cornerChanged = !_corner.Equals(cfg.Position, StringComparison.OrdinalIgnoreCase);
@@ -167,7 +181,9 @@ public sealed class LinuxMiniHudWindow : Window
         int lim = hh.IsHandheld ? hh.SplW : gpu.PowerLimitW;
 
         string cpuColor = gpu.CpuTempC >= 85 ? "#FB7185" : gpu.CpuTempC >= 78 ? "#F59E0B" : "#E2E8F0";
-        string gpuColor = gpu.TempC >= 82 ? "#FB7185" : gpu.TempC >= 74 ? "#F59E0B" : "#34D399";
+        bool lsfgStarved = _lsfgActive && gpu.GpuLoadPercent >= 96;
+        string gpuColor = gpu.TempC >= 82 ? "#FB7185" : (gpu.TempC >= 74 || lsfgStarved) ? "#F59E0B" : "#34D399";
+        string lsfgBadge = FormatLsfgBadge(_lsfgActive, _lsfgMultiplier, gpu.GpuLoadPercent);
 
         _cPower.IsVisible = _showPower;
         _cPower.Text = lim > 0 ? $"{w:F1}W / {lim}W" : $"{w:F1}W";
@@ -192,22 +208,25 @@ public sealed class LinuxMiniHudWindow : Window
         }
 
         bool showFan = _showFans && (hh.SupportsHardwareFanCurve || gpu.FanPercent > 0);
-        _cFans.IsVisible = showFan || _showProfile;
-        if (showFan || _showProfile)
+        _cFans.IsVisible = showFan || _showProfile || !string.IsNullOrEmpty(lsfgBadge);
+        if (showFan || _showProfile || !string.IsNullOrEmpty(lsfgBadge))
         {
             string fStr = showFan ? (hh.SupportsHardwareFanCurve ? $"• {hh.Fan1Rpm}/{hh.Fan2Rpm} RPM" : $"• Fan {gpu.FanPercent}%") : "";
             string pStr = _showProfile ? $" • {_activeProfileLabel}" : "";
-            _cFans.Text = (fStr + pStr).Trim();
+            string lStr = !string.IsNullOrEmpty(lsfgBadge) ? $" • {lsfgBadge}" : "";
+            _cFans.Text = (fStr + pStr + lStr).Trim();
+            _cFans.Foreground = Brush(lsfgStarved ? "#F59E0B" : (!string.IsNullOrEmpty(lsfgBadge) ? "#22D3EE" : "#C4B5FD"));
         }
 
         if (_layout != "bar")
         {
             bool isStack = _layout == "stack";
             string modeTag = _showProfile ? _activeProfileLabel : (hh.IsHandheld ? (hh.OnAcPower ? "AC" : "BAT") : gpu.GpuVendor);
-            _eHeader.IsVisible = _showPower || _showProfile;
+            string lsfgSuffix = !string.IsNullOrEmpty(lsfgBadge) ? $" · {lsfgBadge}" : "";
+            _eHeader.IsVisible = _showPower || _showProfile || !string.IsNullOrEmpty(lsfgBadge);
             _eHeader.Text = isStack
-                ? $"{(_showPower ? $"PWR {w:F0}W" : "Electron")}{(_showProfile ? $" · {_activeProfileLabel}" : "")}"
-                : $"⚡ Electron  •  {w:F1}W{(lim > 0 ? $" / {lim}W" : "")}  •  {modeTag}";
+                ? $"{(_showPower ? $"PWR {w:F0}W" : "Electron")}{(_showProfile ? $" · {_activeProfileLabel}" : "")}{lsfgSuffix}"
+                : $"⚡ Electron  •  {w:F1}W{(lim > 0 ? $" / {lim}W" : "")}  •  {modeTag}{lsfgSuffix}";
 
             _eGpuRow.IsVisible = _showGpu || _showVram;
             _eGpuRow.Text = isStack

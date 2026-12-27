@@ -411,12 +411,22 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
     private float MeasureW(Graphics g, string text, Font font)
         => g.MeasureString(text, font, 2000, TypoFormat).Width;
 
+    public static string FormatFpsReadout(TelemetrySnapshot t, bool includeUnit = true)
+    {
+        if (t.FpsCurrent <= 0) return "";
+        if (t.IsLsfgActive && t.FpsBaseCurrent > 0)
+            return includeUnit
+                ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS"
+                : $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0}";
+        return includeUnit ? $"{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0}";
+    }
+
     private List<(string Label, string Value, Brush ValueBrush)> BuildStackRows()
     {
         var t = _snapshot;
         var rows = new List<(string, string, Brush)>(8);
         if (_showFps && t.FpsCurrent > 0)
-            rows.Add(("FPS", $"{t.FpsCurrent:F0}", _brGreen));
+            rows.Add((t.IsLsfgActive && t.FpsBaseCurrent > 0 ? "LSFG" : "FPS", FormatFpsReadout(t, includeUnit: false), _brGreen));
         if (_showLows && t.FpsCurrent > 0)
         {
             string lows = t.FpsZeroPointOnePercentLow > 0
@@ -425,7 +435,10 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             rows.Add(("LOW", lows, _brSub));
         }
         if (_showGpu)
-            rows.Add(("GPU", $"{t.GpuLoadPercent}% · {t.TempC}°C", TempBrush(t.TempC)));
+        {
+            bool lsfgStarved = t.IsLsfgActive && t.GpuLoadPercent >= 96;
+            rows.Add(("GPU", $"{t.GpuLoadPercent}% · {t.TempC}°C", lsfgStarved ? _brAmber : TempBrush(t.TempC)));
+        }
         if (_showPower)
         {
             string pw = t.VoltageMv > 0 ? $"{t.PowerDrawW:F0}W · {t.VoltageMv:F0}mV" : $"{t.PowerDrawW:F0}W";
@@ -459,7 +472,9 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
             if (_showFps && t.FpsCurrent > 0)
             {
-                w += MeasureW(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps);
+                w += MeasureW(g, FormatFpsReadout(t, includeUnit: true), _fontStripFps);
+                if (t.IsLsfgActive && t.FpsBaseCurrent > 0)
+                    w += MeasureW(g, " LSFG", _fontCardSub);
                 if (_showLows)
                 {
                     string lStr = t.FpsZeroPointOnePercentLow > 0
@@ -522,7 +537,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         }
         else
         {
-            int w = S(226 * _fontScale);
+            int w = S((t.IsLsfgActive && t.FpsBaseCurrent > 0 ? 256 : 226) * _fontScale);
             float h = Sf(7);
             if (_showFps && t.FpsCurrent > 0) h += _fontCardFps.Height + Sf(4);
             if (_showGpu || _showPower) h += _fontCardRow1.Height + Sf(3);
@@ -773,7 +788,12 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
         if (_showFps && t.FpsCurrent > 0)
         {
-            x = DrawSeg(g, $"{t.FpsCurrent:F0} FPS", _fontStripFps, _brGreen, x, yFps);
+            x = DrawSeg(g, FormatFpsReadout(t, includeUnit: true), _fontStripFps, _brGreen, x, yFps);
+            if (t.IsLsfgActive && t.FpsBaseCurrent > 0)
+            {
+                float yTag = (_height - _fontCardSub.Height) * 0.5f;
+                x = DrawSeg(g, " LSFG", _fontCardSub, _brCyan, x, yTag);
+            }
             if (_showLows)
             {
                 string lStr = t.FpsZeroPointOnePercentLow > 0
@@ -787,7 +807,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         if (_showGpu)
         {
             DrawSep();
-            x = DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed, _brBrightText, x, yMed);
+            bool lsfgStarved = t.IsLsfgActive && t.GpuLoadPercent >= 96;
+            x = DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontStripMed, lsfgStarved ? _brAmber : _brBrightText, x, yMed);
             x = DrawSeg(g, " · ", _fontStrip, _brSep, x, yReg);
             x = DrawSeg(g, $"{t.TempC}°C", _fontStripMed, TempBrush(t.TempC), x, yMed);
         }
@@ -861,9 +882,12 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
 
         if (_showFps && t.FpsCurrent > 0)
         {
-            float x = DrawSeg(g, $"{t.FpsCurrent:F0}", _fontCardFps, _brGreen, padX, y);
+            float x = DrawSeg(g, FormatFpsReadout(t, includeUnit: false), _fontCardFps, _brGreen, padX, y);
             float ySub = y + (_fontCardFps.Height - _fontCardSub.Height) - Sf(1.5);
-            x = DrawSeg(g, " FPS  ", _fontCardSub, _brSub, x, ySub);
+            if (t.IsLsfgActive && t.FpsBaseCurrent > 0)
+                x = DrawSeg(g, " LSFG  ", _fontCardSub, _brCyan, x, ySub);
+            else
+                x = DrawSeg(g, " FPS  ", _fontCardSub, _brSub, x, ySub);
             if (_showLows)
             {
                 string lows = t.FpsZeroPointOnePercentLow > 0
@@ -883,7 +907,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         {
             if (_showGpu)
             {
-                DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontCardRow1, _brBrightText, padX, y);
+                bool lsfgStarved = t.IsLsfgActive && t.GpuLoadPercent >= 96;
+                DrawSeg(g, $"GPU {t.GpuLoadPercent}%", _fontCardRow1, lsfgStarved ? _brAmber : _brBrightText, padX, y);
                 string tempStr = $"{t.TempC}°C";
                 float tempW = MeasureW(g, tempStr, _fontCardRow1);
                 DrawSeg(g, tempStr, _fontCardRow1, TempBrush(t.TempC), (_width - tempW) * 0.5f, y);

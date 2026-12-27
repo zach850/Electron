@@ -274,7 +274,14 @@ public sealed class GameOptimizerService
         bool gpuBound = false;
         bool hasGpuBusy = (hasGame || t.GpuLoadPercent >= 25) && t.FrametimeMs >= 0.5 && t.GpuBusyMs >= 0.2;
 
-        if (vramPct >= 88)
+        if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
+        {
+            gpuBound = true;
+            badge = "LSFG STARVED";
+            severity = "warn";
+            diagnosis = $"GPU at {t.GpuLoadPercent}% during LSFG ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS) — cap base FPS (45–60) or use LSFG 3.1 Perf.";
+        }
+        else if (vramPct >= 88)
         {
             vramCapped = true;
             badge = "VRAM-CAPPED";
