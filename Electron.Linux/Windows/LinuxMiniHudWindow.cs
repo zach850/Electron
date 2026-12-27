@@ -133,10 +133,10 @@ public sealed class LinuxMiniHudWindow : Window
         _lsfgMultiplier = Math.Clamp(multiplier, 1, 4);
     }
 
-    public static string FormatLsfgBadge(bool active, int multiplier, int gpuLoadPercent)
+    public static string FormatLsfgBadge(bool active, int multiplier, int gpuLoadPercent, double vramPct = 0)
     {
         if (!active || multiplier < 2) return "";
-        return gpuLoadPercent >= 96 ? $"⚠ LSFG {multiplier}×" : $"LSFG {multiplier}×";
+        return (gpuLoadPercent >= 96 || vramPct >= 92) ? $"⚠ LSFG {multiplier}×" : $"LSFG {multiplier}×";
     }
 
     public void ApplyStyle(MangoHudSettings cfg)
@@ -181,9 +181,10 @@ public sealed class LinuxMiniHudWindow : Window
         int lim = hh.IsHandheld ? hh.SplW : gpu.PowerLimitW;
 
         string cpuColor = gpu.CpuTempC >= 85 ? "#FB7185" : gpu.CpuTempC >= 78 ? "#F59E0B" : "#E2E8F0";
-        bool lsfgStarved = _lsfgActive && gpu.GpuLoadPercent >= 96;
+        double vramPct = gpu.VramTotalMb > 0 ? (gpu.VramUsedMb * 100.0 / gpu.VramTotalMb) : 0;
+        bool lsfgStarved = _lsfgActive && (gpu.GpuLoadPercent >= 96 || vramPct >= 92);
         string gpuColor = gpu.TempC >= 82 ? "#FB7185" : (gpu.TempC >= 74 || lsfgStarved) ? "#F59E0B" : "#34D399";
-        string lsfgBadge = FormatLsfgBadge(_lsfgActive, _lsfgMultiplier, gpu.GpuLoadPercent);
+        string lsfgBadge = FormatLsfgBadge(_lsfgActive, _lsfgMultiplier, gpu.GpuLoadPercent, vramPct);
 
         _cPower.IsVisible = _showPower;
         _cPower.Text = lim > 0 ? $"{w:F1}W / {lim}W" : $"{w:F1}W";

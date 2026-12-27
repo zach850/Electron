@@ -932,6 +932,54 @@ try
     Assert(lsfgPlan.BottleneckBadge == "LSFG STARVED" && lsfgPlan.BottleneckSeverity == "warn",
         $"GameOptimizerService flags LSFG STARVED when GPU is maxed out during scaling ({lsfgPlan.BottleneckBadge})");
 
+    // 14. LSFG GLOBAL->PER-GAME PROPAGATION, SMOOTH PACING (Q1+DEFAULT) & VRAM SPILLOVER WARNING (v2.1.4)
+    var lsfgVramSnap = new TelemetrySnapshot
+    {
+        GpuName = "NVIDIA GeForce RTX 3070",
+        GpuLoadPercent = 77,
+        VramUsedMb = 7600,
+        VramTotalMb = 8192,
+        FpsCurrent = 120,
+        FpsBaseCurrent = 60,
+        IsLsfgActive = true,
+        PresentMode = "HW Flip · LSFG",
+    };
+    var lsfgVramDiags = NvmlService.Diagnose(lsfgVramSnap);
+    var lsfgVramPlan = new GameOptimizerService().BuildPlan(
+        new ActiveGameInfo { Name = "SILENT HILL 2", ExeName = "SHProto-Win64-Shipping.exe" },
+        lsfgVramSnap, "balanced-uv");
+    Assert(lsfgVramDiags.Any(d => d.Title.Contains("LSFG VRAM Spillover", StringComparison.OrdinalIgnoreCase)) &&
+           lsfgVramPlan.BottleneckBadge == "LSFG VRAM FULL",
+        "LSFG VRAM spillover (>=92% VRAM) triggers dedicated diagnostics even when GPU load is <96%");
+
+    // Propagate global Model (4.0 -> 3.1), Flow (65%), Pacing (Smooth Q1 / Low-Lat Q0) & Capture (WGC) to existing per-game profile
+    var syncSh2 = lsSvc.SyncPerGameProfile("SILENT HILL 2", @"C:\Games\SH2\SHProto-Win64-Shipping.exe", "3x", monitorHz: 360);
+    var propModel = lsSvc.SetModel("LSFG3");
+    var propFlow = lsSvc.UpdateDefaultProfile(flowScale: 65, performanceMode: true);
+    var propCap = lsSvc.SetCaptureApi("WGC");
+    var propPace = lsSvc.SetPacingMode("smooth");
+    string propXml = File.ReadAllText(lsXml);
+    var propDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var sh2Prof = propDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .FirstOrDefault(p => p.Element("Title")?.Value == "SILENT HILL 2");
+    Assert(syncSh2.Ok && propModel.Ok && propFlow.Ok && propCap.Ok && propPace.Ok && sh2Prof != null &&
+           sh2Prof.Element("FrameGeneration")?.Value == "LSFG3" &&
+           sh2Prof.Element("LSFG3Multiplier")?.Value == "3" &&
+           sh2Prof.Element("LSFGFlowScale")?.Value == "65" &&
+           sh2Prof.Element("CaptureApi")?.Value == "WGC" &&
+           sh2Prof.Element("QueueTarget")?.Value == "1" &&
+           sh2Prof.Element("SyncMode")?.Value == "DEFAULT" &&
+           lsSvc.GetStatus().PacingMode == "smooth",
+        "Global Model/Flow/Capture/Pacing propagate to existing per-game profiles while preserving per-game 3x multiplier & Q1 smooth pacing");
+
+    var lowLatRes = lsSvc.SetPacingMode("lowlat");
+    var lowLatDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var sh2LowLat = lowLatDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .FirstOrDefault(p => p.Element("Title")?.Value == "SILENT HILL 2");
+    Assert(lowLatRes.Ok && lsSvc.GetStatus().PacingMode == "lowlat" &&
+           sh2LowLat?.Element("QueueTarget")?.Value == "0" && sh2LowLat?.Element("SyncMode")?.Value == "OFF",
+        "SetPacingMode(lowlat) writes QueueTarget=0 & SyncMode=OFF across Default and per-game profiles");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

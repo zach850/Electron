@@ -451,7 +451,10 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             rows.Add(("CPU", cp, cBr));
         }
         if (_showVram)
-            rows.Add(("VRAM", $"{t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G", _brSub));
+        {
+            bool lsfgVramHigh = t.IsLsfgActive && t.VramTotalMb > 0 && (t.VramUsedMb * 100.0 / t.VramTotalMb) >= 92;
+            rows.Add(("VRAM", $"{t.VramUsedMb / 1024.0:F1}/{t.VramTotalMb / 1024.0:F0}G", lsfgVramHigh ? _brAmber : _brSub));
+        }
         if (_showProfile)
             rows.Add(("PROF", _activeProfileLabel, _brCyan));
         if (rows.Count == 0)
@@ -836,7 +839,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         if (_showVram)
         {
             DrawSep();
-            x = DrawSeg(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip, _brSub, x, yReg);
+            bool lsfgVramHigh = t.IsLsfgActive && t.VramTotalMb > 0 && (t.VramUsedMb * 100.0 / t.VramTotalMb) >= 92;
+            x = DrawSeg(g, $"{t.VramUsedMb / 1024.0:F1}G", _fontStrip, lsfgVramHigh ? _brAmber : _brSub, x, yReg);
         }
 
         if (_showProfile)

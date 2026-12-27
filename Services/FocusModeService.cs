@@ -50,7 +50,109 @@ public sealed class FocusModeService : IDisposable
 
     public bool IsSessionActive => !string.IsNullOrEmpty(_activeExeName);
     public string? ActiveGameName => _activeGameName;
+    public string? ActiveExeName => _activeExeName;
     public IReadOnlyList<string> LastActions => _lastActions;
+
+    /// <summary>
+    /// If the user edits per-game Extras (FPS Cap, Fan Preset, LSFG mode) while that game is
+    /// currently running, apply the changes live immediately and update the active session banner
+    /// while preserving the pre-game saved values for clean revert on game exit.
+    /// </summary>
+    public bool ApplyLiveExtrasIfActive(string exeKey, PerGameExtraSettings? ex)
+    {
+        if (string.IsNullOrWhiteSpace(exeKey)) return false;
+        bool updated = false;
+        lock (_tickLock)
+        {
+            if (string.IsNullOrEmpty(_activeExeName)) return false;
+            bool match = _activeExeName.Equals(exeKey, StringComparison.OrdinalIgnoreCase) ||
+                         StripExe(_activeExeName).Equals(StripExe(exeKey), StringComparison.OrdinalIgnoreCase);
+            if (!match) return false;
+
+            // 1. Live Driver FPS Cap update
+            _lastActions.RemoveAll(a => a.StartsWith("FPS Cap →", StringComparison.Ordinal));
+            if (ex != null && ex.FpsCap > 0)
+            {
+                if (_nvidiaDrs is { IsAvailable: true })
+                {
+                    if (!_appliedFpsCap)
+                        _savedFpsCap = _nvidiaDrs.ReadStatus().FrameRateLimitFps;
+                    var capRes = _nvidiaDrs.SetExactFpsCap((uint)ex.FpsCap);
+                    if (capRes.Ok)
+                    {
+                        _appliedFpsCap = true;
+                        _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                    }
+                }
+                else if (!_nvml.IsNvidia)
+                {
+                    var capRes = _nvml.SetVendorDriverFpsCap(ex.FpsCap);
+                    if (capRes.Ok)
+                    {
+                        if (!_appliedFpsCap) _savedFpsCap = 0;
+                        _appliedFpsCap = true;
+                        _lastActions.Add($"FPS Cap → {ex.FpsCap}");
+                    }
+                }
+            }
+            else if (_appliedFpsCap)
+            {
+                if (_nvidiaDrs is { IsAvailable: true })
+                    _nvidiaDrs.SetExactFpsCap(_savedFpsCap);
+                else if (!_nvml.IsNvidia)
+                    _nvml.SetVendorDriverFpsCap(0);
+                _appliedFpsCap = false;
+                _savedFpsCap = 0;
+            }
+
+            // 2. Live GPU Fan Preset update
+            _lastActions.RemoveAll(a => a.StartsWith("Fans →", StringComparison.Ordinal));
+            if (ex != null && !string.IsNullOrWhiteSpace(ex.FanPreset))
+            {
+                if (!_appliedFanPreset)
+                {
+                    _savedFanCurve = new FanCurveConfig
+                    {
+                        Enabled = _nvml.FanCurve.Enabled,
+                        TempLowC = _nvml.FanCurve.TempLowC,
+                        FanLowPct = _nvml.FanCurve.FanLowPct,
+                        TempMidC = _nvml.FanCurve.TempMidC,
+                        FanMidPct = _nvml.FanCurve.FanMidPct,
+                        TempHighC = _nvml.FanCurve.TempHighC,
+                        FanHighPct = _nvml.FanCurve.FanHighPct,
+                    };
+                }
+                ApplyGpuFanPreset(ex.FanPreset);
+                _appliedFanPreset = true;
+                _lastActions.Add($"Fans → {ex.FanPreset}");
+            }
+            else if (_appliedFanPreset && _savedFanCurve != null)
+            {
+                _nvml.FanCurve.TempLowC = _savedFanCurve.TempLowC;
+                _nvml.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
+                _nvml.FanCurve.TempMidC = _savedFanCurve.TempMidC;
+                _nvml.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
+                _nvml.FanCurve.TempHighC = _savedFanCurve.TempHighC;
+                _nvml.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
+                _nvml.SetFanCurveEnabled(_savedFanCurve.Enabled);
+                _appliedFanPreset = false;
+                _savedFanCurve = null;
+            }
+
+            // 3. Live LSFG session badge update
+            _lastActions.RemoveAll(a => a.StartsWith("LSFG (", StringComparison.Ordinal));
+            if (ex != null && LosslessScalingService.IsActiveMode(ex.LsfgMode))
+            {
+                if (_config.AutoLaunchLosslessScaling && _losslessScaling != null)
+                    _losslessScaling.EnsureRunningMinimized();
+                _lastActions.Add($"LSFG ({ex.LsfgMode.ToUpperInvariant()}) → Tray Active");
+            }
+
+            updated = true;
+        }
+        if (updated) StateChanged?.Invoke();
+        return updated;
+    }
 
     public FocusModeService(NvmlService nvml, SettingsStore store, SessionLoggerService sessionLogger, FocusModeConfig config, Action<bool> setCornerHud, Action<string>? onProfileApplied = null, NvidiaDrsService? nvidiaDrs = null, LosslessScalingService? losslessScaling = null)
     {

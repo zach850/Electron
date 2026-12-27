@@ -33,6 +33,9 @@ public sealed class WindowsLsfgStatus
     public bool HdrSupport { get; init; }
     public bool MinimizeToTray { get; init; }
     public string CaptureApi { get; init; } = "DXGI";
+    public int QueueTarget { get; init; } = 1;
+    public string SyncMode { get; init; } = "DEFAULT";
+    public string PacingMode => (QueueTarget >= 1 && !string.Equals(SyncMode, "OFF", StringComparison.OrdinalIgnoreCase)) ? "smooth" : "lowlat";
     public string PresetId { get; init; } = "off";
     public int GameProfileCount { get; init; }
 }
@@ -329,6 +332,8 @@ public sealed class LosslessScalingService
         bool hdr = false;
         bool minTray = false;
         string capApi = "DXGI";
+        int queueTarget = 1;
+        string syncMode = "DEFAULT";
         int customCount = 0;
 
         if (hasXml)
@@ -355,6 +360,8 @@ public sealed class LosslessScalingService
                         gsync = ReadBool(def, "GsyncSupport", true);
                         hdr = ReadBool(def, "HdrSupport", false);
                         capApi = ReadStr(def, "CaptureApi", "DXGI");
+                        queueTarget = Math.Clamp(ReadInt(def, "QueueTarget", 1), 0, 2);
+                        syncMode = ReadStr(def, "SyncMode", "DEFAULT").ToUpperInvariant();
                     }
                 }
             }
@@ -392,6 +399,8 @@ public sealed class LosslessScalingService
             HdrSupport = hdr,
             MinimizeToTray = minTray,
             CaptureApi = capApi,
+            QueueTarget = queueTarget,
+            SyncMode = syncMode,
             PresetId = preset,
             GameProfileCount = customCount,
         };
@@ -438,7 +447,11 @@ public sealed class LosslessScalingService
             {
                 SetElement(p, "CaptureApi", api);
                 if (api == "WGC")
-                    SetElement(p, "QueueTarget", "0");
+                {
+                    int curQ = ReadInt(p, "QueueTarget", -1);
+                    if (curQ < 0 || curQ > 1)
+                        SetElement(p, "QueueTarget", "1");
+                }
             }
             SaveDocumentAtomically(doc);
 
@@ -453,6 +466,49 @@ public sealed class LosslessScalingService
         catch (Exception ex)
         {
             return (false, $"Failed to set Capture API: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Switches frame pacing across Default and all per-game profiles:
+    /// "smooth" = QueueTarget 1 + SyncMode DEFAULT (best for UE5 / VRR smoothness);
+    /// "lowlat" = QueueTarget 0 + SyncMode OFF (lowest latency when base FPS is rock-solid).
+    /// </summary>
+    public (bool Ok, string Message) SetPacingMode(string pacingMode, bool reloadIfRunning = false)
+    {
+        bool smooth = !string.Equals(pacingMode?.Trim(), "lowlat", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            if (!profilesEl.Elements("Profile").Any())
+                profilesEl.Add(CreateDefaultProfileElement());
+
+            int customSynced = 0;
+            foreach (var p in profilesEl.Elements("Profile"))
+            {
+                SetElement(p, "QueueTarget", smooth ? "1" : "0");
+                SetElement(p, "SyncMode", smooth ? "DEFAULT" : "OFF");
+                if (!string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase))
+                    customSynced++;
+            }
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+            string syncNote = customSynced > 0 ? $" (+{customSynced} game profile{(customSynced == 1 ? "" : "s")})" : "";
+            string desc = smooth ? "Smooth (Queue 1 · VSync Default)" : "Low-Latency (Queue 0 · Allow Tearing)";
+            return (true, $"LSFG Pacing → {desc}{syncNote}{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to set Pacing mode: {ex.Message}");
         }
     }
 
@@ -492,6 +548,36 @@ public sealed class LosslessScalingService
 
             string resolvedModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"), model);
             ApplyFieldsToProfile(def, enabled, resolvedModel, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
+
+            // Propagate global tuning knobs (Model, Flow, Perf, G-Sync, HDR) to existing AutoScale per-game profiles
+            // so switching e.g. LSFG 4.0 -> 3.1 or Flow 75% -> 50% immediately applies to already-configured games
+            // without clobbering their per-game AutoScale Path or per-game Multiplier/Mode!
+            bool hasGlobalKnob = model != null || flowScale.HasValue || performanceMode.HasValue || gsyncSupport.HasValue || hdrSupport.HasValue;
+            int customSynced = 0;
+            if (hasGlobalKnob)
+            {
+                foreach (var p in profilesEl.Elements("Profile"))
+                {
+                    if (ReferenceEquals(p, def) || string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string existingFg = ReadStr(p, "FrameGeneration", "Off");
+                    bool pActive = !string.Equals(existingFg, "Off", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(existingFg);
+                    ApplyFieldsToProfile(
+                        p,
+                        enabled: (model != null && pActive) ? true : null,
+                        model: model != null ? resolvedModel : null,
+                        mode: null,
+                        multiplier: null,
+                        adaptiveTargetFps: null,
+                        flowScale: flowScale,
+                        performanceMode: performanceMode,
+                        gsyncSupport: gsyncSupport,
+                        hdrSupport: hdrSupport);
+                    customSynced++;
+                }
+            }
+
             SaveDocumentAtomically(doc);
 
             string reloadNote = "";
@@ -500,8 +586,9 @@ public sealed class LosslessScalingService
                 var rel = ReloadMinimized();
                 if (rel.Ok) reloadNote = " (reloaded in tray)";
             }
+            string syncNote = customSynced > 0 ? $" · synced {customSynced} game profile{(customSynced == 1 ? "" : "s")}" : "";
 
-            return (true, $"{label ?? "Lossless Scaling updated"}{reloadNote}");
+            return (true, $"{label ?? "Lossless Scaling updated"}{syncNote}{reloadNote}");
         }
         catch (Exception ex)
         {
@@ -587,11 +674,12 @@ public sealed class LosslessScalingService
             SetElement(prof, "Path", canonicalExePath);
             SetElement(prof, "AutoScale", "true");
             SetElement(prof, "AutoScaleDelay", "3");
-            // On Windows 11 24H2+ (build >= 26100), WGC + QueueTarget 0 is Lossless Scaling v3.3's recommended default
+            // On Windows 11 24H2+ (build >= 26100), WGC + QueueTarget 1 + SyncMode DEFAULT gives smooth VRR pacing for DX12/UE5 games
             if (existing == null && Environment.OSVersion.Version.Build >= 26100)
             {
                 SetElement(prof, "CaptureApi", "WGC");
-                SetElement(prof, "QueueTarget", "0");
+                SetElement(prof, "QueueTarget", "1");
+                SetElement(prof, "SyncMode", "DEFAULT");
             }
 
             int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
@@ -774,7 +862,7 @@ public sealed class LosslessScalingService
         new XElement("LSFGFlowScale", "75"),
         new XElement("LSFGSize", "PERFORMANCE"),
         new XElement("FrameGeneration", "Off"),
-        new XElement("SyncMode", "OFF"),
+        new XElement("SyncMode", "DEFAULT"),
         new XElement("MaxFrameLatency", "2"),
         new XElement("GsyncSupport", "true"),
         new XElement("HdrSupport", "false"),

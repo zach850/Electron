@@ -657,11 +657,14 @@ public partial class MainWindow : Window
 
             _cachedLsfgActive = st.ActiveInGame && st.Multiplier >= 2;
             _cachedLsfgMult = st.Multiplier;
-            bool lsfgStarved = st.ActiveInGame && st.Multiplier >= 2 && _latest.GpuLoadPercent >= 96;
+            double vramPct = _latest.VramTotalMb > 0 ? (_latest.VramUsedMb * 100.0 / _latest.VramTotalMb) : 0;
+            bool lsfgGpuStarved = st.ActiveInGame && st.Multiplier >= 2 && _latest.GpuLoadPercent >= 96;
+            bool lsfgVramStarved = st.ActiveInGame && st.Multiplier >= 2 && vramPct >= 92;
 
-            if (lsfgStarved)
+            if (lsfgGpuStarved || lsfgVramStarved)
             {
-                TxtLinuxLsfgStatus.Text = $"⚠ LIVE · {st.Multiplier}× · GPU {_latest.GpuLoadPercent}%";
+                string metric = lsfgVramStarved ? $"VRAM {Math.Round(vramPct)}%" : $"GPU {_latest.GpuLoadPercent}%";
+                TxtLinuxLsfgStatus.Text = $"⚠ LIVE · {st.Multiplier}× · {metric}";
                 TxtLinuxLsfgStatus.Foreground = BrushHex("#FBBF24");
                 BadgeLinuxLsfgStatus.Background = BrushHex("#271B09");
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#D97706");
@@ -688,14 +691,16 @@ public partial class MainWindow : Window
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#1B415C");
             }
 
-            string regNote = lsfgStarved
-                ? $"⚠ GPU pegged at {_latest.GpuLoadPercent}% — cap base FPS (15–20% headroom) or switch to LSFG 3.1 Perf"
-                : (st.Issues.Count > 0
-                    ? $"⚠ {st.Issues[0]}"
-                    : (st.RegisteredGameCount > 0
-                        ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
-                        : "Changes hot-reload live mid-game"));
-            TxtLinuxLsfgSub.Text = lsfgStarved
+            string regNote = lsfgVramStarved
+                ? $"⚠ VRAM at {_latest.VramUsedMb / 1024.0:F1}/{_latest.VramTotalMb / 1024.0:F0} GB — drop Textures 1 notch or use LSFG 3.1 Perf"
+                : (lsfgGpuStarved
+                    ? $"⚠ GPU pegged at {_latest.GpuLoadPercent}% — cap base FPS (15–20% headroom) or switch to LSFG 3.1 Perf"
+                    : (st.Issues.Count > 0
+                        ? $"⚠ {st.Issues[0]}"
+                        : (st.RegisteredGameCount > 0
+                            ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
+                            : "Changes hot-reload live mid-game")));
+            TxtLinuxLsfgSub.Text = (lsfgGpuStarved || lsfgVramStarved)
                 ? regNote
                 : $"{regNote} · Profile '{st.ProfileName}' · FP16 {(st.AllowFp16 ? "ON" : "OFF")}";
 

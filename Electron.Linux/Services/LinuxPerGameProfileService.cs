@@ -108,6 +108,62 @@ public sealed class LinuxPerGameProfileService
         else
             _store.Settings.PerGameExtras[key] = extras;
         _store.Save();
+
+        // If this game is currently playing, apply Fan Preset & LSFG multiplier live while keeping saved pre-game values for exit revert
+        if (IsSessionActive && string.Equals(_activeGameKey, key, StringComparison.OrdinalIgnoreCase))
+        {
+            if (LinuxEnvironment.IsRoot())
+            {
+                if (!string.IsNullOrWhiteSpace(extras.FanPreset))
+                {
+                    if (!_appliedFanPreset)
+                    {
+                        _savedFanCurve = new FanCurveConfig
+                        {
+                            Enabled = _gpu.FanCurve.Enabled,
+                            FanLowPct = _gpu.FanCurve.FanLowPct,
+                            FanMidPct = _gpu.FanCurve.FanMidPct,
+                            FanHighPct = _gpu.FanCurve.FanHighPct,
+                        };
+                    }
+                    ApplyGpuFanPreset(extras.FanPreset);
+                    _appliedFanPreset = true;
+                }
+                else if (_appliedFanPreset && _savedFanCurve != null)
+                {
+                    _gpu.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
+                    _gpu.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
+                    _gpu.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
+                    _gpu.FanCurve.Enabled = _savedFanCurve.Enabled;
+                    if (!_savedFanCurve.Enabled) _gpu.RestoreGpuBiosFan();
+                    _appliedFanPreset = false;
+                    _savedFanCurve = null;
+                }
+            }
+
+            if (_lsfg != null)
+            {
+                int lsMult = LinuxLsfgService.ParseMultiplier(extras.LsfgMode);
+                if (lsMult >= 1)
+                {
+                    var lsSt = _lsfg.GetStatus();
+                    if (lsSt.Installed)
+                    {
+                        if (!_appliedLsfgOverride) _savedLsfgMultiplier = lsSt.Multiplier;
+                        if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
+                            _appliedLsfgOverride = true;
+                    }
+                }
+                else if (_appliedLsfgOverride)
+                {
+                    _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
+                    _appliedLsfgOverride = false;
+                    _savedLsfgMultiplier = 0;
+                }
+            }
+
+            ActiveGameChanged?.Invoke();
+        }
     }
 
     public void RecordSessionSample(LinuxTelemetrySnapshot snap, double liveFps = 0)

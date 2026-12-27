@@ -384,12 +384,15 @@ public partial class MainWindow : Window
 
         var liveT = _app.LatestTelemetry;
         bool lsfgLive = liveT.IsLsfgActive && liveT.FpsBaseCurrent > 0;
-        bool lsfgStarved = lsfgLive && liveT.GpuLoadPercent >= 96;
+        double liveVramPct = liveT.VramTotalMb > 0 ? (liveT.VramUsedMb * 100.0 / liveT.VramTotalMb) : 0;
+        bool lsfgGpuStarved = lsfgLive && liveT.GpuLoadPercent >= 96;
+        bool lsfgVramStarved = lsfgLive && liveVramPct >= 92;
 
         string activeTag = st.Enabled ? $"{(is40 ? "4.0" : "3.1")} {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "";
-        if (lsfgStarved)
+        if (lsfgGpuStarved || lsfgVramStarved)
         {
-            TxtWinLsfgStatus.Text = $"⚠ {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS · GPU {liveT.GpuLoadPercent}%";
+            string warnMetric = lsfgVramStarved ? $"VRAM {Math.Round(liveVramPct)}%" : $"GPU {liveT.GpuLoadPercent}%";
+            TxtWinLsfgStatus.Text = $"⚠ {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS · {warnMetric}";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(39, 27, 9));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(217, 119, 6));
@@ -422,9 +425,11 @@ public partial class MainWindow : Window
             ? (is40 ? " · 8 GB GPU tip: 75% Flow (or 3.1 Perf at 2×)" : " · 8 GB GPU tip: 75% Flow + Perf saves ~300 MB VRAM")
             : "";
         string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game profile(s) synced" : "Per-game AutoScale ready";
-        TxtWinLsfgSub.Text = lsfgStarved
-            ? $"⚠ GPU pegged at {liveT.GpuLoadPercent}% — cap base FPS (45–60) for 15–20% headroom or switch to LSFG 3.1 Perf."
-            : $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}";
+        TxtWinLsfgSub.Text = lsfgVramStarved
+            ? $"⚠ VRAM at {liveT.VramUsedMb / 1024.0:F1}/{liveT.VramTotalMb / 1024.0:F0} GB — drop Textures 1 notch or use LSFG 3.1 Perf to stop RAM spillover."
+            : (lsfgGpuStarved
+                ? $"⚠ GPU pegged at {liveT.GpuLoadPercent}% — cap base FPS (45–60) for 15–20% headroom or switch to LSFG 3.1 Perf."
+                : $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}");
 
         void StylePill(Button b, bool active, Color accent)
         {
@@ -450,18 +455,30 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgFlow90, st.FlowScale == 90, cyan);
         StylePill(BtnWinLsfgFlow100, st.FlowScale == 100, cyan);
 
+        bool isSmoothPace = st.PacingMode == "smooth";
+        StylePill(BtnWinLsfgPaceSmooth, isSmoothPace, cyan);
+        StylePill(BtnWinLsfgPaceLowLat, !isSmoothPace, cyan);
+
         bool isWgc = string.Equals(st.CaptureApi, "WGC", StringComparison.OrdinalIgnoreCase);
         StylePill(BtnWinLsfgCapWgc, isWgc, cyan);
         StylePill(BtnWinLsfgCapDxgi, !isWgc, cyan);
 
         ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
         ChkWinLsfgPerf.IsEnabled = !is40;
-        ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1 only)" : "Performance Mode";
+        ChkWinLsfgPerf.Content = is40 ? "Perf (3.1 only)" : "Perf Mode";
         ChkWinLsfgGsync.IsChecked = st.GsyncSupport;
         ChkWinLsfgHdr.IsChecked = st.HdrSupport;
         ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
 
         _initializing = prev;
+    }
+
+    private void ShowWinLsfgToast((bool Ok, string Message) res, bool safeReload)
+    {
+        string msg = res.Message;
+        if (res.Ok && !safeReload && LosslessScalingService.IsProcessRunning())
+            msg += " — click Reload Tray to apply mid-game";
+        ShowToast(msg, !res.Ok);
     }
 
     private async void BtnWinLsfgPreset_Click(object sender, RoutedEventArgs e)
@@ -470,7 +487,16 @@ public partial class MainWindow : Window
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         var res = await Task.Run(() => _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload));
-        ShowToast(res.Message, !res.Ok);
+        ShowWinLsfgToast(res, safeReload);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgPacing_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string pm }) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        var res = await Task.Run(() => _app.LosslessScaling.SetPacingMode(pm, reloadIfRunning: safeReload));
+        ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
 
@@ -479,7 +505,7 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: string api }) return;
         bool safeReload = !_app.FocusMode.IsSessionActive;
         var res = await Task.Run(() => _app.LosslessScaling.SetCaptureApi(api, reloadIfRunning: safeReload));
-        ShowToast(res.Message, !res.Ok);
+        ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
 
@@ -488,7 +514,7 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: string model }) return;
         bool safeReload = !_app.FocusMode.IsSessionActive;
         var res = await Task.Run(() => _app.LosslessScaling.SetModel(model, reloadIfRunning: safeReload));
-        ShowToast(res.Message, !res.Ok);
+        ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
 
@@ -497,7 +523,7 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: string raw } || !int.TryParse(raw, out int flow)) return;
         bool safeReload = !_app.FocusMode.IsSessionActive;
         var res = await Task.Run(() => _app.LosslessScaling.UpdateDefaultProfile(flowScale: flow, reloadIfRunning: safeReload, label: $"LSFG Flow Scale → {flow}%"));
-        ShowToast(res.Message, !res.Ok);
+        ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
 
@@ -514,7 +540,7 @@ public partial class MainWindow : Window
             hdrSupport: hdr,
             reloadIfRunning: safeReload,
             label: "LSFG global options saved"));
-        ShowToast(res.Message, !res.Ok);
+        ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
 
@@ -3810,8 +3836,17 @@ public partial class MainWindow : Window
                 else _app.Store.Settings.PerGameExtras[exeKey] = next;
                 _app.Store.Save();
 
+                bool appliedLive = _app.FocusMode.ApplyLiveExtrasIfActive(exeKey, next.HasAnyOverride ? next : null);
+                if (appliedLive)
+                {
+                    RefreshFocusLiveStatus();
+                    RefreshNvidiaDrsUi();
+                }
+
                 RenderGamesList();
-                string toast = $"{gameName} extras saved (auto-applies on launch, reverts on exit).";
+                string toast = appliedLive
+                    ? $"{gameName} extras applied live (reverts on exit)."
+                    : $"{gameName} extras saved (auto-applies on launch, reverts on exit).";
                 if (syncLsfgXml && lsfgInstalled)
                 {
                     bool safeReload = !_app.FocusMode.IsSessionActive;
@@ -3825,6 +3860,8 @@ public partial class MainWindow : Window
                     toast = cap > 0 && LosslessScalingService.IsActiveMode(lsfg)
                         ? $"{lsRes.Message} + {cap} FPS cap (use Borderless Windowed in-game)"
                         : (LosslessScalingService.IsActiveMode(lsfg) ? $"{lsRes.Message} (use Borderless Windowed in-game)" : lsRes.Message);
+                    if (lsRes.Ok && !safeReload && LosslessScalingService.IsProcessRunning())
+                        toast += " — click Reload Tray to apply mid-game";
                     RefreshWinLsfgUi();
                 }
 
@@ -3859,6 +3896,7 @@ public partial class MainWindow : Window
                 int lsMult = LosslessScalingService.ParseMultiplier(cur.LsfgMode);
                 if (lsMult >= 2)
                 {
+                    capOpts.Insert(1, (45, "45"));
                     int recBase = LosslessScalingService.ComputeRecommendedBaseFpsCap(monHz, lsMult);
                     if (!capOpts.Any(o => o.Val == recBase))
                         capOpts.Insert(1, (recBase, $"LSFG Base ({recBase})"));

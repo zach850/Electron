@@ -923,11 +923,12 @@ internal sealed class Program
             var lsReloadStore = new LinuxSettingsStore(v17CfgDir);
             Assert(lsReloadStore.Settings.PerGameExtras.TryGetValue("steam:1245620", out var lxLsEx) && lxLsEx.LsfgMode == "2x",
                 "LinuxSettingsStore round-trips LinuxPerGameExtraSettings.LsfgMode cleanly");
-            Assert(ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 2, 78) == "LSFG 2×" &&
-                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 3, 98) == "⚠ LSFG 3×" &&
-                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(false, 2, 98) == "" &&
-                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 1, 98) == "",
-                "LinuxMiniHudWindow formats live LSFG badge and >=96% GPU starvation warning accurately");
+            Assert(ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 2, 78, 70) == "LSFG 2×" &&
+                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 3, 98, 70) == "⚠ LSFG 3×" &&
+                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 2, 77, 93) == "⚠ LSFG 2×" &&
+                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(false, 2, 98, 95) == "" &&
+                   ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 1, 98, 95) == "",
+                "LinuxMiniHudWindow formats live LSFG badge and >=96% GPU / >=92% VRAM spillover warnings accurately");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

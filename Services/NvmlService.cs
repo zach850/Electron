@@ -1416,7 +1416,17 @@ public sealed class NvmlService : IDisposable
         double vramPct = t.VramTotalMb > 0 ? (t.VramUsedMb * 100.0 / t.VramTotalMb) : 0;
         double ramPct = t.RamTotalGb > 0 ? (t.RamUsedGb * 100.0 / t.RamTotalGb) : 0;
 
-        if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
+        if (t.IsLsfgActive && vramPct >= 92)
+        {
+            list.Add(new BottleneckDiagnostic
+            {
+                Severity = "warn",
+                Title = $"LSFG VRAM Spillover ({t.VramUsedMb / 1024.0:F1} / {t.VramTotalMb / 1024.0:F0} GB)",
+                Detail = $"VRAM is saturated during Lossless Scaling ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS), spilling frame-gen buffers into system RAM.",
+                Action = "Drop Textures 1 notch or switch to LSFG 3.1 Performance Mode (~300 MB less VRAM).",
+            });
+        }
+        else if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
         {
             list.Add(new BottleneckDiagnostic
             {

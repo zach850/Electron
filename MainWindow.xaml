@@ -809,18 +809,24 @@
                                             </StackPanel>
                                         </DockPanel>
 
+                                        <UniformGrid Columns="4" Margin="0,0,0,8">
+                                            <CheckBox x:Name="ChkWinLsfgPerf" Content="Perf Mode" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed" ToolTip="Lighter optical-flow model (LSFG 3.1 only)"/>
+                                            <CheckBox x:Name="ChkWinLsfgGsync" Content="G-Sync / VRR" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
+                                            <CheckBox x:Name="ChkWinLsfgHdr" Content="HDR Support" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
+                                            <CheckBox x:Name="ChkWinLsfgAutoTray" Content="Auto-Launch Tray" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkWinLsfgAutoTray_Changed" Unchecked="ChkWinLsfgAutoTray_Changed" ToolTip="Silently starts Lossless Scaling in tray when launching any LSFG-enabled game"/>
+                                        </UniformGrid>
+
                                         <DockPanel>
-                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="Capture:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                                <Button x:Name="BtnWinLsfgCapWgc" Content="WGC" Style="{StaticResource GhostButton}" Padding="7,3" FontSize="11" Margin="0,0,4,0" Tag="WGC" Click="BtnWinLsfgCapture_Click" ToolTip="Windows Graphics Capture (recommended on Win11 24H2+ for DX12 &amp; HDR games)"/>
-                                                <Button x:Name="BtnWinLsfgCapDxgi" Content="DXGI" Style="{StaticResource GhostButton}" Padding="7,3" FontSize="11" Tag="DXGI" Click="BtnWinLsfgCapture_Click" ToolTip="DXGI Desktop Duplication (classic Windows 10/11 capture)"/>
+                                                <Button x:Name="BtnWinLsfgCapWgc" Content="WGC" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="WGC" Click="BtnWinLsfgCapture_Click" ToolTip="Windows Graphics Capture (recommended on Win11 24H2+ for DX12 &amp; HDR games)"/>
+                                                <Button x:Name="BtnWinLsfgCapDxgi" Content="DXGI" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Tag="DXGI" Click="BtnWinLsfgCapture_Click" ToolTip="DXGI Desktop Duplication (classic Windows 10/11 capture)"/>
                                             </StackPanel>
-                                            <UniformGrid Columns="4">
-                                                <CheckBox x:Name="ChkWinLsfgPerf" Content="Performance Mode" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed" ToolTip="Lighter optical-flow model (LSFG 3.1 only)"/>
-                                                <CheckBox x:Name="ChkWinLsfgGsync" Content="G-Sync / VRR" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
-                                                <CheckBox x:Name="ChkWinLsfgHdr" Content="HDR Support" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed"/>
-                                                <CheckBox x:Name="ChkWinLsfgAutoTray" Content="Auto-Launch Tray" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkWinLsfgAutoTray_Changed" Unchecked="ChkWinLsfgAutoTray_Changed" ToolTip="Silently starts Lossless Scaling in tray when launching any LSFG-enabled game"/>
-                                            </UniformGrid>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                <Button x:Name="BtnWinLsfgPaceSmooth" Content="Smooth (Q1)" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="smooth" Click="BtnWinLsfgPacing_Click" ToolTip="Queue Target 1 + VSync Default — smooth UE5 / VRR pacing without judder (Recommended)"/>
+                                                <Button x:Name="BtnWinLsfgPaceLowLat" Content="Low-Lat (Q0)" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Tag="lowlat" Click="BtnWinLsfgPacing_Click" ToolTip="Queue Target 0 + Allow Tearing — lowest latency when base FPS is locked"/>
+                                            </StackPanel>
                                         </DockPanel>
                                     </StackPanel>
                                 </StackPanel>

@@ -274,7 +274,14 @@ public sealed class GameOptimizerService
         bool gpuBound = false;
         bool hasGpuBusy = (hasGame || t.GpuLoadPercent >= 25) && t.FrametimeMs >= 0.5 && t.GpuBusyMs >= 0.2;
 
-        if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
+        if (t.IsLsfgActive && vramPct >= 92)
+        {
+            vramCapped = true;
+            badge = "LSFG VRAM FULL";
+            severity = "warn";
+            diagnosis = $"VRAM {vramGbUsed:F1}/{vramGbTotal:F0} GB during LSFG ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS) — drop Textures 1 step or use LSFG 3.1 Perf.";
+        }
+        else if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
         {
             gpuBound = true;
             badge = "LSFG STARVED";
