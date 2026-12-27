@@ -728,7 +728,7 @@
           </Border>
         </ScrollViewer>
 
-        <!-- ==================== TAB 4: GAMES ==================== -->
+        <!-- ==================== TAB 4: GAMES (2 CLEAN SUB-VIEWS: MY GAMES | DRIVER & LSFG) ==================== -->
         <ScrollViewer x:Name="TabGames" IsVisible="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
           <Border Padding="24,20,24,110" VerticalAlignment="Top">
             <StackPanel MaxWidth="920" Spacing="16">
@@ -737,65 +737,15 @@
               <TextBlock Text="Per-game GPU tuning (defaults to Stock) for Steam, Proton &amp; Heroic titles." FontSize="13" Foreground="#94A3B8" Margin="0,4,0,0"/>
             </StackPanel>
 
-            <Border Classes="card" Padding="15,10">
+            <!-- Games Sub-Tab Bar (matches Tuning & Fan) -->
+            <Border Background="#0F1625" BorderBrush="#1C2639" BorderThickness="1" CornerRadius="12" Padding="10,8">
               <DockPanel>
-                <TextBlock x:Name="TxtGamesFocusSub" DockPanel.Dock="Right" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
-                <TextBlock x:Name="TxtGamesFocusTitle" Text="Standby — Auto-Switching Active" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="TxtGamesBoostSummary" DockPanel.Dock="Right" Text="LSFG Off" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Button x:Name="BtnSubGamesList" Content="My Games" Classes="ghost" Padding="12,5" Click="BtnSubGamesList_Click"/>
+                  <Button x:Name="BtnSubGamesBoost" Content="Driver &amp; LSFG" Classes="ghost" Padding="12,5" Click="BtnSubGamesBoost_Click"/>
+                </StackPanel>
               </DockPanel>
-            </Border>
-
-            <!-- Lossless Scaling Frame Generation (lsfg-vk v1 & v2 — Live Hot-Reload + Auto active_in) -->
-            <Border x:Name="LinuxLsfgCard" Classes="card" BorderBrush="#193A48">
-              <StackPanel Spacing="10">
-                <DockPanel>
-                  <StackPanel x:Name="LinuxLsfgControlsPanel" DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Border x:Name="BadgeLinuxLsfgStatus" Background="#121E33" BorderBrush="#233047" BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
-                      <TextBlock x:Name="TxtLinuxLsfgStatus" Text="Off" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8"/>
-                    </Border>
-                    <ToggleSwitch x:Name="ChkLinuxLsfgEnabled" OnContent="" OffContent="" MinWidth="0" Padding="0" IsCheckedChanged="ChkLinuxLsfgEnabled_Changed" ToolTip.Tip="Master lsfg-vk toggle (hot-reloads live mid-game)"/>
-                    <Button x:Name="BtnLxLsfgModelAuto" Content="Auto" Classes="ghost" Padding="8,4" FontSize="11" Tag="auto" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Auto (lsfg-vk v2.1+ picks LSFG 4.0 with 3.1 fallback)"/>
-                    <Button x:Name="BtnLxLsfgModel40" Content="4.0" Classes="ghost" Padding="8,4" FontSize="11" Tag="lsfg-4.0" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 4.0 — cleaner HUD &amp; less ghosting"/>
-                    <Button x:Name="BtnLxLsfgModel31" Content="3.1" Classes="ghost" Padding="8,4" FontSize="11" Tag="lsfg-3.1" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 3.1 — lighter 2× with Performance Mode"/>
-                    <Button x:Name="BtnLinuxLsfgFixNow" Content="Fix Issues" Classes="ghost" IsVisible="False" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgRepair_Click"/>
-                    <Button x:Name="BtnLinuxLsfgAdvanced" Content="Advanced ▾" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgAdvanced_Click" ToolTip.Tip="Flow scale, pacing, FP16, HDR, verify &amp; ~/lsfg wrapper"/>
-                  </StackPanel>
-                  <StackPanel VerticalAlignment="Center">
-                    <TextBlock x:Name="TxtLinuxLsfgTitle" Text="Lossless Scaling (lsfg-vk)" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                    <TextBlock x:Name="TxtLinuxLsfgSub" Text="Pick LSFG 2× or 3× on any game below — hot-reloads live mid-game." FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
-                  </StackPanel>
-                </DockPanel>
-
-                <Border x:Name="LinuxLsfgAdvancedPanel" IsVisible="False" Background="#0D1524" BorderBrush="#1C2C44" BorderThickness="1" CornerRadius="8" Padding="11,9">
-                  <StackPanel Spacing="9">
-                    <DockPanel>
-                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,2,0"/>
-                        <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="8,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
-                        <Button x:Name="BtnLxLsfgPaceNone" Content="VRR" Classes="ghost" Padding="8,3" FontSize="11" Tag="none" Click="BtnLinuxLsfgPacing_Click"/>
-                      </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <TextBlock Text="Flow Scale:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <Button x:Name="BtnLxLsfgFlow50" Content="50%" Classes="ghost" Padding="8,3" FontSize="11" Tag="50" Click="BtnLinuxLsfgFlow_Click"/>
-                        <Button x:Name="BtnLxLsfgFlow75" Content="75%" Classes="ghost" Padding="8,3" FontSize="11" Tag="75" Click="BtnLinuxLsfgFlow_Click"/>
-                        <Button x:Name="BtnLxLsfgFlow90" Content="90%" Classes="ghost" Padding="8,3" FontSize="11" Tag="90" Click="BtnLinuxLsfgFlow_Click"/>
-                        <Button x:Name="BtnLxLsfgFlow100" Content="100%" Classes="ghost" Padding="8,3" FontSize="11" Tag="100" Click="BtnLinuxLsfgFlow_Click"/>
-                      </StackPanel>
-                    </DockPanel>
-
-                    <DockPanel>
-                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                        <Button x:Name="BtnLinuxLsfgRepair" Content="Verify" Classes="ghost" Padding="9,3" FontSize="11" Click="BtnLinuxLsfgRepair_Click"/>
-                        <Button x:Name="BtnLinuxLsfgCopy" Content="Copy ~/lsfg" Classes="ghost" Padding="9,3" FontSize="11" Click="BtnLinuxLsfgCopy_Click" ToolTip.Tip="Copy '~/lsfg %command%' for Steam Launch Options"/>
-                      </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                        <CheckBox x:Name="ChkLxLsfgPerf" Content="Perf Mode" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
-                        <CheckBox x:Name="ChkLxLsfgFp16" Content="FP16" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
-                        <CheckBox x:Name="ChkLxLsfgHdr" Content="HDR" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
-                      </StackPanel>
-                    </DockPanel>
-                  </StackPanel>
-                </Border>
-              </StackPanel>
             </Border>
 
             <!-- Crash Guard v2: Silent Crash 1-Click Step-Back Banner -->
@@ -812,36 +762,103 @@
               </DockPanel>
             </Border>
 
-            <!-- Measured In-Game A/B Profile Comparison (Hidden until 2+ profiles recorded for the active game) -->
-            <Border x:Name="ProfileDiffCard" Classes="card" BorderBrush="#1B3B52" IsVisible="False">
-              <StackPanel Spacing="10">
+            <!-- Sub-View 1: My Games (Default) -->
+            <StackPanel x:Name="SubTabGamesList" Spacing="16">
+              <Border Classes="card" Padding="15,10">
                 <DockPanel>
-                  <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button Content="Clear" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnClearProfileDiff_Click"/>
-                  </StackPanel>
-                  <StackPanel>
-                    <TextBlock x:Name="TxtProfileDiffTitle" Text="Profile Comparison" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                    <TextBlock Text="Measured active gameplay telemetry across 2+ profiles (menus filtered out, 2s settle guard)." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap"/>
-                  </StackPanel>
+                  <TextBlock x:Name="TxtGamesFocusSub" DockPanel.Dock="Right" Text="All games default to Stock unless customized below." FontSize="12" Foreground="#94A3B8" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="TxtGamesFocusTitle" Text="Standby — Auto-Switching Active" FontSize="13" FontWeight="SemiBold" Foreground="#E2E8F0" VerticalAlignment="Center"/>
                 </DockPanel>
-                <StackPanel x:Name="ProfileDiffRowsPanel" Spacing="7"/>
-              </StackPanel>
-            </Border>
+              </Border>
 
-            <DockPanel>
-              <TextBox x:Name="TxtGameSearch" DockPanel.Dock="Right" Width="240" Classes="dark" Watermark="Filter games..." TextChanged="TxtGameSearch_TextChanged"/>
-              <TextBlock x:Name="TxtGamesSummary" Text="Scanning libraries..." FontSize="13" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
-            </DockPanel>
+              <!-- Measured In-Game A/B Profile Comparison (Hidden until 2+ profiles recorded for the active game) -->
+              <Border x:Name="ProfileDiffCard" Classes="card" BorderBrush="#1B3B52" IsVisible="False">
+                <StackPanel Spacing="10">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                      <Button Content="Clear" Classes="ghost" Padding="10,4" FontSize="11.5" Click="BtnClearProfileDiff_Click"/>
+                    </StackPanel>
+                    <StackPanel>
+                      <TextBlock x:Name="TxtProfileDiffTitle" Text="Profile Comparison" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                      <TextBlock Text="Measured active gameplay telemetry across 2+ profiles (menus filtered out, 2s settle guard)." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <StackPanel x:Name="ProfileDiffRowsPanel" Spacing="7"/>
+                </StackPanel>
+              </Border>
 
-            <StackPanel x:Name="GamesListPanel" Spacing="8"/>
+              <DockPanel>
+                <TextBox x:Name="TxtGameSearch" DockPanel.Dock="Right" Width="240" Classes="dark" Watermark="Filter games..." TextChanged="TxtGameSearch_TextChanged"/>
+                <TextBlock x:Name="TxtGamesSummary" Text="Scanning libraries..." FontSize="13" FontWeight="SemiBold" Foreground="#22D3EE" VerticalAlignment="Center"/>
+              </DockPanel>
 
-            <!-- Recent Matches & Post-Match Sparkline Cards -->
-            <Border x:Name="RecentMatchesCard" Classes="card" IsVisible="False">
-              <StackPanel Spacing="8">
-                <TextBlock Text="Recent Matches" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
-                <StackPanel x:Name="RecentMatchesPanel" Spacing="7"/>
-              </StackPanel>
-            </Border>
+              <StackPanel x:Name="GamesListPanel" Spacing="8"/>
+
+              <!-- Recent Matches & Post-Match Sparkline Cards -->
+              <Border x:Name="RecentMatchesCard" Classes="card" IsVisible="False">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="Recent Matches" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                  <StackPanel x:Name="RecentMatchesPanel" Spacing="7"/>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <!-- Sub-View 2: Driver & LSFG -->
+            <StackPanel x:Name="SubTabGamesBoost" IsVisible="False" Spacing="16">
+              <!-- Lossless Scaling Frame Generation (lsfg-vk v1 & v2 — Live Hot-Reload + Auto active_in) -->
+              <Border x:Name="LinuxLsfgCard" Classes="card" BorderBrush="#193A48">
+                <StackPanel Spacing="10">
+                  <DockPanel>
+                    <StackPanel x:Name="LinuxLsfgControlsPanel" DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                      <Border x:Name="BadgeLinuxLsfgStatus" Background="#121E33" BorderBrush="#233047" BorderThickness="1" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                        <TextBlock x:Name="TxtLinuxLsfgStatus" Text="Off" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8"/>
+                      </Border>
+                      <ToggleSwitch x:Name="ChkLinuxLsfgEnabled" OnContent="" OffContent="" MinWidth="0" Padding="0" IsCheckedChanged="ChkLinuxLsfgEnabled_Changed" ToolTip.Tip="Master lsfg-vk toggle (hot-reloads live mid-game)"/>
+                      <Button x:Name="BtnLxLsfgModelAuto" Content="Auto" Classes="ghost" Padding="8,4" FontSize="11" Tag="auto" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Auto (lsfg-vk v2.1+ picks LSFG 4.0 with 3.1 fallback)"/>
+                      <Button x:Name="BtnLxLsfgModel40" Content="4.0" Classes="ghost" Padding="8,4" FontSize="11" Tag="lsfg-4.0" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 4.0 — cleaner HUD &amp; less ghosting"/>
+                      <Button x:Name="BtnLxLsfgModel31" Content="3.1" Classes="ghost" Padding="8,4" FontSize="11" Tag="lsfg-3.1" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 3.1 — lighter 2× with Performance Mode"/>
+                      <Button x:Name="BtnLinuxLsfgFixNow" Content="Fix Issues" Classes="ghost" IsVisible="False" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgRepair_Click"/>
+                      <Button x:Name="BtnLinuxLsfgAdvanced" Content="Advanced ▾" Classes="ghost" Padding="9,4" FontSize="11" Click="BtnLinuxLsfgAdvanced_Click" ToolTip.Tip="Flow scale, pacing, FP16, HDR, verify &amp; ~/lsfg wrapper"/>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                      <TextBlock x:Name="TxtLinuxLsfgTitle" Text="Lossless Scaling (lsfg-vk)" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                      <TextBlock x:Name="TxtLinuxLsfgSub" Text="Pick LSFG 2× or 3× on any game in My Games — hot-reloads live mid-game." FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                  </DockPanel>
+
+                  <Border x:Name="LinuxLsfgAdvancedPanel" IsVisible="False" Background="#0D1524" BorderBrush="#1C2C44" BorderThickness="1" CornerRadius="8" Padding="11,9">
+                    <StackPanel Spacing="9">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,2,0"/>
+                          <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="8,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
+                          <Button x:Name="BtnLxLsfgPaceNone" Content="VRR" Classes="ghost" Padding="8,3" FontSize="11" Tag="none" Click="BtnLinuxLsfgPacing_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <TextBlock Text="Flow Scale:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                          <Button x:Name="BtnLxLsfgFlow50" Content="50%" Classes="ghost" Padding="8,3" FontSize="11" Tag="50" Click="BtnLinuxLsfgFlow_Click"/>
+                          <Button x:Name="BtnLxLsfgFlow75" Content="75%" Classes="ghost" Padding="8,3" FontSize="11" Tag="75" Click="BtnLinuxLsfgFlow_Click"/>
+                          <Button x:Name="BtnLxLsfgFlow90" Content="90%" Classes="ghost" Padding="8,3" FontSize="11" Tag="90" Click="BtnLinuxLsfgFlow_Click"/>
+                          <Button x:Name="BtnLxLsfgFlow100" Content="100%" Classes="ghost" Padding="8,3" FontSize="11" Tag="100" Click="BtnLinuxLsfgFlow_Click"/>
+                        </StackPanel>
+                      </DockPanel>
+
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                          <Button x:Name="BtnLinuxLsfgRepair" Content="Verify" Classes="ghost" Padding="9,3" FontSize="11" Click="BtnLinuxLsfgRepair_Click"/>
+                          <Button x:Name="BtnLinuxLsfgCopy" Content="Copy ~/lsfg" Classes="ghost" Padding="9,3" FontSize="11" Click="BtnLinuxLsfgCopy_Click" ToolTip.Tip="Copy '~/lsfg %command%' for Steam Launch Options"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                          <CheckBox x:Name="ChkLxLsfgPerf" Content="Perf Mode" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                          <CheckBox x:Name="ChkLxLsfgFp16" Content="FP16" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                          <CheckBox x:Name="ChkLxLsfgHdr" Content="HDR" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
+                        </StackPanel>
+                      </DockPanel>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </Border>
+            </StackPanel>
           </StackPanel>
           </Border>
         </ScrollViewer>

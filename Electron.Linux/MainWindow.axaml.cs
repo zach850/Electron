@@ -123,6 +123,7 @@ public partial class MainWindow : Window
 
         LoadSettingsIntoUi();
         SelectTuningSubTab("fans");
+        SelectGamesSubTab("library");
         SelectTab(_app.Handheld.IsHandheld ? "handheld" : "overview");
         HighlightChartMode();
         _initializing = false;
@@ -737,6 +738,14 @@ public partial class MainWindow : Window
             ChkLxLsfgPerf.Content = isForced40 ? "Perf (3.1 only)" : "Perf Mode";
             ChkLxLsfgFp16.IsChecked = st.AllowFp16;
             ChkLxLsfgHdr.IsChecked = st.HdrMode;
+
+            if (TxtGamesBoostSummary != null)
+            {
+                TxtGamesBoostSummary.Text = st.Multiplier >= 2
+                    ? $"lsfg-vk {st.Multiplier}× · {modelTag}"
+                    : "lsfg-vk Off";
+                TxtGamesBoostSummary.Foreground = BrushHex(st.Multiplier >= 2 ? "#34D399" : "#94A3B8");
+            }
         }
         finally
         {
@@ -871,6 +880,7 @@ public partial class MainWindow : Window
     private void OverviewFansCard_Pressed(object? s, PointerPressedEventArgs e)
     {
         SelectTuningSubTab("fans");
+        SelectGamesSubTab("library");
         SelectTab("tuning");
     }
 
@@ -1093,6 +1103,21 @@ public partial class MainWindow : Window
 
     private void BtnSubFans_Click(object? s, RoutedEventArgs e) => SelectTuningSubTab("fans");
     private void BtnSubProfiles_Click(object? s, RoutedEventArgs e) => SelectTuningSubTab("profiles");
+
+    private void SelectGamesSubTab(string sub)
+    {
+        bool library = sub != "boost";
+        SubTabGamesList.IsVisible = library;
+        SubTabGamesBoost.IsVisible = !library;
+        BtnSubGamesList.BorderBrush = BrushHex(library ? "#34D399" : "#233047");
+        BtnSubGamesList.Background = BrushHex(library ? "#0B2622" : "#121A2B");
+        BtnSubGamesBoost.BorderBrush = BrushHex(!library ? "#22D3EE" : "#233047");
+        BtnSubGamesBoost.Background = BrushHex(!library ? "#10273A" : "#121A2B");
+        if (!library) RefreshLinuxLsfgUi();
+    }
+
+    private void BtnSubGamesList_Click(object? s, RoutedEventArgs e) => SelectGamesSubTab("library");
+    private void BtnSubGamesBoost_Click(object? s, RoutedEventArgs e) => SelectGamesSubTab("boost");
 
     private void BtnResetStock_Click(object? s, RoutedEventArgs e)
     {

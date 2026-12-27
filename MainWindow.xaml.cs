@@ -164,6 +164,7 @@ public partial class MainWindow : Window
         PopulateSmartUndervoltCards();
         RenderSavedCustomProfiles();
         SelectTuningSubTab("fans");
+        SelectGamesSubTab("library");
         HighlightOptimizationGoal();
         HighlightChartMode();
         SelectTab("overview");
@@ -331,6 +332,7 @@ public partial class MainWindow : Window
             : "10 GB Shader Cache";
         TxtDrsSummary.Text = $"{st.MonitorMaxHz} Hz Display • NVAPI DRS Live";
         _initializing = prev;
+        UpdateGamesBoostSummary();
     }
 
     private void ChkDrsDlss_Changed(object sender, RoutedEventArgs e)
@@ -435,12 +437,14 @@ public partial class MainWindow : Window
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 48, 71));
         }
 
-        string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game{(st.GameProfileCount == 1 ? "" : "s")} enabled" : "Pick LSFG 2× or 3× on any game below";
+        string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game{(st.GameProfileCount == 1 ? "" : "s")} configured" : "Pick LSFG 2× or 3× on any game in My Games";
         TxtWinLsfgSub.Text = lsfgVramStarved
             ? $"⚠ VRAM at {liveT.VramUsedMb / 1024.0:F1}/{liveT.VramTotalMb / 1024.0:F0} GB — drop Textures 1 notch or switch to 3.1."
             : (lsfgGpuStarved
                 ? $"⚠ GPU at {liveT.GpuLoadPercent}% — cap base FPS (45–60) or switch to 3.1."
-                : $"{profNote} · {(is40 ? "LSFG 4.0" : "LSFG 3.1")} · {(st.PacingMode == "smooth" ? "Smooth Pacing" : "Low-Lat")}");
+                : (!st.Enabled
+                    ? $"Off · {profNote}"
+                    : $"{profNote} · {(is40 ? "LSFG 4.0" : "LSFG 3.1")} · {(st.PacingMode == "smooth" ? "Smooth Pacing" : "Low-Lat")}"));
 
         void StylePill(Button b, bool active, Color accent)
         {
@@ -476,6 +480,27 @@ public partial class MainWindow : Window
         ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
 
         _initializing = prev;
+        UpdateGamesBoostSummary();
+    }
+
+    private void UpdateGamesBoostSummary()
+    {
+        if (TxtGamesBoostSummary == null) return;
+        var chips = new List<string>();
+        var drs = _app.NvidiaDrs.ReadStatus();
+        if (drs.Available)
+        {
+            if (drs.DlssTransformerEnabled) chips.Add("DLSS Latest");
+            if (drs.FrameRateLimitFps > 0) chips.Add($"{drs.FrameRateLimitFps} FPS Cap");
+            if (drs.LowLatencyEnabled) chips.Add("Low Latency");
+            if (drs.LargeShaderCacheEnabled) chips.Add($"{drs.ShaderCacheLabel} Cache");
+        }
+        var ls = _app.LosslessScaling.GetStatus();
+        if (ls.Installed && ls.Enabled)
+            chips.Add(string.Equals(ls.PreferredModel, "LSFG4", StringComparison.OrdinalIgnoreCase) ? "LSFG 4.0" : "LSFG 3.1");
+
+        TxtGamesBoostSummary.Text = chips.Count > 0 ? string.Join(" · ", chips) : "All Global Overrides Off";
+        TxtGamesBoostSummary.Foreground = new SolidColorBrush(chips.Count > 0 ? Color.FromRgb(52, 211, 153) : Color.FromRgb(148, 163, 184));
     }
 
     private void BtnWinLsfgAdvanced_Click(object sender, RoutedEventArgs e)
@@ -1262,6 +1287,7 @@ public partial class MainWindow : Window
     private void OverviewFansCard_Click(object sender, MouseButtonEventArgs e)
     {
         SelectTuningSubTab("fans");
+        SelectGamesSubTab("library");
         SelectTab("undervolt");
     }
 
@@ -1293,6 +1319,34 @@ public partial class MainWindow : Window
 
     private void BtnSubFans_Click(object sender, RoutedEventArgs e) => SelectTuningSubTab("fans");
     private void BtnSubProfiles_Click(object sender, RoutedEventArgs e) => SelectTuningSubTab("profiles");
+
+    private void SelectGamesSubTab(string sub)
+    {
+        bool library = sub != "boost";
+        if (SubTabGamesList != null) SubTabGamesList.Visibility = library ? Visibility.Visible : Visibility.Collapsed;
+        if (SubTabGamesBoost != null) SubTabGamesBoost.Visibility = library ? Visibility.Collapsed : Visibility.Visible;
+
+        if (BtnSubGamesList != null)
+        {
+            BtnSubGamesList.BorderBrush = new SolidColorBrush(library ? Color.FromRgb(52, 211, 153) : Color.FromRgb(35, 48, 71));
+            BtnSubGamesList.Background = new SolidColorBrush(library ? Color.FromRgb(11, 38, 34) : Color.FromRgb(18, 26, 43));
+            BtnSubGamesList.Foreground = new SolidColorBrush(library ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+        if (BtnSubGamesBoost != null)
+        {
+            BtnSubGamesBoost.BorderBrush = new SolidColorBrush(!library ? Color.FromRgb(34, 211, 238) : Color.FromRgb(35, 48, 71));
+            BtnSubGamesBoost.Background = new SolidColorBrush(!library ? Color.FromRgb(16, 39, 58) : Color.FromRgb(18, 26, 43));
+            BtnSubGamesBoost.Foreground = new SolidColorBrush(!library ? Color.FromRgb(248, 250, 252) : Color.FromRgb(148, 163, 184));
+        }
+        if (!library)
+        {
+            RefreshNvidiaDrsUi();
+            RefreshWinLsfgUi();
+        }
+    }
+
+    private void BtnSubGamesList_Click(object sender, RoutedEventArgs e) => SelectGamesSubTab("library");
+    private void BtnSubGamesBoost_Click(object sender, RoutedEventArgs e) => SelectGamesSubTab("boost");
 
     private void UpdateOverviewFansStrip(TelemetrySnapshot t)
     {
