@@ -4455,7 +4455,6 @@ public partial class MainWindow : Window
                 Style = (Style)FindResource("CardBorder"),
                 Margin = new Thickness(0, 0, 0, 12),
                 Padding = new Thickness(18, 15, 18, 15),
-                ToolTip = item.TransparencyNote,
             };
             var dp = new DockPanel();
 
