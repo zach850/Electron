@@ -2866,10 +2866,36 @@ public partial class MainWindow : Window
         }
 
         HealthItemsPanel.Children.Clear();
-        var orderedItems = report.Items
-            .OrderBy(i => i.Status == "action" ? 0 : i.Status == "warn" ? 1 : 2)
+        var flaggedItems = report.Items
+            .Where(i => i.Status != "optimal")
+            .OrderBy(i => i.Status == "action" ? 0 : 1)
             .ToList();
-        foreach (var item in orderedItems)
+        var passedItems = report.Items
+            .Where(i => i.Status == "optimal")
+            .ToList();
+
+        if (flaggedItems.Count == 0)
+        {
+            var okCard = new Border
+            {
+                Background = BrushHex("#0B221D"),
+                BorderBrush = BrushHex("#155E4B"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(16, 13),
+                Child = new TextBlock
+                {
+                    Text = $"✓ All {passedItems.Count} verified hardware, kernel & gaming checks passed — zero bottlenecks detected.",
+                    FontSize = 13,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = BrushHex("#34D399"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            };
+            HealthItemsPanel.Children.Add(okCard);
+        }
+
+        foreach (var item in flaggedItems)
         {
             string colorHex = item.Status switch { "action" => "#FB7185", "warn" => "#F59E0B", _ => "#34D399" };
             string label = item.Status switch { "action" => "Fix Recommended", "warn" => "Can Improve", _ => "Optimal" };
@@ -2877,7 +2903,7 @@ public partial class MainWindow : Window
             var dp = new DockPanel();
             if (item.CanAutoFix)
             {
-                var fixBtn = new Button { Content = item.Id == "shader-cache" ? "Clean Cache" : "Fix", Padding = new Thickness(14, 7), VerticalAlignment = VerticalAlignment.Center };
+                var fixBtn = new Button { Content = "Fix", Padding = new Thickness(14, 7), VerticalAlignment = VerticalAlignment.Center };
                 fixBtn.Classes.Add("primary");
                 string itemId = item.Id;
                 fixBtn.Click += (_, _) =>
@@ -2902,6 +2928,66 @@ public partial class MainWindow : Window
             var card = new Border { Child = dp };
             card.Classes.Add("card");
             HealthItemsPanel.Children.Add(card);
+        }
+
+        if (passedItems.Count > 0)
+        {
+            var passedContainer = new StackPanel { IsVisible = false, Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var pItem in passedItems)
+            {
+                var rdp = new DockPanel();
+                var valTxt = new TextBlock
+                {
+                    Text = pItem.CurrentValue,
+                    FontSize = 11.5,
+                    Foreground = BrushHex("#94A3B8"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(12, 0, 0, 0),
+                };
+                DockPanel.SetDock(valTxt, Dock.Right);
+                rdp.Children.Add(valTxt);
+
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                titleRow.Children.Add(new TextBlock { Text = "✓", FontSize = 12, FontWeight = FontWeight.Bold, Foreground = BrushHex("#34D399") });
+                titleRow.Children.Add(new TextBlock { Text = pItem.Title, FontSize = 12.5, Foreground = BrushHex("#E2E8F0") });
+                rdp.Children.Add(titleRow);
+
+                var row = new Border
+                {
+                    BorderBrush = BrushHex("#182234"),
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    Padding = new Thickness(2, 8),
+                    Child = rdp,
+                };
+                ToolTip.SetTip(row, pItem.Impact);
+                passedContainer.Children.Add(row);
+            }
+
+            var toggleBtn = new Button
+            {
+                Content = $"✓ {passedItems.Count} Passed Checks  ▾",
+                Padding = new Thickness(10, 4),
+                FontSize = 12,
+                Foreground = BrushHex("#34D399"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            toggleBtn.Classes.Add("ghost");
+            toggleBtn.Click += (_, _) =>
+            {
+                bool show = !passedContainer.IsVisible;
+                passedContainer.IsVisible = show;
+                toggleBtn.Content = show
+                    ? $"✓ {passedItems.Count} Passed Checks  ▴"
+                    : $"✓ {passedItems.Count} Passed Checks  ▾";
+            };
+
+            var passedCard = new Border
+            {
+                Padding = new Thickness(16, 12),
+                Child = new StackPanel { Children = { toggleBtn, passedContainer } },
+            };
+            passedCard.Classes.Add("card");
+            HealthItemsPanel.Children.Add(passedCard);
         }
     }
 

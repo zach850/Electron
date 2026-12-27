@@ -4405,11 +4405,37 @@ public partial class MainWindow : Window
         }
 
         HealthItemsPanel.Children.Clear();
-        // Surface actionable issues at the top so problems are impossible to miss
-        var orderedItems = report.Items
-            .OrderBy(i => i.Status == "action" ? 0 : i.Status == "warn" ? 1 : 2)
+        // Surface ONLY actionable/warning checks as full cards; collapse passing checks into 1 compact expandable row
+        var flaggedItems = report.Items
+            .Where(i => i.Status != "optimal")
+            .OrderBy(i => i.Status == "action" ? 0 : 1)
             .ToList();
-        foreach (var item in orderedItems)
+        var passedItems = report.Items
+            .Where(i => i.Status == "optimal")
+            .ToList();
+
+        if (flaggedItems.Count == 0)
+        {
+            var allGood = new Border
+            {
+                Style = (Style)FindResource("CardBorder"),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75)),
+                Background = new SolidColorBrush(Color.FromRgb(11, 34, 29)),
+                Margin = new Thickness(0, 0, 0, 12),
+                Padding = new Thickness(16, 13, 16, 13),
+                Child = new TextBlock
+                {
+                    Text = $"✓ All {passedItems.Count} verified hardware, stability & gaming checks passed — zero bottlenecks detected.",
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153)),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            };
+            HealthItemsPanel.Children.Add(allGood);
+        }
+
+        foreach (var item in flaggedItems)
         {
             Color statusColor = item.Status switch
             {
@@ -4438,7 +4464,7 @@ public partial class MainWindow : Window
                 var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
                 var btn = new Button
                 {
-                    Content = item.Id == "shader-cache" ? "Clean Cache" : "Fix",
+                    Content = "Fix",
                     Style = (Style)FindResource("PrimaryButton"),
                     Padding = new Thickness(14, 7, 14, 7),
                 };
@@ -4470,7 +4496,7 @@ public partial class MainWindow : Window
                 DockPanel.SetDock(right, Dock.Right);
                 dp.Children.Add(right);
             }
-            else if (item.Status != "optimal" && (!string.IsNullOrWhiteSpace(item.ActionUrl) || !string.IsNullOrWhiteSpace(item.CopyText)))
+            else if (!string.IsNullOrWhiteSpace(item.ActionUrl) || !string.IsNullOrWhiteSpace(item.CopyText))
             {
                 var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
                 string? url = item.ActionUrl;
@@ -4523,7 +4549,7 @@ public partial class MainWindow : Window
                 Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
                 TextWrapping = TextWrapping.Wrap,
             });
-            if (item.Status != "optimal" && !item.CanAutoFix && !string.IsNullOrWhiteSpace(item.TransparencyNote))
+            if (!item.CanAutoFix && !string.IsNullOrWhiteSpace(item.TransparencyNote))
             {
                 left.Children.Add(new TextBlock
                 {
@@ -4539,6 +4565,77 @@ public partial class MainWindow : Window
 
             card.Child = dp;
             HealthItemsPanel.Children.Add(card);
+        }
+
+        if (passedItems.Count > 0)
+        {
+            var passedContainer = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 10, 0, 0) };
+            foreach (var pItem in passedItems)
+            {
+                var row = new Border
+                {
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(24, 34, 52)),
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    Padding = new Thickness(2, 8, 2, 8),
+                    ToolTip = pItem.Impact,
+                };
+                var rdp = new DockPanel();
+                var valTxt = new TextBlock
+                {
+                    Text = pItem.CurrentValue,
+                    FontSize = 11.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(12, 0, 0, 0),
+                };
+                DockPanel.SetDock(valTxt, Dock.Right);
+                rdp.Children.Add(valTxt);
+
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = "✓",
+                    FontSize = 12,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153)),
+                    Margin = new Thickness(0, 0, 8, 0),
+                });
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = pItem.Title,
+                    FontSize = 12.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(226, 232, 240)),
+                });
+                rdp.Children.Add(titleRow);
+                row.Child = rdp;
+                passedContainer.Children.Add(row);
+            }
+
+            var toggleBtn = new Button
+            {
+                Content = $"✓ {passedItems.Count} Passed Checks  ▾",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(10, 4, 10, 4),
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153)),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            toggleBtn.Click += (_, _) =>
+            {
+                bool show = passedContainer.Visibility != Visibility.Visible;
+                passedContainer.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                toggleBtn.Content = show
+                    ? $"✓ {passedItems.Count} Passed Checks  ▴"
+                    : $"✓ {passedItems.Count} Passed Checks  ▾";
+            };
+
+            var passedCard = new Border
+            {
+                Style = (Style)FindResource("CardBorder"),
+                Padding = new Thickness(16, 12, 16, 12),
+                Child = new StackPanel { Children = { toggleBtn, passedContainer } },
+            };
+            HealthItemsPanel.Children.Add(passedCard);
         }
     }
 

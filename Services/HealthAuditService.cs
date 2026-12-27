@@ -534,187 +534,109 @@ public sealed class HealthAuditService
             });
         }
 
-        // 5. Mouse Acceleration (Enhance Pointer Precision)
-        string mouseSpeed = ReadHkcuString(@"Control Panel\Mouse", "MouseSpeed") ?? "1";
-        bool accelOff = mouseSpeed == "0";
-        items.Add(new HealthCheckItem
-        {
-            Id = "mouse-accel",
-            Title = "Mouse Acceleration (Enhance Pointer Precision)",
-            Category = "Input",
-            Status = accelOff ? "optimal" : "action",
-            CurrentValue = accelOff ? "Disabled (Raw 1:1 Aim)" : "Enabled (Variable Curve)",
-            RecommendedValue = "Disabled (Raw 1:1 Aim)",
-            Impact = "Removes non-linear Windows cursor speed scaling for consistent FPS muscle memory.",
-            TransparencyNote = @"HKCU\Control Panel\Mouse → MouseSpeed=0, MouseThreshold1=0, MouseThreshold2=0 + Win32 SPI_SETMOUSE.",
-            CanAutoFix = !accelOff,
-            RequiresRestart = false,
-        });
-
-        // 3. Windows Game Mode
+        // Only surface OS/Power items if actually misconfigured (no permanent noise cards when Windows is already healthy!)
         int gameMode = ReadHkcuInt(@"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1);
-        bool gmOn = gameMode == 1;
-        items.Add(new HealthCheckItem
+        if (gameMode == 0)
         {
-            Id = "game-mode",
-            Title = "Windows Game Mode",
-            Category = "OS",
-            Status = gmOn ? "optimal" : "warn",
-            CurrentValue = gmOn ? "Enabled" : "Disabled",
-            RecommendedValue = "Enabled",
-            Impact = "Prevents Windows Update restarts and reduces background notification/scheduler interruptions mid-game.",
-            TransparencyNote = @"HKCU\Software\Microsoft\GameBar → AutoGameModeEnabled=1.",
-            CanAutoFix = !gmOn,
-            RequiresRestart = false,
-        });
-
-        // 4. Hardware-Accelerated GPU Scheduling (HAGS) — required for DLSS 3 Frame Gen, optional otherwise
-        int hags = ReadHklmInt(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1);
-        bool hagsOn = hags == 2;
-        items.Add(new HealthCheckItem
-        {
-            Id = "hags",
-            Title = "Hardware-Accelerated GPU Scheduling (HAGS)",
-            Category = "GPU",
-            Status = "optimal",
-            CurrentValue = hagsOn ? "Enabled (Mode 2)" : $"Disabled (Mode {hags} — Optional)",
-            RecommendedValue = "Required for RTX 40/50 DLSS Frame Gen (optional on RTX 20/30)",
-            Impact = "Unlocks DLSS 3/4 Frame Generation on supported GPUs; neutral on cards without Frame Gen.",
-            TransparencyNote = @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers → HwSchMode=2 (Admin + Reboot).",
-            CanAutoFix = !hagsOn,
-            RequiresRestart = true,
-        });
-
-        // 5. Background Game DVR Recording
-        int dvr = ReadHkcuInt(@"System\GameConfigStore", "GameDVR_Enabled", 0);
-        int appCap = ReadHkcuInt(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0);
-        bool dvrOff = dvr == 0 && appCap == 0;
-        items.Add(new HealthCheckItem
-        {
-            Id = "game-dvr",
-            Title = "Xbox Background Recording (Game DVR)",
-            Category = "Performance",
-            Status = dvrOff ? "optimal" : "action",
-            CurrentValue = dvrOff ? "Disabled" : "Active in Background",
-            RecommendedValue = "Disabled",
-            Impact = "Stops Windows from continuously encoding video in the background, reclaiming 3–8% GPU & 1% lows.",
-            TransparencyNote = @"HKCU\System\GameConfigStore → GameDVR_Enabled=0 & GameDVR\AppCaptureEnabled=0.",
-            CanAutoFix = !dvrOff,
-            RequiresRestart = false,
-        });
-
-        // 8. Active Power Plan (Modern Win11 + Ryzen X3D: BOTH Balanced and High Performance are optimal!)
-        var (planGuid, planName) = GetActivePowerPlan();
-        bool isPowerSaver = planName.Contains("Power saver", StringComparison.OrdinalIgnoreCase) ||
-                            planGuid.Equals("a1841308-3541-4fab-bc81-f71556f20b4a", StringComparison.OrdinalIgnoreCase);
-        items.Add(new HealthCheckItem
-        {
-            Id = "power-plan",
-            Title = "Windows Power Plan",
-            Category = "Power",
-            Status = isPowerSaver ? "action" : "optimal",
-            CurrentValue = planName,
-            RecommendedValue = "Balanced (Win11 / Ryzen X3D) or High Performance",
-            Impact = "Balanced & High Performance both give full gaming clocks on Windows 11 (only Power Saver throttles CPU boost).",
-            TransparencyNote = "Balanced is officially recommended on modern Intel & AMD Ryzen X3D CPUs for proper core parking.",
-            CanAutoFix = isPowerSaver,
-            RequiresRestart = false,
-        });
-
-        // 9. Memory Integrity / Core Isolation (HVCI / VBS — Informational only, never auto-disables security!)
-        int hvci = ReadHklmInt(@"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 0);
-        bool hvciOn = hvci == 1;
-        items.Add(new HealthCheckItem
-        {
-            Id = "hvci",
-            Title = "Memory Integrity / Core Isolation (VBS)",
-            Category = "Security",
-            Status = "optimal",
-            CurrentValue = hvciOn ? "Enabled (High Security • ~3–5% CPU cost)" : "Disabled (Max Gaming FPS)",
-            RecommendedValue = "User Choice (Security vs ~3–5% CPU FPS)",
-            Impact = "Microsoft notes VBS/HVCI adds kernel security at a ~3–5% CPU FPS cost in heavy titles. Never auto-modified by Electron.",
-            TransparencyNote = @"Read-only check of HKLM\...\HypervisorEnforcedCodeIntegrity. Toggle only via Windows Security → Device Security.",
-            CanAutoFix = false,
-            RequiresRestart = false,
-        });
-
-        // 7. GPU Shader Cache Size (advisory only — does NOT turn SSD health pillar amber)
-        int cacheMb = CalculateShaderCacheMb();
-        items.Add(new HealthCheckItem
-        {
-            Id = "shader-cache",
-            Title = "DirectX & GPU Shader Cache",
-            Category = "Storage",
-            Status = cacheMb > 6144 ? "warn" : "optimal",
-            CurrentValue = $"{cacheMb} MB",
-            RecommendedValue = "Clean only if stuttering after driver update",
-            Impact = "Normal to grow to 2–5 GB across modern games; clearing stale caches only helps if stuttering starts after a driver update.",
-            TransparencyNote = "Safely cleans %LocalAppData%\\D3DSCache, NVIDIA\\DXCache, NVIDIA\\GLCache, AMD\\DxCache (skips locked files).",
-            CanAutoFix = cacheMb > 0,
-            RequiresRestart = false,
-        });
-
-        // 7B. Live PCIe VRAM Spillover & Background Desktop GPU Hogs
-        var vramSnap = _vramGuard.SampleVramUsage();
-        if (vramSnap.Sampled)
-        {
-            bool is8GbTier = liveTelemetry is { VramTotalMb: > 0 and <= 8500 };
-            bool spilloverAction = vramSnap.ActiveGameSharedSpilloverMb >= 300;
-            bool bgWarn = vramSnap.TotalBackgroundDedicatedMb >= (is8GbTier ? 450 : 800);
-            bool canOffloadMore = vramSnap.HasDualGpu && vramSnap.OffloadedAppCount < vramSnap.EligibleAppCount;
-            string hogList = vramSnap.TopBackgroundHogs.Count > 0
-                ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.DedicatedMb} MB"))
-                : "None";
-
-            string vramStatus = spilloverAction ? "warn" : (bgWarn ? "warn" : "optimal");
-            string curVramVal = spilloverAction
-                ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameSharedSpilloverMb} MB RAM spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
-                : (vramSnap.TotalBackgroundDedicatedMb > 0
-                    ? $"0 MB spillover · Desktop apps {vramSnap.TotalBackgroundDedicatedMb} MB ({hogList})"
-                    : "0 MB RAM spillover · Clean VRAM");
-            string fixGuide = canOffloadMore
-                ? $"Click Fix to route browsers, WebView2, Discord & Steam UI to {vramSnap.IgpuName} (then restart those apps once), or drop in-game Textures 1 notch."
-                : (vramSnap.HasDualGpu
-                    ? $"Desktop apps are configured for {vramSnap.IgpuName} — restart already-open apps ({hogList}) once or reboot so they release {vramSnap.DgpuName} VRAM, or drop in-game Textures 1 notch."
-                    : $"Drop in-game Textures 1 notch or close heavy background apps ({hogList}) while gaming.");
             items.Add(new HealthCheckItem
             {
-                Id = "vram-spillover",
-                Title = "Live VRAM Spillover & Background GPU Hogs",
-                Category = "Performance",
-                Status = vramStatus,
-                CurrentValue = curVramVal,
-                RecommendedValue = "0 MB PCIe spillover · <400 MB background VRAM",
-                Impact = spilloverAction
-                    ? $"{vramSnap.ActiveGameName} is overflowing {vramSnap.ActiveGameSharedSpilloverMb} MB across PCIe into system RAM (causes frame-pacing spikes). Top desktop hogs: {hogList}."
-                    : (bgWarn
-                        ? $"Background desktop apps ({hogList}) are holding {vramSnap.TotalBackgroundDedicatedMb} MB of dedicated GPU VRAM."
-                        : "Zero active game PCIe RAM spillover detected."),
-                TransparencyNote = fixGuide,
-                CanAutoFix = (spilloverAction || bgWarn) && canOffloadMore,
+                Id = "game-mode",
+                Title = "Windows Game Mode",
+                Category = "OS",
+                Status = "warn",
+                CurrentValue = "Disabled",
+                RecommendedValue = "Enabled",
+                Impact = "Prevents Windows Update restarts and reduces background scheduler interruptions mid-game.",
+                TransparencyNote = @"HKCU\Software\Microsoft\GameBar → AutoGameModeEnabled=1.",
+                CanAutoFix = true,
                 RequiresRestart = false,
             });
         }
 
-        // 7C. Dual-GPU iGPU Background App Offload (1-click reversible Windows Graphics Preferences)
-        if (vramSnap.HasDualGpu && vramSnap.EligibleAppCount > 0)
+        int dvr = ReadHkcuInt(@"System\GameConfigStore", "GameDVR_Enabled", 0);
+        int appCap = ReadHkcuInt(@"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0);
+        if (dvr != 0 || appCap != 0)
         {
-            bool allOffloaded = vramSnap.OffloadedAppCount >= vramSnap.EligibleAppCount;
-            bool shouldRecommend = !allOffloaded &&
-                ((liveTelemetry is { VramTotalMb: > 0 and <= 8500 }) || vramSnap.TotalBackgroundDedicatedMb >= 350);
             items.Add(new HealthCheckItem
             {
-                Id = "igpu-offload",
-                Title = "iGPU VRAM Offload (Desktop Apps)",
-                Category = "GPU",
-                Status = allOffloaded ? "optimal" : (shouldRecommend ? "warn" : "optimal"),
-                CurrentValue = $"{vramSnap.OffloadedAppCount}/{vramSnap.EligibleAppCount} desktop apps set to {vramSnap.IgpuName}",
-                RecommendedValue = $"Offload browsers, Discord & editors to {vramSnap.IgpuName}",
-                Impact = allOffloaded
-                    ? $"Desktop apps are routed to {vramSnap.IgpuName}, keeping {vramSnap.DgpuName} VRAM dedicated to games."
-                    : $"Moves Brave/Chrome/Edge, Discord, VS Code, Spotify & Steam UI to {vramSnap.IgpuName} — frees ~500 MB–1.2 GB of {vramSnap.DgpuName} VRAM for games. Restart open apps once after applying.",
-                TransparencyNote = @"Writes GpuPreference=1; under HKCU\Software\Microsoft\DirectX\UserGpuPreferences (1-click reversible via Revert All).",
-                CanAutoFix = !allOffloaded,
+                Id = "game-dvr",
+                Title = "Xbox Background Recording (Game DVR)",
+                Category = "Performance",
+                Status = "action",
+                CurrentValue = "Active in Background",
+                RecommendedValue = "Disabled",
+                Impact = "Stops Windows from continuously encoding video in the background, reclaiming 3–8% GPU & 1% lows.",
+                TransparencyNote = @"HKCU\System\GameConfigStore → GameDVR_Enabled=0 & GameDVR\AppCaptureEnabled=0.",
+                CanAutoFix = true,
+                RequiresRestart = false,
+            });
+        }
+
+        var (planGuid, planName) = GetActivePowerPlan();
+        bool isPowerSaver = planName.Contains("Power saver", StringComparison.OrdinalIgnoreCase) ||
+                            planGuid.Equals("a1841308-3541-4fab-bc81-f71556f20b4a", StringComparison.OrdinalIgnoreCase);
+        if (isPowerSaver)
+        {
+            items.Add(new HealthCheckItem
+            {
+                Id = "power-plan",
+                Title = "Windows Power Plan (Power Saver Active)",
+                Category = "Power",
+                Status = "action",
+                CurrentValue = planName,
+                RecommendedValue = "Balanced (Win11 / Ryzen X3D)",
+                Impact = "Power Saver actively throttles CPU boost clocks while gaming.",
+                TransparencyNote = "Switches Windows Power Plan to Balanced for full boost clocks & normal idle power.",
+                CanAutoFix = true,
+                RequiresRestart = false,
+            });
+        }
+
+        // Unified VRAM Headroom & iGPU Offload Check (live PCIe spillover + dual-GPU background app offload)
+        var vramSnap = _vramGuard.SampleVramUsage();
+        if (vramSnap.Sampled)
+        {
+            bool is8GbTier = liveTelemetry is { VramTotalMb: > 0 and <= 8500 };
+            bool spilloverWarn = vramSnap.ActiveGameSharedSpilloverMb >= 300;
+            bool bgWarn = vramSnap.TotalBackgroundDedicatedMb >= (is8GbTier ? 450 : 800);
+            bool hasUnloadedDual = vramSnap.HasDualGpu && vramSnap.EligibleAppCount > 0 && vramSnap.OffloadedAppCount < vramSnap.EligibleAppCount;
+            bool dualOffloadWarn = hasUnloadedDual && (is8GbTier || vramSnap.TotalBackgroundDedicatedMb >= 350);
+            string hogList = vramSnap.TopBackgroundHogs.Count > 0
+                ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.DedicatedMb} MB"))
+                : "None";
+
+            string vramStatus = (spilloverWarn || bgWarn || dualOffloadWarn) ? "warn" : "optimal";
+            string offloadTag = vramSnap.HasDualGpu && vramSnap.EligibleAppCount > 0
+                ? $" · {vramSnap.OffloadedAppCount}/{vramSnap.EligibleAppCount} apps on {vramSnap.IgpuName}"
+                : "";
+            string curVramVal = spilloverWarn
+                ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameSharedSpilloverMb} MB RAM spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
+                : (dualOffloadWarn
+                    ? $"{vramSnap.OffloadedAppCount}/{vramSnap.EligibleAppCount} desktop apps on {vramSnap.IgpuName} · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
+                    : $"0 MB spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB{offloadTag}");
+            string impactText = spilloverWarn
+                ? $"{vramSnap.ActiveGameName} is overflowing {vramSnap.ActiveGameSharedSpilloverMb} MB over PCIe into system RAM (causes frame spikes). Top desktop hogs: {hogList}."
+                : (dualOffloadWarn
+                    ? $"Route Brave/Chrome/Edge, WebView2, Discord, VS Code & Steam UI to {vramSnap.IgpuName} to reclaim ~500 MB–1.2 GB of {vramSnap.DgpuName} VRAM."
+                    : (bgWarn
+                        ? $"Background apps ({hogList}) are holding {vramSnap.TotalBackgroundDedicatedMb} MB of VRAM."
+                        : $"Zero PCIe RAM spillover detected{(vramSnap.HasDualGpu && !hasUnloadedDual ? $" — desktop apps routed to {vramSnap.IgpuName}." : ".")}"));
+            string fixGuide = hasUnloadedDual
+                ? $"Click Fix to route desktop apps to {vramSnap.IgpuName} (restart open apps once), or drop in-game Textures 1 notch."
+                : (vramSnap.HasDualGpu
+                    ? $"Desktop apps are configured for {vramSnap.IgpuName} — restart already-open apps ({hogList}) once or drop in-game Textures 1 notch."
+                    : $"Drop in-game Textures 1 notch or close heavy background apps ({hogList}) while gaming.");
+            items.Add(new HealthCheckItem
+            {
+                Id = "vram-guard",
+                Title = vramSnap.HasDualGpu ? "VRAM Headroom & iGPU Offload" : "Live VRAM Spillover & Background Hogs",
+                Category = "Performance",
+                Status = vramStatus,
+                CurrentValue = curVramVal,
+                RecommendedValue = vramSnap.HasDualGpu ? $"0 MB spillover · Desktop apps on {vramSnap.IgpuName}" : "0 MB PCIe spillover · <400 MB background VRAM",
+                Impact = impactText,
+                TransparencyNote = fixGuide,
+                CanAutoFix = hasUnloadedDual,
                 RequiresRestart = false,
             });
         }
@@ -722,8 +644,7 @@ public sealed class HealthAuditService
         int score = 100;
         foreach (var item in items)
         {
-            if (item.Id is "shader-cache" or "hags" or "hvci" or "igpu-offload") continue;
-            if (item.Id == "vram-spillover" && liveTelemetry == null) continue;
+            if (item.Id == "vram-guard" && liveTelemetry == null) continue;
             if (item.Status == "action") score -= 14;
             else if (item.Status == "warn") score -= 7;
         }
@@ -739,9 +660,9 @@ public sealed class HealthAuditService
         }
 
         var hwItems = items.Where(i => i.Category is "Hardware" or "GPU").ToList();
-        var storItems = items.Where(i => i.Category == "Storage" && i.Id != "shader-cache").ToList();
+        var storItems = items.Where(i => i.Category == "Storage").ToList();
         var stabItems = items.Where(i => i.Category == "Stability").ToList();
-        var osItems = items.Where(i => i.Category is "Display" or "Input" or "OS" or "Performance" or "Power").ToList();
+        var osItems = items.Where(i => i.Category is "Display" or "OS" or "Performance" or "Power").ToList();
 
         string hwVal = liveTelemetry is { TempC: > 0 }
             ? (liveTelemetry.HotspotTempC > liveTelemetry.TempC
@@ -799,9 +720,9 @@ public sealed class HealthAuditService
         return new HealthAuditReport
         {
             Score = score,
-            HasSnapshot = File.Exists(_snapshotPath),
+            HasSnapshot = File.Exists(_snapshotPath) || _vramGuard.HasOffloadBackup,
             SnapshotDate = snapDate,
-            ShaderCacheMb = cacheMb,
+            ShaderCacheMb = 0,
             Pillars = pillars,
             Items = items,
         };
@@ -1131,6 +1052,7 @@ public sealed class HealthAuditService
 
                 case "igpu-offload":
                 case "vram-spillover":
+                case "vram-guard":
                     var off = _vramGuard.ApplyIgpuOffload();
                     return (off.Ok, off.Message);
 

@@ -1045,6 +1045,11 @@ try
            new GameOptimizerService().BuildPlan(new ActiveGameInfo { Name = "SILENT HILL 2", ExeName = "SHProto-Win64-Shipping.exe" }, spillSnap, "balanced-uv").BottleneckBadge == "VRAM SPILLOVER",
         "NvmlService.Diagnose & GameOptimizerService flag PCIe VRAM spillover (>=300 MB) with culprit background hogs");
 
+    var cleanAudit = healthSvc.RunAudit(liveTelemetry: new TelemetrySnapshot { TempC = 54, HotspotTempC = 66, GpuLoadPercent = 50, VramUsedMb = 4000, VramTotalMb = 8192 });
+    Assert(!cleanAudit.Items.Any(i => i.Id is "mouse-accel" or "hvci" or "shader-cache" or "igpu-offload" or "vram-spillover") &&
+           cleanAudit.Items.Any(i => i.Id == "vram-guard"),
+        "System Health omits placebo/gimmick checks (mouse-accel, hvci, delete-shader-cache) and unifies VRAM & iGPU offload into vram-guard");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

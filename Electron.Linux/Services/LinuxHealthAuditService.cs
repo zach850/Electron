@@ -208,22 +208,7 @@ public sealed class LinuxHealthAuditService
             });
         }
 
-        // 6. Steam Shader Cache Size
-        double cacheMb = MeasureSteamShaderCacheMb();
-        bool cacheBig = cacheMb > 4096;
-        if (cacheBig) score -= 5;
-        items.Add(new LinuxHealthItem
-        {
-            Id = "shader-cache",
-            Title = "Steam Fossilize Shader Cache",
-            Status = cacheBig ? "warn" : "optimal",
-            CurrentValue = $"{cacheMb:F0} MB",
-            RecommendedValue = "< 4,096 MB",
-            Impact = "Stale shader caches from uninstalled games or old Mesa/NVIDIA drivers can waste gigabytes of disk space.",
-            CanAutoFix = cacheBig,
-        });
-
-        // 6B. 10 GB Mesa / NVIDIA Shader Disk Cache + Live VRAM Spillover & iGPU Offload (Windows parity)
+        // 6. 10 GB Mesa / NVIDIA Shader Disk Cache + Unified VRAM Headroom & iGPU Offload (Windows parity)
         var vramSnap = _vramGuard.Sample();
         items.Add(new LinuxHealthItem
         {
@@ -236,40 +221,37 @@ public sealed class LinuxHealthAuditService
             CanAutoFix = !vramSnap.LargeShaderCacheEnabled,
         });
 
-        if (vramSnap.Sampled && (vramSnap.ActiveGameGttSpilloverMb >= 300 || vramSnap.TotalBackgroundVramMb > 0))
+        if (vramSnap.Sampled)
         {
-            bool spillAction = vramSnap.ActiveGameGttSpilloverMb >= 300;
-            bool bgWarn = vramSnap.TotalBackgroundVramMb >= (liveGpu.VramTotalMb is > 0 and <= 8500 ? 450 : 800);
+            bool is8GbTier = liveGpu.VramTotalMb is > 0 and <= 8500;
+            bool spillWarn = vramSnap.ActiveGameGttSpilloverMb >= 300;
+            bool bgWarn = vramSnap.TotalBackgroundVramMb >= (is8GbTier ? 450 : 800);
+            bool dualOffloadWarn = vramSnap.HasDualGpu && !vramSnap.IgpuOffloadEnabled && (is8GbTier || vramSnap.TotalBackgroundVramMb >= 350);
             string hogStr = vramSnap.TopBackgroundHogs.Count > 0
                 ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.VramMb} MB"))
                 : "None";
-            items.Add(new LinuxHealthItem
-            {
-                Id = "vram-spillover",
-                Title = "Live VRAM Spillover & Background GPU Hogs",
-                Status = spillAction ? "action" : (bgWarn ? "warn" : "optimal"),
-                CurrentValue = spillAction
-                    ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameGttSpilloverMb} MB GTT spillover · Bg {vramSnap.TotalBackgroundVramMb} MB"
-                    : $"0 MB spillover · Desktop apps {vramSnap.TotalBackgroundVramMb} MB ({hogStr})",
-                RecommendedValue = "0 MB GTT spillover · <400 MB background VRAM",
-                Impact = spillAction
-                    ? $"{vramSnap.ActiveGameName} is spilling {vramSnap.ActiveGameGttSpilloverMb} MB over PCIe into system RAM (GTT). Top desktop hogs: {hogStr}."
-                    : $"Background desktop apps ({hogStr}) are holding {vramSnap.TotalBackgroundVramMb} MB of VRAM.",
-                CanAutoFix = false,
-            });
-        }
 
-        if (vramSnap.HasDualGpu)
-        {
+            string vramStatus = (spillWarn || bgWarn || dualOffloadWarn) ? "warn" : "optimal";
+            string offloadTag = vramSnap.HasDualGpu
+                ? (vramSnap.IgpuOffloadEnabled ? $" · Offload ON ({vramSnap.IgpuLabel})" : $" · Offload Off ({vramSnap.IgpuLabel})")
+                : "";
             items.Add(new LinuxHealthItem
             {
-                Id = "igpu-offload",
-                Title = "iGPU VRAM Offload (Desktop Apps)",
-                Status = vramSnap.IgpuOffloadEnabled ? "optimal" : "warn",
-                CurrentValue = vramSnap.IgpuOffloadEnabled ? $"Enabled ({vramSnap.IgpuLabel})" : $"Off ({vramSnap.DgpuLabel} shared)",
-                RecommendedValue = $"Route desktop apps to {vramSnap.IgpuLabel} (DRI_PRIME=0)",
-                Impact = $"Keeps {vramSnap.DgpuLabel} VRAM free for games by routing desktop browsers/chat to {vramSnap.IgpuLabel}.",
-                CanAutoFix = !vramSnap.IgpuOffloadEnabled,
+                Id = "vram-guard",
+                Title = vramSnap.HasDualGpu ? "VRAM Headroom & iGPU Offload" : "Live VRAM Spillover & Background Hogs",
+                Status = vramStatus,
+                CurrentValue = spillWarn
+                    ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameGttSpilloverMb} MB GTT spillover · Bg {vramSnap.TotalBackgroundVramMb} MB"
+                    : $"0 MB spillover · Bg {vramSnap.TotalBackgroundVramMb} MB{offloadTag}",
+                RecommendedValue = vramSnap.HasDualGpu ? $"0 MB GTT spillover · Desktop apps on {vramSnap.IgpuLabel}" : "0 MB GTT spillover · <400 MB background VRAM",
+                Impact = spillWarn
+                    ? $"{vramSnap.ActiveGameName} is spilling {vramSnap.ActiveGameGttSpilloverMb} MB over PCIe into system RAM (GTT). Top desktop hogs: {hogStr}."
+                    : (dualOffloadWarn
+                        ? $"Route desktop browsers/chat to {vramSnap.IgpuLabel} (DRI_PRIME=0) to keep {vramSnap.DgpuLabel} VRAM free for games."
+                        : (bgWarn
+                            ? $"Background desktop apps ({hogStr}) are holding {vramSnap.TotalBackgroundVramMb} MB of VRAM."
+                            : "Zero GTT PCIe spillover detected.")),
+                CanAutoFix = vramSnap.HasDualGpu && !vramSnap.IgpuOffloadEnabled,
             });
         }
 
@@ -512,7 +494,7 @@ public sealed class LinuxHealthAuditService
         {
             return _vramGuard.EnableLargeShaderCache();
         }
-        if (id == "igpu-offload")
+        if (id is "igpu-offload" or "vram-guard")
         {
             return _vramGuard.EnableIgpuOffload();
         }
