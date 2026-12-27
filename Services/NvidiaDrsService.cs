@@ -13,12 +13,29 @@ namespace ElectronNative.Services;
 /// </summary>
 public sealed class NvidiaDrsService
 {
-    private const uint SETTING_POWER_MGMT = 0x1057EB71u;       // 1 = Prefer Max Performance, 5 = Normal
-    private const uint SETTING_FRL_FPS = 0x10835002u;          // 0 = Off, else exact integer FPS cap
-    private const uint SETTING_MAX_PRERENDER = 0x007BA09Eu;    // 1 = Low Latency On, 0 = App Controlled
-    private const uint SETTING_DLSS_SR_ENABLE = 0x10E41E01u;   // 1 = Enable DLSS-SR Override
-    private const uint SETTING_DLSS_SR_PRESET = 0x10E41DF3u;   // 0x00FFFFFF = Always Latest (Transformer Preset K)
+    private const uint SETTING_POWER_MGMT = 0x1057EB71u;         // 1 = Prefer Max Performance, 5 = Normal
+    private const uint SETTING_FRL_FPS = 0x10835002u;            // 0 = Off, else exact integer FPS cap
+    private const uint SETTING_MAX_PRERENDER = 0x007BA09Eu;      // 1 = Low Latency On, 0 = App Controlled
+    private const uint SETTING_DLSS_SR_ENABLE = 0x10E41E01u;     // 1 = Enable DLSS-SR DLL Override
+    private const uint SETTING_DLSS_SR_PRESET = 0x10E41DF3u;     // 0x00FFFFFF = Always Latest Transformer (DLSS 4 / 4.5)
+    private const uint SETTING_DLSS_RR_ENABLE = 0x10E41E02u;     // 1 = Enable DLSS-RR (Ray Reconstruction) Override
+    private const uint SETTING_DLSS_RR_PRESET = 0x10E41DF7u;     // 0x00FFFFFF = Always Latest DLSS-RR Preset
+    private const uint SETTING_DLSS_FG_ENABLE = 0x10E41E03u;     // 1 = Enable DLSS-FG (Frame Generation) Override
+    private const uint SETTING_SHADER_CACHE_MAX = 0x00AC8497u;   // PS_SHADERDISKCACHE_MAX_SIZE_ID: 0=Default(4GB), 0x2800=10GB, 0xFFFFFFFF=Unlimited
     private const uint DLSS_PRESET_LATEST = 0x00FFFFFFu;
+    public const uint SHADER_CACHE_10GB_MB = 0x00002800u;        // 10,240 MB
+    public const uint SHADER_CACHE_UNLIMITED = 0xFFFFFFFFu;
+
+    public static string FormatShaderCacheLabel(uint rawValue) => rawValue switch
+    {
+        0 => "Default (4 GB)",
+        SHADER_CACHE_UNLIMITED => "Unlimited",
+        >= 1024 => $"{Math.Round(rawValue / 1024.0)} GB",
+        _ => $"{rawValue} MB",
+    };
+
+    public static bool IsLargeShaderCache(uint rawValue) =>
+        rawValue == SHADER_CACHE_UNLIMITED || rawValue >= SHADER_CACHE_10GB_MB;
 
     private const int NVDRS_SETTING_SIZE = 4 + 4096 + 4 + 4 + 4 + 4 + 4 + 4100 + 4100; // 12320 bytes
     private const int OFFSET_SETTING_ID = 4 + 4096;
@@ -135,7 +152,7 @@ public sealed class NvidiaDrsService
             };
         }
 
-        uint dlssEn = 0, dlssPreset = 0, frl = 0, preRend = 0, powMode = 0;
+        uint dlssEn = 0, dlssPreset = 0, frl = 0, preRend = 0, powMode = 0, shaderMax = 0;
         RunWithSession((s, p) =>
         {
             TryReadDword(s, p, SETTING_DLSS_SR_ENABLE, out dlssEn);
@@ -143,6 +160,7 @@ public sealed class NvidiaDrsService
             TryReadDword(s, p, SETTING_FRL_FPS, out frl);
             TryReadDword(s, p, SETTING_MAX_PRERENDER, out preRend);
             TryReadDword(s, p, SETTING_POWER_MGMT, out powMode);
+            TryReadDword(s, p, SETTING_SHADER_CACHE_MAX, out shaderMax);
             return (true, "");
         });
 
@@ -153,6 +171,9 @@ public sealed class NvidiaDrsService
             FrameRateLimitFps = frl,
             LowLatencyEnabled = preRend == 1,
             MaxPerfPowerEnabled = powMode == 1,
+            LargeShaderCacheEnabled = IsLargeShaderCache(shaderMax),
+            ShaderCacheMaxSizeRaw = shaderMax,
+            ShaderCacheLabel = FormatShaderCacheLabel(shaderMax),
             MonitorMaxHz = maxHz,
             RecommendedVrrCapFps = recCap,
         };
@@ -166,17 +187,38 @@ public sealed class NvidiaDrsService
             {
                 bool ok1 = TryWriteDword(s, p, SETTING_DLSS_SR_ENABLE, 1u);
                 bool ok2 = TryWriteDword(s, p, SETTING_DLSS_SR_PRESET, DLSS_PRESET_LATEST);
-                if (!ok1 || !ok2) return (false, "Driver rejected DLSS-SR Override (ensure Admin privileges).");
+                if (!ok1 || !ok2) return (false, "Driver rejected DLSS Override (ensure Admin privileges).");
+                // Also override Ray Reconstruction (DLSS-RR) & Frame Generation (DLSS-FG) to Latest when supported
+                TryWriteDword(s, p, SETTING_DLSS_RR_ENABLE, 1u);
+                TryWriteDword(s, p, SETTING_DLSS_RR_PRESET, DLSS_PRESET_LATEST);
+                TryWriteDword(s, p, SETTING_DLSS_FG_ENABLE, 1u);
                 if (_save!(s) != 0) return (false, "Failed to save NVIDIA Driver Profile.");
-                return (true, "Enabled NVIDIA DLSS 4 Transformer Override (Latest Preset K globally)!");
+                return (true, "Enabled NVIDIA DLSS Latest Override (SR + Ray Reconstruction + Frame Gen Transformer)!");
             }
             else
             {
                 TryWriteDword(s, p, SETTING_DLSS_SR_ENABLE, 0u);
                 TryWriteDword(s, p, SETTING_DLSS_SR_PRESET, 0u);
+                TryWriteDword(s, p, SETTING_DLSS_RR_ENABLE, 0u);
+                TryWriteDword(s, p, SETTING_DLSS_RR_PRESET, 0u);
+                TryWriteDword(s, p, SETTING_DLSS_FG_ENABLE, 0u);
                 _save!(s);
-                return (true, "Disabled global DLSS Transformer Override (back to game default).");
+                return (true, "Disabled global DLSS Latest Override (back to game default).");
             }
+        });
+    }
+
+    public (bool Ok, string Message) SetLargeShaderCache(bool enable)
+    {
+        uint target = enable ? SHADER_CACHE_10GB_MB : 0u;
+        return RunWithSession((s, p) =>
+        {
+            if (!TryWriteDword(s, p, SETTING_SHADER_CACHE_MAX, target))
+                return (false, "Driver rejected Shader Cache Size update (ensure Admin privileges).");
+            if (_save!(s) != 0) return (false, "Failed to save NVIDIA Driver Profile.");
+            return enable
+                ? (true, "Set NVIDIA Shader Cache Size → 10 GB (cuts UE5/DX12 traversal stutters across games).")
+                : (true, "Restored NVIDIA Shader Cache Size to Driver Default (4 GB).");
         });
     }
 

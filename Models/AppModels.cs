@@ -58,6 +58,11 @@ public sealed class TelemetrySnapshot
 
     // Self-overhead transparency metric (real process Working Set in MB!)
     public double SelfRamMb { get; init; }
+
+    // Live PCIe VRAM spillover & background VRAM hogs (sampled lazily via Windows GPU Process Memory)
+    public int ActiveGameVramSpilloverMb { get; init; }
+    public int BackgroundVramMb { get; init; }
+    public string TopBackgroundVramHogs { get; init; } = "";
 }
 
 public sealed class BottleneckDiagnostic
@@ -386,6 +391,9 @@ public sealed class NvidiaDrsStatus
     public uint FrameRateLimitFps { get; init; }
     public bool LowLatencyEnabled { get; init; }
     public bool MaxPerfPowerEnabled { get; init; }
+    public bool LargeShaderCacheEnabled { get; init; }
+    public uint ShaderCacheMaxSizeRaw { get; init; }
+    public string ShaderCacheLabel { get; init; } = "Default";
     public int RecommendedVrrCapFps { get; init; }
     public int MonitorMaxHz { get; init; }
 }

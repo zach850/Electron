@@ -274,7 +274,15 @@ public sealed class GameOptimizerService
         bool gpuBound = false;
         bool hasGpuBusy = (hasGame || t.GpuLoadPercent >= 25) && t.FrametimeMs >= 0.5 && t.GpuBusyMs >= 0.2;
 
-        if (t.IsLsfgActive && vramPct >= 92)
+        if (t.ActiveGameVramSpilloverMb >= 300)
+        {
+            vramCapped = true;
+            badge = "VRAM SPILLOVER";
+            severity = "critical";
+            string hogNote = !string.IsNullOrEmpty(t.TopBackgroundVramHogs) ? $" (Bg: {t.TopBackgroundVramHogs})" : "";
+            diagnosis = $"Spilling {t.ActiveGameVramSpilloverMb} MB to system RAM{hogNote} — drop Textures 1 step or offload desktop apps to iGPU.";
+        }
+        else if (t.IsLsfgActive && vramPct >= 92)
         {
             vramCapped = true;
             badge = "LSFG VRAM FULL";

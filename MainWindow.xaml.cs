@@ -325,6 +325,10 @@ public partial class MainWindow : Window
             ? $"VRR Cap: {st.FrameRateLimitFps} FPS"
             : $"Auto VRR Cap ({st.RecommendedVrrCapFps} FPS)";
         ChkDrsLowLat.IsChecked = st.LowLatencyEnabled;
+        ChkDrsShaderCache.IsChecked = st.LargeShaderCacheEnabled;
+        ChkDrsShaderCache.Content = st.LargeShaderCacheEnabled
+            ? $"Shader Cache: {st.ShaderCacheLabel}"
+            : "10 GB Shader Cache";
         TxtDrsSummary.Text = $"{st.MonitorMaxHz} Hz Display • NVAPI DRS Live";
         _initializing = prev;
     }
@@ -349,6 +353,14 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         var res = _app.NvidiaDrs.SetLowLatencyDriverMode(ChkDrsLowLat.IsChecked == true);
+        ShowToast(res.Message, !res.Ok);
+        RefreshNvidiaDrsUi();
+    }
+
+    private void ChkDrsShaderCache_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var res = _app.NvidiaDrs.SetLargeShaderCache(ChkDrsShaderCache.IsChecked == true);
         ShowToast(res.Message, !res.Ok);
         RefreshNvidiaDrsUi();
     }

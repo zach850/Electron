@@ -259,6 +259,7 @@ public sealed class NvmlService : IDisposable
     private int _cachedCoreVfOff;
     private int _cachedMemVfOff;
     private ulong _cachedThrottleBits;
+    private readonly VramGuardService _vramGuard = new();
 
     public int GetBar1TotalMb()
     {
@@ -713,6 +714,14 @@ public sealed class NvmlService : IDisposable
 
         var (voltageMv, hotspotC) = lightMode ? (0.0, 0.0) : _nvapi.ReadSensors();
         var fps = fpsMonitor?.GetLatest(preferredExe, (int)util.Gpu) ?? default;
+        int vramUsedMb = (int)(mem.Used / (1024UL * 1024UL));
+        int vramTotalMb = (int)(mem.Total / (1024UL * 1024UL));
+        VramGuardSnapshot? vramGuardSnap = null;
+        if (!lightMode && (gameActive || (vramTotalMb > 0 && vramUsedMb * 100.0 / vramTotalMb >= 70.0)))
+            vramGuardSnap = _vramGuard.SampleVramUsage();
+        string topHogsStr = vramGuardSnap is { TopBackgroundHogs.Count: > 0 }
+            ? string.Join(", ", vramGuardSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.DedicatedMb}M"))
+            : "";
 
         return new TelemetrySnapshot
         {
@@ -726,8 +735,8 @@ public sealed class NvmlService : IDisposable
             FanPercent = (int)fan,
             GpuLoadPercent = (int)util.Gpu,
             MemLoadPercent = (int)util.Memory,
-            VramUsedMb = (int)(mem.Used / (1024UL * 1024UL)),
-            VramTotalMb = (int)(mem.Total / (1024UL * 1024UL)),
+            VramUsedMb = vramUsedMb,
+            VramTotalMb = vramTotalMb,
             PowerDrawW = Math.Round(powerMw / 1000.0, 1),
             PowerLimitW = (int)Math.Round(limitMw / 1000.0),
             PowerMinW = _powerMinW,
@@ -762,6 +771,9 @@ public sealed class NvmlService : IDisposable
             ActivePresentProcess = fps.ProcessName,
             PresentMode = fps.PresentMode,
             SelfRamMb = selfRamMb,
+            ActiveGameVramSpilloverMb = vramGuardSnap?.ActiveGameSharedSpilloverMb ?? 0,
+            BackgroundVramMb = vramGuardSnap?.TotalBackgroundDedicatedMb ?? 0,
+            TopBackgroundVramHogs = topHogsStr,
         };
     }
 
@@ -1415,6 +1427,20 @@ public sealed class NvmlService : IDisposable
         var list = new List<BottleneckDiagnostic>();
         double vramPct = t.VramTotalMb > 0 ? (t.VramUsedMb * 100.0 / t.VramTotalMb) : 0;
         double ramPct = t.RamTotalGb > 0 ? (t.RamUsedGb * 100.0 / t.RamTotalGb) : 0;
+
+        if (t.ActiveGameVramSpilloverMb >= 300)
+        {
+            string hogSuffix = !string.IsNullOrEmpty(t.TopBackgroundVramHogs)
+                ? $" Background apps using {t.BackgroundVramMb} MB ({t.TopBackgroundVramHogs})."
+                : "";
+            list.Add(new BottleneckDiagnostic
+            {
+                Severity = "critical",
+                Title = $"PCIe VRAM Spillover ({t.ActiveGameVramSpilloverMb} MB in System RAM)",
+                Detail = $"Your game is overflowing {t.ActiveGameVramSpilloverMb} MB across PCIe into slow system RAM, causing frame spikes.{hogSuffix}",
+                Action = "Drop Textures 1 notch or run System Health → iGPU VRAM Offload to reclaim desktop VRAM.",
+            });
+        }
 
         if (t.IsLsfgActive && vramPct >= 92)
         {

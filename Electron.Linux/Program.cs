@@ -930,6 +930,28 @@ internal sealed class Program
                    ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 1, 98, 95) == "",
                 "LinuxMiniHudWindow formats live LSFG badge and >=96% GPU / >=92% VRAM spillover warnings accurately");
 
+            // Linux VRAM Guard: 10 GB shader cache, dual-GPU DRM offload, and /proc/<pid>/fdinfo VRAM+GTT parsing (v2.2.0)
+            string vgEnvDir = Path.Combine(tmp, "vg_env");
+            string vgProc = Path.Combine(tmp, "vg_proc");
+            string vgBraveFd = Path.Combine(vgProc, "4100", "fdinfo");
+            string vgGameFd = Path.Combine(vgProc, "4200", "fdinfo");
+            Directory.CreateDirectory(vgBraveFd);
+            Directory.CreateDirectory(vgGameFd);
+            File.WriteAllText(Path.Combine(vgProc, "4100", "comm"), "brave\n");
+            File.WriteAllText(Path.Combine(vgBraveFd, "12"), "drm-driver:\tamdgpu\ndrm-memory-vram:\t512 MiB\ndrm-memory-gtt:\t32 MiB\n");
+            File.WriteAllText(Path.Combine(vgProc, "4200", "comm"), "SHProto-Win64\n");
+            File.WriteAllText(Path.Combine(vgGameFd, "18"), "drm-driver:\tamdgpu\ndrm-memory-vram:\t6400 MiB\ndrm-memory-gtt:\t950 MiB\n");
+            var lxVramGuard = new LinuxVramGuardService(envDirOverride: vgEnvDir, drmRootOverride: drmRoot, procRootOverride: vgProc);
+            var vgSnap = lxVramGuard.Sample();
+            Assert(vgSnap.HasDualGpu && vgSnap.TotalBackgroundVramMb == 512 &&
+                   vgSnap.TopBackgroundHogs.Count == 1 && vgSnap.TopBackgroundHogs[0].Name == "brave" &&
+                   vgSnap.ActiveGameVramMb == 6400 && vgSnap.ActiveGameGttSpilloverMb == 950,
+                $"LinuxVramGuardService detects dual-GPU DRM, desktop VRAM hogs ({vgSnap.TotalBackgroundVramMb} MB) & game GTT spillover ({vgSnap.ActiveGameGttSpilloverMb} MB)");
+            Assert(lxVramGuard.EnableLargeShaderCache().Ok && lxVramGuard.IsLargeShaderCacheEnabled() &&
+                   lxVramGuard.EnableIgpuOffload().Ok && lxVramGuard.IsIgpuOffloadEnabled() &&
+                   lxVramGuard.RevertIgpuOffload().Ok && !lxVramGuard.IsIgpuOffloadEnabled(),
+                "LinuxVramGuardService writes 10 GB Mesa/NVIDIA shader cache & reversible iGPU offload drop-ins cleanly");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

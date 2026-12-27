@@ -17,15 +17,17 @@ public sealed class LinuxHealthAuditService
 {
     private readonly LinuxGpuService _gpu;
     private readonly LinuxHandheldService? _handheld;
+    private readonly LinuxVramGuardService _vramGuard;
     private DateTime _lastJournalCheckUtc = DateTime.MinValue;
     private bool _cachedJournalAvailable;
     private int _cachedKernelHwErrors;
     private int _cachedGpuResets;
 
-    public LinuxHealthAuditService(LinuxGpuService gpu, LinuxHandheldService? handheld = null)
+    public LinuxHealthAuditService(LinuxGpuService gpu, LinuxHandheldService? handheld = null, LinuxVramGuardService? vramGuard = null)
     {
         _gpu = gpu;
         _handheld = handheld;
+        _vramGuard = vramGuard ?? new LinuxVramGuardService();
     }
 
     public LinuxHealthReport RunAudit()
@@ -220,6 +222,56 @@ public sealed class LinuxHealthAuditService
             Impact = "Stale shader caches from uninstalled games or old Mesa/NVIDIA drivers can waste gigabytes of disk space.",
             CanAutoFix = cacheBig,
         });
+
+        // 6B. 10 GB Mesa / NVIDIA Shader Disk Cache + Live VRAM Spillover & iGPU Offload (Windows parity)
+        var vramSnap = _vramGuard.Sample();
+        items.Add(new LinuxHealthItem
+        {
+            Id = "shader-cache-10gb",
+            Title = "GPU Shader Disk Cache Limit (10 GB)",
+            Status = vramSnap.LargeShaderCacheEnabled ? "optimal" : "warn",
+            CurrentValue = vramSnap.LargeShaderCacheEnabled ? "10 GB (Mesa + NVIDIA)" : "Driver Default",
+            RecommendedValue = "10 GB (MESA_SHADER_CACHE_MAX_SIZE + __GL_SHADER_DISK_CACHE_SIZE)",
+            Impact = "Prevents Mesa/NVIDIA from evicting compiled shaders across multiple UE5/DX12/Vulkan games.",
+            CanAutoFix = !vramSnap.LargeShaderCacheEnabled,
+        });
+
+        if (vramSnap.Sampled && (vramSnap.ActiveGameGttSpilloverMb >= 300 || vramSnap.TotalBackgroundVramMb > 0))
+        {
+            bool spillAction = vramSnap.ActiveGameGttSpilloverMb >= 300;
+            bool bgWarn = vramSnap.TotalBackgroundVramMb >= (liveGpu.VramTotalMb is > 0 and <= 8500 ? 450 : 800);
+            string hogStr = vramSnap.TopBackgroundHogs.Count > 0
+                ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.VramMb} MB"))
+                : "None";
+            items.Add(new LinuxHealthItem
+            {
+                Id = "vram-spillover",
+                Title = "Live VRAM Spillover & Background GPU Hogs",
+                Status = spillAction ? "action" : (bgWarn ? "warn" : "optimal"),
+                CurrentValue = spillAction
+                    ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameGttSpilloverMb} MB GTT spillover · Bg {vramSnap.TotalBackgroundVramMb} MB"
+                    : $"0 MB spillover · Desktop apps {vramSnap.TotalBackgroundVramMb} MB ({hogStr})",
+                RecommendedValue = "0 MB GTT spillover · <400 MB background VRAM",
+                Impact = spillAction
+                    ? $"{vramSnap.ActiveGameName} is spilling {vramSnap.ActiveGameGttSpilloverMb} MB over PCIe into system RAM (GTT). Top desktop hogs: {hogStr}."
+                    : $"Background desktop apps ({hogStr}) are holding {vramSnap.TotalBackgroundVramMb} MB of VRAM.",
+                CanAutoFix = false,
+            });
+        }
+
+        if (vramSnap.HasDualGpu)
+        {
+            items.Add(new LinuxHealthItem
+            {
+                Id = "igpu-offload",
+                Title = "iGPU VRAM Offload (Desktop Apps)",
+                Status = vramSnap.IgpuOffloadEnabled ? "optimal" : "warn",
+                CurrentValue = vramSnap.IgpuOffloadEnabled ? $"Enabled ({vramSnap.IgpuLabel})" : $"Off ({vramSnap.DgpuLabel} shared)",
+                RecommendedValue = $"Route desktop apps to {vramSnap.IgpuLabel} (DRI_PRIME=0)",
+                Impact = $"Keeps {vramSnap.DgpuLabel} VRAM free for games by routing desktop browsers/chat to {vramSnap.IgpuLabel}.",
+                CanAutoFix = !vramSnap.IgpuOffloadEnabled,
+            });
+        }
 
         // 7. Handheld-specific checks (ROG Ally / Ally X / Steam Deck / Legion Go)
         if (_handheld != null && _handheld.IsHandheld)
@@ -455,6 +507,14 @@ public sealed class LinuxHealthAuditService
             return RunRootShell(
                 "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \"$f\"; done",
                 "Switched all CPU cores to the 'performance' governor.");
+        }
+        if (id == "shader-cache-10gb")
+        {
+            return _vramGuard.EnableLargeShaderCache();
+        }
+        if (id == "igpu-offload")
+        {
+            return _vramGuard.EnableIgpuOffload();
         }
         if (id == "battery-care")
         {

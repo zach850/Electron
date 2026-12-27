@@ -1000,6 +1000,51 @@ try
            explicitOffAfter?.Element("AutoScale")?.Value == "false" && explicitOffAfter?.Element("FrameGeneration")?.Value == "Off",
         "Global preset restores AutoScale=true on active games while keeping explicitly-Off games disabled");
 
+    // 15. VRAM GUARD (iGPU OFFLOAD + LIVE PCIe SPILLOVER) & NVIDIA 10 GB SHADER CACHE (v2.2.0)
+    Assert(NvidiaDrsService.FormatShaderCacheLabel(0) == "Default (4 GB)" &&
+           NvidiaDrsService.FormatShaderCacheLabel(NvidiaDrsService.SHADER_CACHE_10GB_MB) == "10 GB" &&
+           NvidiaDrsService.FormatShaderCacheLabel(NvidiaDrsService.SHADER_CACHE_UNLIMITED) == "Unlimited" &&
+           !NvidiaDrsService.IsLargeShaderCache(0) &&
+           NvidiaDrsService.IsLargeShaderCache(NvidiaDrsService.SHADER_CACHE_10GB_MB) &&
+           NvidiaDrsService.IsLargeShaderCache(NvidiaDrsService.SHADER_CACHE_UNLIMITED),
+        "NvidiaDrsService shader cache size helpers classify Default (4 GB), 10 GB & Unlimited accurately");
+
+    var dual = VramGuardService.ClassifyDualGpu(new[] { "Intel(R) UHD Graphics 630", "NVIDIA GeForce RTX 3070" });
+    var single = VramGuardService.ClassifyDualGpu(new[] { "NVIDIA GeForce RTX 3070", "Microsoft Basic Display Adapter" });
+    Assert(dual.HasDualGpu && dual.IgpuName.Contains("UHD") && dual.DgpuName.Contains("3070") && !single.HasDualGpu,
+        "VramGuardService accurately detects dual-GPU (iGPU + dGPU) topology and ignores virtual adapters");
+
+    string prefTok = VramGuardService.SetGpuPreferenceToken("SwapEffectUpgradeEnable=1;", 1);
+    Assert(VramGuardService.HasPowerSavingPreference(prefTok) && prefTok.Contains("SwapEffectUpgradeEnable=1"),
+        $"VramGuardService preserves existing DirectX tokens while setting GpuPreference=1 ({prefTok})");
+
+    var vramAgg = VramGuardService.AggregateSamples(new[]
+    {
+        (@"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", 420, 40),
+        (@"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", 180, 10),
+        (@"C:\Users\Zach\AppData\Local\Discord\app-1.0\Discord.exe", 210, 15),
+        (@"C:\Users\Zach\AppData\Local\Programs\Microsoft VS Code\Code.exe", 160, 10),
+        (@"C:\Program Files (x86)\Steam\steamapps\common\SILENT HILL 2\SHProto\Binaries\Win64\SHProto-Win64-Shipping.exe", 6359, 1113),
+    });
+    Assert(vramAgg.BgDedicatedMb == 970 && vramAgg.TopHogs.Count == 3 &&
+           vramAgg.TopHogs[0].Name == "Brave" && vramAgg.TopHogs[0].DedicatedMb == 600 &&
+           vramAgg.GameDedicatedMb == 6359 && vramAgg.GameSharedSpilloverMb == 1113,
+        $"VramGuardService aggregates top 3 background VRAM hogs ({vramAgg.BgDedicatedMb} MB) & active game PCIe spillover ({vramAgg.GameSharedSpilloverMb} MB)");
+
+    var spillSnap = new TelemetrySnapshot
+    {
+        GpuName = "NVIDIA GeForce RTX 3070",
+        GpuLoadPercent = 78,
+        VramUsedMb = 7550,
+        VramTotalMb = 8192,
+        ActiveGameVramSpilloverMb = 1113,
+        BackgroundVramMb = 970,
+        TopBackgroundVramHogs = "Brave 600M, Discord 210M",
+    };
+    Assert(NvmlService.Diagnose(spillSnap).Any(d => d.Title.Contains("PCIe VRAM Spillover", StringComparison.OrdinalIgnoreCase)) &&
+           new GameOptimizerService().BuildPlan(new ActiveGameInfo { Name = "SILENT HILL 2", ExeName = "SHProto-Win64-Shipping.exe" }, spillSnap, "balanced-uv").BottleneckBadge == "VRAM SPILLOVER",
+        "NvmlService.Diagnose & GameOptimizerService flag PCIe VRAM spillover (>=300 MB) with culprit background hogs");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

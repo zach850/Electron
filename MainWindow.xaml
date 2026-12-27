@@ -763,10 +763,11 @@
                                             <TextBlock Text="Real driver-level overrides via official nvapi64.dll DRS — 100% anti-cheat safe." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </DockPanel>
-                                    <UniformGrid Columns="3">
-                                        <CheckBox x:Name="ChkDrsDlss" Content="DLSS 4 Transformer (Preset K)" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkDrsDlss_Changed" Unchecked="ChkDrsDlss_Changed"/>
-                                        <CheckBox x:Name="ChkDrsVrrCap" Content="Auto VRR FPS Cap" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkDrsVrrCap_Changed" Unchecked="ChkDrsVrrCap_Changed"/>
-                                        <CheckBox x:Name="ChkDrsLowLat" Content="Low Latency Mode" Style="{StaticResource ToggleSwitch}" Margin="8,0,0,0" Checked="ChkDrsLowLat_Changed" Unchecked="ChkDrsLowLat_Changed" ToolTip="Sets Max Pre-Rendered Frames = 1 without forcing high desktop idle clocks"/>
+                                    <UniformGrid Columns="4">
+                                        <CheckBox x:Name="ChkDrsDlss" Content="DLSS Latest (SR/RR/FG)" Style="{StaticResource ToggleSwitch}" Margin="0,0,6,0" Checked="ChkDrsDlss_Changed" Unchecked="ChkDrsDlss_Changed" ToolTip="Forces latest NVIDIA Transformer models for DLSS Super Resolution, Ray Reconstruction &amp; Frame Gen globally"/>
+                                        <CheckBox x:Name="ChkDrsVrrCap" Content="Auto VRR Cap" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkDrsVrrCap_Changed" Unchecked="ChkDrsVrrCap_Changed"/>
+                                        <CheckBox x:Name="ChkDrsLowLat" Content="Low Latency" Style="{StaticResource ToggleSwitch}" Margin="4,0,4,0" Checked="ChkDrsLowLat_Changed" Unchecked="ChkDrsLowLat_Changed" ToolTip="Sets Max Pre-Rendered Frames = 1 without forcing high desktop idle clocks"/>
+                                        <CheckBox x:Name="ChkDrsShaderCache" Content="10 GB Shader Cache" Style="{StaticResource ToggleSwitch}" Margin="6,0,0,0" Checked="ChkDrsShaderCache_Changed" Unchecked="ChkDrsShaderCache_Changed" ToolTip="Raises NVIDIA's 4 GB default shader cache to 10 GB to prevent UE5/DX12 traversal stutters"/>
                                     </UniformGrid>
                                 </StackPanel>
                             </Border>
