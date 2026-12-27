@@ -410,6 +410,7 @@ public sealed class HandheldGameProfile
 
 public sealed class HandheldLsfgProfile
 {
+    [JsonPropertyName("model")] public string Model { get; set; } = "auto";
     [JsonPropertyName("multiplier")] public int Multiplier { get; set; } = 2;
     [JsonPropertyName("flowScalePct")] public int FlowScalePct { get; set; } = 75;
     [JsonPropertyName("performanceMode")] public bool PerformanceMode { get; set; } = true;

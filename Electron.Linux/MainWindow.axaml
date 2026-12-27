@@ -780,11 +780,15 @@
 
                   <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                      <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,4,0"/>
-                      <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="8,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
-                      <Button x:Name="BtnLxLsfgPaceNone" Content="VRR Low-Lat" Classes="ghost" Padding="8,3" FontSize="11" Tag="none" Click="BtnLinuxLsfgPacing_Click"/>
+                      <TextBlock Text="Model:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="6,0,2,0"/>
+                      <Button x:Name="BtnLxLsfgModelAuto" Content="Auto" Classes="ghost" Padding="7,3" FontSize="11" Tag="auto" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Auto (lsfg-vk v2.1+ picks LSFG 4.0 with 3.1 fallback)"/>
+                      <Button x:Name="BtnLxLsfgModel40" Content="4.0" Classes="ghost" Padding="7,3" FontSize="11" Tag="lsfg-4.0" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 4.0 (cleaner HUD, less ghosting, faster 3×/4×)"/>
+                      <Button x:Name="BtnLxLsfgModel31" Content="3.1" Classes="ghost" Padding="7,3" FontSize="11" Tag="lsfg-3.1" Click="BtnLinuxLsfgModel_Click" ToolTip.Tip="Force LSFG 3.1 (lighter 2× with Performance Mode)"/>
+                      <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,2,0"/>
+                      <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="7,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
+                      <Button x:Name="BtnLxLsfgPaceNone" Content="VRR" Classes="ghost" Padding="7,3" FontSize="11" Tag="none" Click="BtnLinuxLsfgPacing_Click"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                       <CheckBox x:Name="ChkLxLsfgPerf" Content="Performance Mode" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
                       <CheckBox x:Name="ChkLxLsfgFp16" Content="FP16" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>
                       <CheckBox x:Name="ChkLxLsfgHdr" Content="HDR" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgOption_Changed"/>

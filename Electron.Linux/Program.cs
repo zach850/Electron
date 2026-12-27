@@ -859,7 +859,7 @@ internal sealed class Program
             Directory.CreateDirectory(Path.GetDirectoryName(lsDll)!);
             Directory.CreateDirectory(Path.Combine(lsProc, "7777"));
             Directory.CreateDirectory(lsGameDir);
-            File.WriteAllBytes(Path.Combine(lsLibDir, "liblsfg-vk.so"), System.Text.Encoding.ASCII.GetBytes("ELF...expected 2...[[profile]]..."));
+            File.WriteAllBytes(Path.Combine(lsLibDir, "liblsfg-vk.so"), System.Text.Encoding.ASCII.GetBytes("ELF...expected 2...[[profile]]...lsfg-4.0..."));
             File.WriteAllBytes(lsDll, System.Text.Encoding.ASCII.GetBytes("MZ-dll"));
             File.WriteAllText(Path.Combine(lsProc, "7777", "maps"), "7f000000-7f001000 r-xp 00000000 /usr/lib/liblsfg-vk.so\n");
             File.WriteAllBytes(Path.Combine(lsGameDir, "EldenRing.exe"), new byte[1024]);
@@ -907,10 +907,13 @@ internal sealed class Program
                 "LinuxLsfgService detects lsfg-vk 2.1.0 (liblsfg-vk-layer.so, VkLayer_LSFGVK, lsfg-vk.dll) with zero issues");
             Assert(lxLsfg.ApplyPreset("smooth").Ok && lxLsfg.GetStatus().PresetId == "smooth" &&
                    lxLsfg.ApplyPreset("crisp").Ok && lxLsfg.GetStatus().PresetId == "crisp" &&
+                   lxLsfg.UpdateSettings(model: "lsfg-3.1").Ok && lxLsfg.GetStatus().Model == "lsfg-3.1" && File.ReadAllText(lsConf).Contains("model = \"lsfg-3.1\"") &&
+                   lxLsfg.UpdateSettings(model: "lsfg-4.0").Ok && lxLsfg.GetStatus().Model == "lsfg-4.0" && File.ReadAllText(lsConf).Contains("model = \"lsfg-4.0\"") &&
+                   lxLsfg.UpdateSettings(model: "auto").Ok && lxLsfg.GetStatus().Model == "auto" && !File.ReadAllText(lsConf).Contains("model =") &&
                    lxLsfg.UpdateSettings(flowScalePct: 50, pacingMode: "none", allowFp16: false).Ok &&
                    lxLsfg.GetStatus().FlowScalePct == 50 && lxLsfg.GetStatus().PacingMode == "none" && !lxLsfg.GetStatus().AllowFp16 &&
                    lxLsfg.ApplyPreset("off").Ok && lxLsfg.GetStatus().Multiplier == 1,
-                "LinuxLsfgService Smooth/Crisp/Off presets, Flow 50%, Pacing None & FP16 toggle verified");
+                "LinuxLsfgService LSFG 4.0/3.1/Auto model switcher, presets, Flow 50%, Pacing None & FP16 toggle verified");
             File.Delete(lxLsfg.WrapperPath);
             lxLsfg.EnsureWrapperReady();
             Assert(File.Exists(lxLsfg.WrapperPath) && File.ReadAllText(lxLsfg.WrapperPath).Contains("LSFGVK_PROFILE="),

@@ -80,6 +80,8 @@ interface SavedGameSummary {
 interface LsfgState {
   installed: boolean;
   version: number;
+  supportsLsfg4?: boolean;
+  model?: string;
   libFound?: boolean;
   layerFound?: boolean;
   dllFound: boolean;
@@ -287,7 +289,8 @@ const setLsfg = callable<
     pacing_mode?: string | null,
     hdr_mode?: boolean | null,
     override_present_mode?: boolean | null,
-    preserve_swapchain?: boolean | null
+    preserve_swapchain?: boolean | null,
+    model?: string | null
   ],
   ActionResult
 >("set_lsfg");
@@ -1743,7 +1746,17 @@ function Content() {
           </PanelSection>
 
           {st.lsfg?.installed && (
-            <PanelSection title={`Lossless Scaling (lsfg-vk v${st.lsfg.version || 1})`}>
+            <PanelSection
+              title={`Lossless Scaling (${
+                st.lsfg.model === "lsfg-4.0"
+                  ? "LSFG 4.0"
+                  : st.lsfg.model === "lsfg-3.1"
+                  ? "LSFG 3.1"
+                  : st.lsfg.supportsLsfg4
+                  ? "LSFG 4.0"
+                  : `lsfg-vk v${st.lsfg.version || 1}`
+              })`}
+            >
               {st.lsfg.issues && st.lsfg.issues.length > 0 && (
                 <PanelSectionRow>
                   <div
@@ -1881,6 +1894,38 @@ function Content() {
 
               {st.lsfg.multiplier >= 2 && (
                 <>
+                  {(st.lsfg.version || 2) >= 2 && (
+                    <PanelSectionRow>
+                      <div style={{ width: "100%" }}>
+                        <div style={{ fontSize: "10px", color: "#94A3B8", marginBottom: "4px" }}>
+                          LSFG Model
+                        </div>
+                        <TileGrid cols={3}>
+                          {[
+                            { id: "auto", label: "Auto (4.0)" },
+                            { id: "lsfg-4.0", label: "4.0" },
+                            { id: "lsfg-3.1", label: "3.1" },
+                          ].map((md) => (
+                            <TileBtn
+                              key={md.id}
+                              compact
+                              active={(st.lsfg.model || "auto") === md.id}
+                              accentColor="#A78BFA"
+                              onClick={() =>
+                                runOptimistic(
+                                  "lsfgModel",
+                                  (s) => ({ ...s, lsfg: { ...s.lsfg, model: md.id } }),
+                                  () => setLsfg(null, null, null, null, null, null, null, null, md.id)
+                                )
+                              }
+                            >
+                              {md.label}
+                            </TileBtn>
+                          ))}
+                        </TileGrid>
+                      </div>
+                    </PanelSectionRow>
+                  )}
                   <PanelSectionRow>
                     <SliderField
                       label={`Flow Scale: ${lsfgFlowDraft}%`}
@@ -1892,21 +1937,23 @@ function Content() {
                       onChange={(v) => scheduleLsfgFlow(v)}
                     />
                   </PanelSectionRow>
-                  <PanelSectionRow>
-                    <ToggleField
-                      label="LSFG Performance Mode"
-                      description="Lighter optical-flow model for handheld APUs"
-                      checked={st.lsfg.performanceMode}
-                      onChange={(v) => {
-                        if (v === st.lsfg.performanceMode) return;
-                        runOptimistic(
-                          "lsfgPerf",
-                          (s) => ({ ...s, lsfg: { ...s.lsfg, performanceMode: v, presetId: "custom" } }),
-                          () => setLsfg(null, null, v)
-                        );
-                      }}
-                    />
-                  </PanelSectionRow>
+                  {st.lsfg.model !== "lsfg-4.0" && (
+                    <PanelSectionRow>
+                      <ToggleField
+                        label="LSFG Performance Mode"
+                        description="Lighter 3.1 optical-flow model for handheld APUs"
+                        checked={st.lsfg.performanceMode}
+                        onChange={(v) => {
+                          if (v === st.lsfg.performanceMode) return;
+                          runOptimistic(
+                            "lsfgPerf",
+                            (s) => ({ ...s, lsfg: { ...s.lsfg, performanceMode: v, presetId: "custom" } }),
+                            () => setLsfg(null, null, v)
+                          );
+                        }}
+                      />
+                    </PanelSectionRow>
+                  )}
                 </>
               )}
 

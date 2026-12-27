@@ -212,6 +212,7 @@ class Plugin:
         hdr_mode: Optional[bool] = None,
         override_present_mode: Optional[bool] = None,
         preserve_swapchain: Optional[bool] = None,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         return await asyncio.to_thread(
             self._ensure_engine().set_lsfg_for_scope,
@@ -223,6 +224,7 @@ class Plugin:
             hdr_mode,
             override_present_mode,
             preserve_swapchain,
+            model,
         )
 
     async def apply_lsfg_preset(self, preset_id: str) -> Dict[str, Any]:

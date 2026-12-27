@@ -12,6 +12,8 @@ public sealed class LinuxLsfgStatus
 {
     public bool Installed { get; init; }
     public int Version { get; init; } // 1 or 2
+    public bool SupportsLsfg4 { get; init; }
+    public string Model { get; init; } = "auto"; // auto | lsfg-4.0 | lsfg-3.1
     public bool LibFound { get; init; }
     public bool LayerFound { get; init; }
     public bool DllFound { get; init; }
@@ -127,35 +129,47 @@ public sealed class LinuxLsfgService
         return null;
     }
 
-    private int DetectVersion()
+    private (int Version, bool SupportsLsfg4) DetectRuntimeCapabilities()
     {
-        if (File.Exists(Path.Combine(_userHome, ".local", "bin", "lsfg-vk-cli")) || File.Exists("/usr/bin/lsfg-vk-cli"))
-            return 2;
+        bool supports40 = false;
         string? lib = FindLib();
         if (lib != null)
         {
             if (Path.GetFileName(lib).Equals("liblsfg-vk-layer.so", StringComparison.Ordinal))
-                return 2;
+                return (2, true);
             try
             {
-                byte[] blob = File.ReadAllBytes(lib);
-                string ascii = Encoding.Latin1.GetString(blob);
-                if (ascii.Contains("expected 1", StringComparison.Ordinal)) return 1;
-                if (ascii.Contains("expected 2", StringComparison.Ordinal) || ascii.Contains("[[profile]]", StringComparison.Ordinal)) return 2;
+                string ascii = Encoding.Latin1.GetString(File.ReadAllBytes(lib));
+                supports40 = ascii.Contains("lsfg-4.0", StringComparison.OrdinalIgnoreCase);
+                if (ascii.Contains("expected 1", StringComparison.Ordinal)) return (1, false);
+                if (ascii.Contains("expected 2", StringComparison.Ordinal) || ascii.Contains("[[profile]]", StringComparison.Ordinal))
+                    return (2, supports40);
             }
             catch { }
         }
+        if (File.Exists(Path.Combine(_userHome, ".local", "bin", "lsfg-vk-cli")) || File.Exists("/usr/bin/lsfg-vk-cli"))
+            return (2, supports40);
         if (File.Exists(_confPath))
         {
             try
             {
                 string txt = File.ReadAllText(_confPath);
                 var m = Regex.Match(txt, @"^\s*version\s*=\s*([12])\b", RegexOptions.Multiline);
-                if (m.Success && int.TryParse(m.Groups[1].Value, out int fv)) return fv;
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int fv)) return (fv, supports40);
             }
             catch { }
         }
-        return 2;
+        return (2, supports40);
+    }
+
+    private int DetectVersion() => DetectRuntimeCapabilities().Version;
+
+    public static string NormalizeModel(string? model)
+    {
+        string m = (model ?? "").Trim().ToLowerInvariant();
+        if (m is "lsfg-4.0" or "4.0" or "lsfg4") return "lsfg-4.0";
+        if (m is "lsfg-3.1" or "3.1" or "lsfg3") return "lsfg-3.1";
+        return "auto";
     }
 
     private string FindLosslessDll(int? version = null)
@@ -351,17 +365,21 @@ public sealed class LinuxLsfgService
         if (confMismatch) issues.Add($"conf.toml v{data.FileVersion} ≠ runtime v{data.Version}");
         if (wrap.Managed && data.Version == 2 && !wrap.HasProfileVar) issues.Add("~/lsfg missing LSFGVK_PROFILE");
 
+        var (_, supportsLsfg4) = DetectRuntimeCapabilities();
         int flowPct = (int)Math.Round(prof.FlowScale * 100.0);
+        bool is40 = prof.Model == "lsfg-4.0" || (prof.Model == "auto" && supportsLsfg4);
         string preset = prof.Multiplier <= 1 ? "off"
-            : (prof.Multiplier == 2 && flowPct == 75 && prof.PerformanceMode && prof.PacingMode == "vsync" && data.AllowFp16) ? "smooth"
-            : (prof.Multiplier == 2 && flowPct == 90 && !prof.PerformanceMode && prof.PacingMode == "vsync" && data.AllowFp16) ? "crisp"
-            : (prof.Multiplier == 3 && flowPct == 65 && prof.PerformanceMode && prof.PacingMode == "none" && data.AllowFp16) ? "vrr"
+            : (prof.Multiplier == 2 && flowPct == 75 && (is40 || prof.PerformanceMode) && prof.PacingMode == "vsync" && data.AllowFp16) ? "smooth"
+            : (prof.Multiplier == 2 && flowPct == 90 && (is40 || !prof.PerformanceMode) && prof.PacingMode == "vsync" && data.AllowFp16) ? "crisp"
+            : (prof.Multiplier == 3 && flowPct == 65 && (is40 || prof.PerformanceMode) && prof.PacingMode == "none" && data.AllowFp16) ? "vrr"
             : "custom";
 
         return new LinuxLsfgStatus
         {
             Installed = true,
             Version = data.Version,
+            SupportsLsfg4 = supportsLsfg4 || prof.Model == "lsfg-4.0",
+            Model = prof.Model,
             LibFound = lib != null,
             LayerFound = layer != null,
             DllFound = dllFound,
@@ -405,6 +423,7 @@ public sealed class LinuxLsfgService
         bool? hdrMode = null,
         bool? overridePresentMode = null,
         bool? preserveSwapchain = null,
+        string? model = null,
         string? label = null)
     {
         try
@@ -417,6 +436,7 @@ public sealed class LinuxLsfgService
             if (flowScalePct.HasValue) prof.FlowScale = Math.Round(Math.Clamp(flowScalePct.Value, 25, 100) / 100.0, 2);
             if (performanceMode.HasValue) prof.PerformanceMode = performanceMode.Value;
             if (allowFp16.HasValue) data.AllowFp16 = allowFp16.Value;
+            if (model != null) prof.Model = NormalizeModel(model);
             if (!string.IsNullOrWhiteSpace(pacingMode))
             {
                 string pm = pacingMode.Trim().ToLowerInvariant() == "none" ? "none" : "vsync";
@@ -618,6 +638,7 @@ public sealed class LinuxLsfgService
     private sealed class LsfgProfileEntry
     {
         public string Name { get; set; } = "decky-lsfg-vk";
+        public string Model { get; set; } = "auto"; // auto | lsfg-4.0 | lsfg-3.1
         public List<string> ActiveIn { get; } = new();
         public string PacingMode { get; set; } = "vsync";
         public int Multiplier { get; set; } = 2;
@@ -710,6 +731,9 @@ public sealed class LinuxLsfgService
                         case "name":
                         case "exe":
                             cur.Name = UnquoteToml(val);
+                            break;
+                        case "model":
+                            cur.Model = NormalizeModel(UnquoteToml(val));
                             break;
                         case "active_in":
                             cur.ActiveIn.Clear();
@@ -823,6 +847,8 @@ public sealed class LinuxLsfgService
                 sb.AppendLine();
                 sb.AppendLine("[[profile]]");
                 sb.AppendLine($"name = {QuoteToml(p.Name)}");
+                if (p.Model is "lsfg-4.0" or "lsfg-3.1")
+                    sb.AppendLine($"model = {QuoteToml(p.Model)}");
                 var cleanActive = p.ActiveIn.Where(x => !string.IsNullOrWhiteSpace(x) && !x.Trim().All(char.IsDigit)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 if (cleanActive.Count > 0)
                     sb.AppendLine($"active_in = [ {string.Join(", ", cleanActive.Select(QuoteToml))} ]");

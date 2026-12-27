@@ -378,17 +378,21 @@ public partial class MainWindow : Window
         BtnWinLsfgTray.Visibility = Visibility.Visible;
         BtnWinLsfgOpen.Visibility = Visibility.Visible;
         BtnWinLsfgTray.Content = st.IsRunning ? "Reload Tray" : "Start Tray";
+        bool is40 = string.Equals(st.PreferredModel, "LSFG4", StringComparison.OrdinalIgnoreCase);
+        TxtWinLsfgTitle.Text = $"Lossless Scaling Frame Generation ({(is40 ? "LSFG 4.0" : "LSFG 3.1")})";
+        BtnWinLsfgModel40.Visibility = st.SupportsLsfg4 ? Visibility.Visible : Visibility.Collapsed;
 
+        string activeTag = st.Enabled ? $"{(is40 ? "4.0" : "3.1")} {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "";
         if (st.IsRunning)
         {
-            TxtWinLsfgStatus.Text = st.Enabled ? $"● Tray Active · {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "● Running (Tray)";
+            TxtWinLsfgStatus.Text = st.Enabled ? $"● Tray Active · {activeTag}" : "● Running (Tray)";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(11, 34, 29));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75));
         }
         else
         {
-            TxtWinLsfgStatus.Text = st.Enabled ? $"Ready · {(st.Mode == "ADAPTIVE" ? "Adaptive" : $"{st.Multiplier}×")}" : "Installed (Off)";
+            TxtWinLsfgStatus.Text = st.Enabled ? $"Ready · {activeTag}" : "Installed (Off)";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(34, 211, 238));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(16, 39, 58));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(27, 65, 92));
@@ -397,7 +401,7 @@ public partial class MainWindow : Window
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         int vramMb = _app.LatestTelemetry.VramTotalMb;
         string vramTip = vramMb is > 0 and <= 8500
-            ? " · 8 GB GPU tip: 75% Flow + Perf saves ~300 MB VRAM"
+            ? (is40 ? " · 8 GB GPU tip: 75% Flow (or 3.1 Perf at 2×)" : " · 8 GB GPU tip: 75% Flow + Perf saves ~300 MB VRAM")
             : "";
         string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game profile(s) synced" : "Per-game AutoScale ready";
         TxtWinLsfgSub.Text = $"{profNote} · {hz} Hz display (base cap {LosslessScalingService.ComputeRecommendedBaseFpsCap(hz, 2)} FPS @ 2×){vramTip}";
@@ -411,11 +415,15 @@ public partial class MainWindow : Window
 
         var cyan = Color.FromRgb(34, 211, 238);
         var green = Color.FromRgb(52, 211, 153);
+        var violet = Color.FromRgb(167, 139, 250);
         StylePill(BtnWinLsfgOff, !st.Enabled, Color.FromRgb(148, 163, 184));
         StylePill(BtnWinLsfgSmooth, st.PresetId == "smooth", green);
         StylePill(BtnWinLsfgCrisp, st.PresetId == "crisp", green);
         StylePill(BtnWinLsfgVrr3, st.PresetId == "vrr", green);
         StylePill(BtnWinLsfgAdaptive, st.PresetId == "adaptive", cyan);
+
+        StylePill(BtnWinLsfgModel40, is40, violet);
+        StylePill(BtnWinLsfgModel31, !is40, violet);
 
         StylePill(BtnWinLsfgFlow50, st.FlowScale == 50, cyan);
         StylePill(BtnWinLsfgFlow75, st.FlowScale == 75, cyan);
@@ -423,6 +431,8 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgFlow100, st.FlowScale == 100, cyan);
 
         ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
+        ChkWinLsfgPerf.IsEnabled = !is40;
+        ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1 only)" : "Performance Mode";
         ChkWinLsfgGsync.IsChecked = st.GsyncSupport;
         ChkWinLsfgHdr.IsChecked = st.HdrSupport;
         ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
@@ -436,6 +446,15 @@ public partial class MainWindow : Window
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         var res = await Task.Run(() => _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload));
+        ShowToast(res.Message, !res.Ok);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string model }) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        var res = await Task.Run(() => _app.LosslessScaling.SetModel(model, reloadIfRunning: safeReload));
         ShowToast(res.Message, !res.Ok);
         RefreshWinLsfgUi();
     }

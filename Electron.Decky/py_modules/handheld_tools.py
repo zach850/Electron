@@ -125,7 +125,7 @@ class HandheldTools:
         self._cached_mangoapp_pid: Optional[int] = None
         self._cached_mangoapp_cfg: Optional[Path] = None
         self._mangoapp_miss_until: float = 0.0
-        self._cached_lsfg_lib_ver: Optional[Tuple[str, int, int, int]] = None
+        self._cached_lsfg_lib_ver: Optional[Tuple[str, int, int, int, bool]] = None
         self._cached_lossless_dll: str = ""
         self._lsfg_hook_cache: Tuple[str, bool, float] = ("", False, 0.0)
 
@@ -363,39 +363,53 @@ class HandheldTools:
                     return p
         return None
 
-    def _detect_lsfg_version(self) -> int:
+    @staticmethod
+    def _normalize_lsfg_model(model: Optional[str]) -> str:
+        m = str(model or "").strip().lower()
+        if m in ("lsfg-4.0", "4.0", "lsfg4"):
+            return "lsfg-4.0"
+        if m in ("lsfg-3.1", "3.1", "lsfg3"):
+            return "lsfg-3.1"
+        return "auto"
+
+    def _detect_lsfg_runtime(self) -> Tuple[int, bool]:
+        supports_40 = False
         # 1. Check user_home's lsfg-vk-cli and installed runtime library first (ground truth!)
-        if (self.user_home / ".local" / "bin" / "lsfg-vk-cli").exists():
-            return 2
         lib = self._find_lsfg_lib()
         if lib is not None:
             if lib.name == "liblsfg-vk-layer.so":
-                return 2
+                return (2, True)
             try:
                 st = lib.stat()
                 key = (str(lib), st.st_mtime_ns, st.st_size)
                 if self._cached_lsfg_lib_ver is not None and self._cached_lsfg_lib_ver[:3] == key:
-                    return self._cached_lsfg_lib_ver[3]
+                    return (self._cached_lsfg_lib_ver[3], self._cached_lsfg_lib_ver[4])
                 blob = lib.read_bytes()
+                supports_40 = b"lsfg-4.0" in blob
                 if b"expected 1" in blob:
-                    self._cached_lsfg_lib_ver = (*key, 1)
-                    return 1
+                    self._cached_lsfg_lib_ver = (*key, 1, False)
+                    return (1, False)
                 if b"expected 2" in blob or b"[[profile]]" in blob:
-                    self._cached_lsfg_lib_ver = (*key, 2)
-                    return 2
+                    self._cached_lsfg_lib_ver = (*key, 2, supports_40)
+                    return (2, supports_40)
             except OSError:
                 pass
+        if (self.user_home / ".local" / "bin" / "lsfg-vk-cli").exists():
+            return (2, supports_40)
         # 2. Check existing conf.toml version before system PATH fallback
         if self.lsfg_conf.exists():
             try:
                 v = tomllib.loads(self.lsfg_conf.read_text(encoding="utf-8")).get("version")
                 if v in (1, 2):
-                    return int(v)
+                    return (int(v), supports_40)
             except Exception:
                 pass
         if shutil.which("lsfg-vk-cli"):
-            return 2
-        return 2
+            return (2, supports_40)
+        return (2, supports_40)
+
+    def _detect_lsfg_version(self) -> int:
+        return self._detect_lsfg_runtime()[0]
 
     def _inspect_lsfg_wrapper(self) -> Dict[str, Any]:
         wrapper = self.user_home / "lsfg"
@@ -537,6 +551,7 @@ class HandheldTools:
         ver = self._detect_lsfg_version()
         target_name = self._read_lsfg_process_name()
         default_entry: Dict[str, Any] = {
+            "model": "auto",
             "active_in": [],
             "pacing_mode": "vsync",
             "multiplier": 2,
@@ -572,7 +587,7 @@ class HandheldTools:
             extra_global = {k: v for k, v in g.items() if k not in ("dll", "allow_fp16", "no_fp16")}
 
             known_prof_keys = {
-                "exe", "name", "active_in", "pacing_mode", "pacing",
+                "exe", "name", "model", "active_in", "pacing_mode", "pacing",
                 "multiplier", "flow_scale", "performance_mode", "hdr_mode",
                 "color_space", "transfer_function",
                 "experimental_present_mode", "override_present_mode",
@@ -597,6 +612,7 @@ class HandheldTools:
                 transfer_fn = str(p.get("transfer_function", "") or "").strip().lower() or "srgb"
                 hdr_enabled = bool(p.get("hdr_mode", False)) or color_space in ("scrgb", "hdr10") or transfer_fn in ("linear", "pq", "hlg")
                 profiles[name] = {
+                    "model": self._normalize_lsfg_model(p.get("model")),
                     "active_in": list(p.get("active_in", [])) if isinstance(p.get("active_in"), list) else ([str(p["active_in"])] if p.get("active_in") else []),
                     "pacing_mode": pacing_norm,
                     "multiplier": max(1, min(4, int(p.get("multiplier", 2)))),
@@ -635,6 +651,8 @@ class HandheldTools:
             return {
                 "installed": False,
                 "version": 0,
+                "supportsLsfg4": False,
+                "model": "auto",
                 "libFound": False,
                 "layerFound": False,
                 "dllFound": False,
@@ -663,11 +681,12 @@ class HandheldTools:
         lib_found = self._find_lsfg_lib() is not None
         layer_found = self._find_lsfg_layer() is not None
         dll_found = bool(dll_path and Path(dll_path).is_file())
-        ver = int(data["version"])
+        ver, supports_40 = self._detect_lsfg_runtime()
         file_ver = int(data.get("file_version", ver))
         conf_mismatch = self.lsfg_conf.exists() and (file_ver != ver)
         allow_fp16 = bool(data["global"].get("allow_fp16", True))
         active_in_game = self.is_lsfg_hooked_in_game(active_app_id) if active_app_id else False
+        prof_model = self._normalize_lsfg_model(prof.get("model"))
 
         issues: List[str] = []
         if not lib_found:
@@ -686,6 +705,8 @@ class HandheldTools:
         return {
             "installed": True,
             "version": ver,
+            "supportsLsfg4": bool(supports_40 or prof_model == "lsfg-4.0"),
+            "model": prof_model,
             "libFound": lib_found,
             "layerFound": layer_found,
             "dllFound": dll_found,
@@ -745,6 +766,9 @@ class HandheldTools:
                 lines.append(f"{k} = {_toml_val(v)}")
             for name, cfg in sorted(data["profiles"].items()):
                 lines.extend(["", "[[profile]]", f"name = {_toml_val(name)}"])
+                prof_model = self._normalize_lsfg_model(cfg.get("model"))
+                if prof_model in ("lsfg-4.0", "lsfg-3.1"):
+                    lines.append(f"model = {_toml_val(prof_model)}")
                 # Filter out legacy purely-numeric Steam App IDs (lsfg-vk v2 matches exe names, not appids)
                 clean_active_in = [x for x in cfg.get("active_in", []) if isinstance(x, str) and x.strip() and not x.strip().isdigit()]
                 if clean_active_in:
@@ -965,6 +989,7 @@ class HandheldTools:
         hdr_mode: Optional[bool] = None,
         override_present_mode: Optional[bool] = None,
         preserve_swapchain: Optional[bool] = None,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         if not self.is_lsfg_installed():
             return {"ok": False, "message": "lsfg-vk not installed."}
@@ -979,6 +1004,8 @@ class HandheldTools:
                 prof["flow_scale"] = round(max(25, min(100, int(flow_scale_pct))) / 100.0, 2)
             if performance_mode is not None:
                 prof["performance_mode"] = bool(performance_mode)
+            if model is not None:
+                prof["model"] = self._normalize_lsfg_model(model)
             if allow_fp16 is not None:
                 data["global"]["allow_fp16"] = bool(allow_fp16)
             if pacing_mode is not None:

@@ -1421,6 +1421,7 @@ class HandheldEngine:
         if not st.get("installed"):
             return
         snap = {
+            "model": str(st.get("model", "auto")),
             "multiplier": int(st["multiplier"]),
             "flowScalePct": int(st["flowScalePct"]),
             "performanceMode": bool(st["performanceMode"]),
@@ -1446,6 +1447,7 @@ class HandheldEngine:
         hdr_mode: Optional[bool] = None,
         override_present_mode: Optional[bool] = None,
         preserve_swapchain: Optional[bool] = None,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         res = self.tools.set_lsfg(
             multiplier=multiplier,
@@ -1456,6 +1458,7 @@ class HandheldEngine:
             hdr_mode=hdr_mode,
             override_present_mode=override_present_mode,
             preserve_swapchain=preserve_swapchain,
+            model=model,
         )
         if res.get("ok"):
             self._persist_lsfg_snapshot_to_scope()
@@ -1850,6 +1853,7 @@ class HandheldEngine:
                     hdr_mode=lsfg_prof.get("hdrMode"),
                     override_present_mode=lsfg_prof.get("overridePresentMode"),
                     preserve_swapchain=lsfg_prof.get("preserveSwapchain"),
+                    model=lsfg_prof.get("model"),
                 )
             except Exception:
                 pass

@@ -805,17 +805,21 @@ try
     Directory.CreateDirectory(Path.GetDirectoryName(lsXml)!);
     File.WriteAllText(lsXml,
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><Settings><Hotkey>S</Hotkey><MinimizeToTray>false</MinimizeToTray><GameProfiles><Profile><Title>Default</Title><AutoScale>false</AutoScale><AutoScaleDelay>0</AutoScaleDelay><LSFG3Mode1>FIXED</LSFG3Mode1><LSFG3Multiplier>2</LSFG3Multiplier><LSFG3Target>360</LSFG3Target><LSFGFlowScale>100</LSFGFlowScale><LSFGSize>PERFORMANCE</LSFGSize><FrameGeneration>Off</FrameGeneration><GsyncSupport>true</GsyncSupport><HdrSupport>false</HdrSupport><CaptureApi>DXGI</CaptureApi></Profile></GameProfiles></Settings>");
-    var lsSvc = new LosslessScalingService(settingsXmlOverride: lsXml, exePathOverride: lsXml);
+    var lsSvc = new LosslessScalingService(settingsXmlOverride: lsXml, exePathOverride: lsXml, supportsLsfg4Override: true);
     var ls0 = lsSvc.GetStatus();
-    Assert(ls0.Installed && !ls0.Enabled && ls0.FlowScale == 100 && ls0.PresetId == "off",
-        "LosslessScalingService parses real Lossless Scaling v3.x Settings.xml schema accurately");
+    Assert(ls0.Installed && ls0.SupportsLsfg4 && ls0.PreferredModel == "LSFG4" && !ls0.Enabled && ls0.FlowScale == 100 && ls0.PresetId == "off",
+        "LosslessScalingService parses real Lossless Scaling v3.3 Settings.xml & defaults to LSFG 4.0");
 
     var lsSmooth = lsSvc.ApplyPreset("smooth", monitorHz: 144);
     var ls1 = lsSvc.GetStatus();
     Assert(lsSmooth.Ok && File.Exists(lsXml + ".electron.bak") &&
-           ls1.Enabled && ls1.FrameGenType == "LSFG3" && ls1.Mode == "FIXED" &&
+           ls1.Enabled && ls1.FrameGenType == "LSFG4" && ls1.Mode == "FIXED" &&
            ls1.Multiplier == 2 && ls1.FlowScale == 75 && ls1.PerformanceMode && ls1.MinimizeToTray && ls1.PresetId == "smooth",
-        "LosslessScalingService Smooth 2x preset writes valid LSFG3 XML, creates one-time .bak & enables tray mode");
+        "LosslessScalingService Smooth 2x preset writes valid LSFG4 XML, creates one-time .bak & enables tray mode");
+
+    Assert(lsSvc.SetModel("LSFG3").Ok && lsSvc.GetStatus().FrameGenType == "LSFG3" && lsSvc.GetStatus().PreferredModel == "LSFG3" &&
+           lsSvc.SetModel("LSFG4").Ok && lsSvc.GetStatus().FrameGenType == "LSFG4" && lsSvc.GetStatus().PreferredModel == "LSFG4",
+        "LosslessScalingService 1-click LSFG 4.0 / 3.1 model switcher persists accurately");
 
     var lsAdapt = lsSvc.ApplyPreset("adaptive", monitorHz: 165);
     var ls2 = lsSvc.GetStatus();

@@ -637,7 +637,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            TxtLinuxLsfgTitle.Text = $"Lossless Scaling Frame Generation (lsfg-vk v{st.Version})";
+            string modelTag = st.Model == "lsfg-4.0" ? "LSFG 4.0" : (st.Model == "lsfg-3.1" ? "LSFG 3.1" : (st.SupportsLsfg4 ? "Auto 4.0" : $"v{st.Version}"));
+            TxtLinuxLsfgTitle.Text = $"Lossless Scaling Frame Generation (lsfg-vk v{st.Version} · {modelTag})";
             LinuxLsfgControlsPanel.IsVisible = true;
             BtnLinuxLsfgRepair.IsVisible = true;
             BtnLinuxLsfgCopy.IsVisible = true;
@@ -689,10 +690,19 @@ public partial class MainWindow : Window
             StylePill(BtnLxLsfgFlow90, st.FlowScalePct == 90, "#22D3EE");
             StylePill(BtnLxLsfgFlow100, st.FlowScalePct == 100, "#22D3EE");
 
+            StylePill(BtnLxLsfgModelAuto, st.Model == "auto", "#A78BFA");
+            StylePill(BtnLxLsfgModel40, st.Model == "lsfg-4.0", "#A78BFA");
+            StylePill(BtnLxLsfgModel31, st.Model == "lsfg-3.1", "#A78BFA");
+            BtnLxLsfgModel40.IsVisible = st.Version >= 2;
+            BtnLxLsfgModel31.IsVisible = st.Version >= 2;
+
             StylePill(BtnLxLsfgPaceVsync, st.PacingMode != "none", "#22D3EE");
             StylePill(BtnLxLsfgPaceNone, st.PacingMode == "none", "#22D3EE");
 
+            bool isForced40 = st.Model == "lsfg-4.0";
             ChkLxLsfgPerf.IsChecked = st.PerformanceMode;
+            ChkLxLsfgPerf.IsEnabled = !isForced40;
+            ChkLxLsfgPerf.Content = isForced40 ? "Perf (3.1 only)" : "Performance Mode";
             ChkLxLsfgFp16.IsChecked = st.AllowFp16;
             ChkLxLsfgHdr.IsChecked = st.HdrMode;
         }
@@ -714,6 +724,15 @@ public partial class MainWindow : Window
     {
         if (s is not Button { Tag: string raw } || !int.TryParse(raw, out int pct)) return;
         var res = _app.Lsfg.UpdateSettings(flowScalePct: pct);
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void BtnLinuxLsfgModel_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string model }) return;
+        string lbl = model == "lsfg-4.0" ? "LSFG Model → 4.0" : (model == "lsfg-3.1" ? "LSFG Model → 3.1" : "LSFG Model → Auto (4.0 default)");
+        var res = _app.Lsfg.UpdateSettings(model: model, label: lbl);
         ShowToast(res.Message, !res.Ok);
         RefreshLinuxLsfgUi();
     }

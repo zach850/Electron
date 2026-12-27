@@ -1097,7 +1097,7 @@ class TestHandheldEngine(unittest.TestCase):
         home.mkdir()
         lib_dir = home / ".local" / "lib"
         lib_dir.mkdir(parents=True)
-        (lib_dir / "liblsfg-vk.so").write_bytes(b"ELF...expected 2...[[profile]]...")
+        (lib_dir / "liblsfg-vk.so").write_bytes(b"ELF...expected 2...[[profile]]...lsfg-4.0...")
         dll = home / ".local" / "share" / "Steam" / "steamapps" / "common" / "Lossless Scaling" / "Lossless.dll"
         dll.parent.mkdir(parents=True)
         dll.write_bytes(b"MZ-fake-dll")
@@ -1148,10 +1148,12 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual(st_vrr["pacingMode"], "none")
         self.assertEqual(st_vrr["presetId"], "vrr")
 
-        self.assertTrue(tools.set_lsfg(hdr_mode=True, override_present_mode=False, preserve_swapchain=True)["ok"])
+        self.assertTrue(tools.set_lsfg(hdr_mode=True, override_present_mode=False, preserve_swapchain=True, model="lsfg-3.1")["ok"])
         self.assertIn("DXVK_HDR=1", (home / "lsfg").read_text(encoding="utf-8"))
         st_hdr = tools.get_lsfg_state()
         self.assertTrue(st_hdr["hdrMode"])
+        self.assertTrue(st_hdr["supportsLsfg4"])
+        self.assertEqual(st_hdr["model"], "lsfg-3.1")
         self.assertFalse(st_hdr["overridePresentMode"])
         self.assertTrue(st_hdr["preserveSwapchain"])
         # Verify v2.1.0 schema compliance: uses color_space/transfer_function instead of legacy hdr_mode, and pacing="vsync"
@@ -1161,6 +1163,12 @@ class TestHandheldEngine(unittest.TestCase):
         self.assertEqual(p0.get("color_space"), "scrgb")
         self.assertEqual(p0.get("transfer_function"), "linear")
         self.assertEqual(p0.get("pacing"), "vsync")
+
+        self.assertTrue(tools.set_lsfg(model="lsfg-4.0")["ok"])
+        self.assertEqual(tools.get_lsfg_state()["model"], "lsfg-4.0")
+        self.assertTrue(tools.set_lsfg(model="auto")["ok"])
+        self.assertEqual(tools.get_lsfg_state()["model"], "auto")
+        self.assertNotIn("model =", conf.read_text(encoding="utf-8"))
 
     def test_v21_lsfg_vk_layer_and_dll_discovery(self) -> None:
         """Verify lsfg-vk 2.1.0 filenames (liblsfg-vk-layer.so, VkLayer_LSFGVK_frame_generation.json, lsfg-vk.dll) and LSFG 4.0."""
@@ -1189,6 +1197,7 @@ class TestHandheldEngine(unittest.TestCase):
         st = tools.get_lsfg_state(active_app_id="3370250765")
         self.assertTrue(st["installed"])
         self.assertEqual(st["version"], 2)
+        self.assertTrue(st["supportsLsfg4"])
         self.assertTrue(st["libFound"])
         self.assertTrue(st["layerFound"])
         self.assertTrue(st["dllFound"])

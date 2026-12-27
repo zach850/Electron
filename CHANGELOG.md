@@ -2,6 +2,11 @@
 
 All notable releases of **Electron** are documented here.
 
+## [v2.1.1] — 2026-12-26
+### Upgraded — First-Class `LSFG 4.0` Support Across Windows, Linux & Handheld
+- **Windows (`Electron.Windows`):** Auto-detects **Lossless Scaling `v3.3+`**, defaults presets & per-game AutoScale profiles to **`LSFG 4.0`** (`<FrameGeneration>LSFG4</FrameGeneration>`) with cleaner HUD detection, lower ghosting, and faster 3×/4×/Adaptive scaling, and adds a 1-click **`Model: 4.0 | 3.1`** switcher (keeping **`LSFG 3.1` + Performance Mode** one click away for lighter `2×` runs).
+- **Desktop Linux (`Electron.Linux`) & Handheld (`Electron.Decky`):** Added first-class **`Model: Auto (4.0) | 4.0 | 3.1`** support (`model = "lsfg-4.0"` / `"lsfg-3.1"` / omitted for `lsfg-vk` v2.1+ automatic 4.0 default with 3.1 fallback), `liblsfg-vk.so` 4.0 capability detection, per-game model persistence in `handheld.json`, and automatic Performance Mode gating when `LSFG 4.0` is active.
+
 ## [v2.1.0] — 2026-12-26
 ### Added — Frictionless Lossless Scaling (LSFG) for Windows & Non-Handheld Linux
 - **Windows Lossless Scaling (`LSFG 3.1`) Integration (`Electron.Windows`):**

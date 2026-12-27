@@ -17,10 +17,13 @@ public sealed class WindowsLsfgStatus
     public bool Installed { get; init; }
     public bool IsRunning { get; init; }
     public string ExePath { get; init; } = "";
+    public string AppVersion { get; init; } = "";
+    public bool SupportsLsfg4 { get; init; }
     public string SettingsXmlPath { get; init; } = "";
     public bool HasSettingsXml { get; init; }
     public bool Enabled { get; init; }
-    public string FrameGenType { get; init; } = "Off"; // Off | LSFG3 | LSFG2 | LSFG1
+    public string FrameGenType { get; init; } = "Off"; // Off | LSFG4 | LSFG3 | LSFG2 | LSFG1
+    public string PreferredModel { get; init; } = "LSFG4"; // LSFG4 | LSFG3
     public string Mode { get; init; } = "FIXED";       // FIXED | ADAPTIVE
     public int Multiplier { get; init; } = 2;
     public int AdaptiveTargetFps { get; init; } = 120;
@@ -59,8 +62,9 @@ public sealed class LosslessScalingService
 
     private readonly string _settingsXmlPath;
     private string? _cachedExePath;
+    private readonly bool? _supportsLsfg4Override;
 
-    public LosslessScalingService(string? settingsXmlOverride = null, string? exePathOverride = null)
+    public LosslessScalingService(string? settingsXmlOverride = null, string? exePathOverride = null, bool? supportsLsfg4Override = null)
     {
         _settingsXmlPath = !string.IsNullOrWhiteSpace(settingsXmlOverride)
             ? settingsXmlOverride
@@ -70,6 +74,39 @@ public sealed class LosslessScalingService
                 "Settings.xml");
         if (!string.IsNullOrWhiteSpace(exePathOverride))
             _cachedExePath = exePathOverride;
+        _supportsLsfg4Override = supportsLsfg4Override;
+    }
+
+    public (string AppVersion, bool SupportsLsfg4) DetectInstalledAppVersion(string? exePath = null)
+    {
+        if (_supportsLsfg4Override.HasValue)
+            return (_supportsLsfg4Override.Value ? "3.3" : "3.1", _supportsLsfg4Override.Value);
+        string exe = !string.IsNullOrWhiteSpace(exePath) ? exePath : FindExePath();
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            return ("", false);
+        try
+        {
+            var vi = FileVersionInfo.GetVersionInfo(exe);
+            string raw = !string.IsNullOrWhiteSpace(vi.ProductVersion) ? vi.ProductVersion : (vi.FileVersion ?? "");
+            var m = Regex.Match(raw, @"(\d+)\.(\d+)");
+            if (m.Success && int.TryParse(m.Groups[1].Value, out int maj) && int.TryParse(m.Groups[2].Value, out int min))
+                return ($"{maj}.{min}", maj > 3 || (maj == 3 && min >= 3));
+        }
+        catch { }
+        return ("", false);
+    }
+
+    public string ResolvePreferredModel(string? currentFrameGenType = null, string? explicitModel = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitModel))
+        {
+            string norm = explicitModel.Trim().ToUpperInvariant();
+            if (norm is "LSFG4" or "4.0" or "LSFG-4.0") return "LSFG4";
+            if (norm is "LSFG3" or "3.1" or "LSFG-3.1") return "LSFG3";
+        }
+        if (string.Equals(currentFrameGenType, "LSFG4", StringComparison.OrdinalIgnoreCase)) return "LSFG4";
+        if (string.Equals(currentFrameGenType, "LSFG3", StringComparison.OrdinalIgnoreCase)) return "LSFG3";
+        return DetectInstalledAppVersion().SupportsLsfg4 ? "LSFG4" : "LSFG3";
     }
 
     public string SettingsXmlPath => _settingsXmlPath;
@@ -227,6 +264,7 @@ public sealed class LosslessScalingService
         bool hasXml = File.Exists(_settingsXmlPath);
         bool installed = !string.IsNullOrEmpty(exe) || hasXml;
         bool running = installed && IsProcessRunning();
+        var (appVer, supportsLsfg4) = DetectInstalledAppVersion(exe);
 
         if (!installed)
         {
@@ -281,11 +319,13 @@ public sealed class LosslessScalingService
         }
 
         bool enabled = !string.Equals(fg, "Off", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(fg);
+        string preferredModel = ResolvePreferredModel(fg);
+        bool isLsfg4 = string.Equals(fg, "LSFG4", StringComparison.OrdinalIgnoreCase);
         string preset = !enabled ? "off"
             : mode == "ADAPTIVE" ? "adaptive"
-            : (mult == 2 && flow == 75 && perf) ? "smooth"
-            : (mult == 2 && flow == 100 && !perf) ? "crisp"
-            : (mult == 3 && flow == 65 && perf) ? "vrr"
+            : (mult == 2 && flow == 75 && (isLsfg4 || perf)) ? "smooth"
+            : (mult == 2 && flow == 100 && (isLsfg4 || !perf)) ? "crisp"
+            : (mult == 3 && flow == 65 && (isLsfg4 || perf)) ? "vrr"
             : "custom";
 
         return new WindowsLsfgStatus
@@ -293,10 +333,13 @@ public sealed class LosslessScalingService
             Installed = true,
             IsRunning = running,
             ExePath = exe,
+            AppVersion = appVer,
+            SupportsLsfg4 = supportsLsfg4 || isLsfg4,
             SettingsXmlPath = _settingsXmlPath,
             HasSettingsXml = hasXml,
             Enabled = enabled,
             FrameGenType = fg,
+            PreferredModel = preferredModel,
             Mode = mode,
             Multiplier = mult,
             AdaptiveTargetFps = target,
@@ -311,24 +354,34 @@ public sealed class LosslessScalingService
         };
     }
 
-    public (bool Ok, string Message) ApplyPreset(string presetId, int monitorHz = 0, bool reloadIfRunning = false)
+    public (bool Ok, string Message) ApplyPreset(string presetId, int monitorHz = 0, bool reloadIfRunning = false, string? model = null)
     {
         int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
         int adaptiveTarget = Math.Max(60, hz - 3);
+        string activeModel = ResolvePreferredModel(GetStatus().FrameGenType, model);
+        string mLbl = activeModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
         string pid = (presetId ?? "").Trim().ToLowerInvariant();
         return pid switch
         {
             "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, label: "LSFG Off"),
-            "smooth" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "Smooth 2× (75% · Perf · G-Sync)"),
-            "crisp" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "Crisp 2× (100% · Quality · G-Sync)"),
-            "vrr" => UpdateDefaultProfile(enabled: true, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: "VRR 3× (65% · Perf · G-Sync)"),
-            "adaptive" => UpdateDefaultProfile(enabled: true, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"Adaptive ({adaptiveTarget} FPS target)"),
+            "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
+            "crisp" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Crisp 2× (100% Flow · G-Sync)"),
+            "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
+            "adaptive" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Adaptive ({adaptiveTarget} FPS target)"),
             _ => (false, $"Unknown LSFG preset: {presetId}"),
         };
     }
 
+    public (bool Ok, string Message) SetModel(string model, bool reloadIfRunning = false)
+    {
+        string targetModel = ResolvePreferredModel(explicitModel: model);
+        string mLbl = targetModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
+        return UpdateDefaultProfile(enabled: true, model: targetModel, reloadIfRunning: reloadIfRunning, label: $"Frame Gen Model → {mLbl}");
+    }
+
     public (bool Ok, string Message) UpdateDefaultProfile(
         bool? enabled = null,
+        string? model = null,
         string? mode = null,
         int? multiplier = null,
         int? adaptiveTargetFps = null,
@@ -360,7 +413,8 @@ public sealed class LosslessScalingService
                 profilesEl.AddFirst(def);
             }
 
-            ApplyFieldsToProfile(def, enabled, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
+            string resolvedModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"), model);
+            ApplyFieldsToProfile(def, enabled, resolvedModel, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
             SaveDocumentAtomically(doc);
 
             string reloadNote = "";
@@ -461,9 +515,11 @@ public sealed class LosslessScalingService
             int mult = ParseMultiplier(modeNorm);
             if (mult < 2) mult = 2;
 
+            string activeModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"));
             ApplyFieldsToProfile(
                 prof,
                 enabled: true,
+                model: activeModel,
                 mode: adaptive ? "ADAPTIVE" : "FIXED",
                 multiplier: adaptive ? null : mult,
                 adaptiveTargetFps: adaptive ? Math.Max(60, hz - 3) : null,
@@ -477,8 +533,9 @@ public sealed class LosslessScalingService
             if (reloadIfRunning && IsProcessRunning())
                 ReloadMinimized();
 
+            string mTag = activeModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
             string desc = adaptive ? $"Adaptive ({Math.Max(60, hz - 3)} FPS)" : $"{mult}× Fixed";
-            return (true, $"LSFG {desc} AutoScale synced for {gameTitle}");
+            return (true, $"{mTag} {desc} AutoScale synced for {gameTitle}");
         }
         catch (Exception ex)
         {
@@ -644,6 +701,7 @@ public sealed class LosslessScalingService
     private static void ApplyFieldsToProfile(
         XElement prof,
         bool? enabled,
+        string? model,
         string? mode,
         int? multiplier,
         int? adaptiveTargetFps,
@@ -653,7 +711,10 @@ public sealed class LosslessScalingService
         bool? hdrSupport)
     {
         if (enabled.HasValue)
-            SetElement(prof, "FrameGeneration", enabled.Value ? "LSFG3" : "Off");
+        {
+            string fgToken = string.Equals(model, "LSFG4", StringComparison.OrdinalIgnoreCase) ? "LSFG4" : "LSFG3";
+            SetElement(prof, "FrameGeneration", enabled.Value ? fgToken : "Off");
+        }
         if (!string.IsNullOrWhiteSpace(mode))
         {
             string m = mode.Trim().ToUpperInvariant();
