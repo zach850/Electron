@@ -643,16 +643,16 @@ public partial class MainWindow : Window
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#233047");
                 TxtLinuxLsfgSub.Text = "Install lsfg-vk + Lossless Scaling on Steam to unlock native Vulkan 2×–4× Frame Gen.";
                 LinuxLsfgControlsPanel.IsVisible = false;
-                BtnLinuxLsfgRepair.IsVisible = false;
-                BtnLinuxLsfgCopy.IsVisible = false;
+                BtnLinuxLsfgAdvanced.IsVisible = false;
+                BtnLinuxLsfgFixNow.IsVisible = false;
                 return;
             }
 
             string modelTag = st.Model == "lsfg-4.0" ? "LSFG 4.0" : (st.Model == "lsfg-3.1" ? "LSFG 3.1" : (st.SupportsLsfg4 ? "Auto 4.0" : $"v{st.Version}"));
-            TxtLinuxLsfgTitle.Text = $"Lossless Scaling Frame Generation (lsfg-vk v{st.Version} · {modelTag})";
+            TxtLinuxLsfgTitle.Text = $"Lossless Scaling (lsfg-vk v{st.Version} · {modelTag})";
             LinuxLsfgControlsPanel.IsVisible = true;
-            BtnLinuxLsfgRepair.IsVisible = true;
-            BtnLinuxLsfgCopy.IsVisible = true;
+            BtnLinuxLsfgAdvanced.IsVisible = true;
+            BtnLinuxLsfgFixNow.IsVisible = st.Issues.Count > 0;
             BtnLinuxLsfgRepair.Content = st.Issues.Count > 0 ? "Fix Issues" : "Verify";
 
             _cachedLsfgActive = st.ActiveInGame && st.Multiplier >= 2;
@@ -741,6 +741,13 @@ public partial class MainWindow : Window
         {
             _updatingLinuxLsfgUi = false;
         }
+    }
+
+    private void BtnLinuxLsfgAdvanced_Click(object? s, RoutedEventArgs e)
+    {
+        bool show = !LinuxLsfgAdvancedPanel.IsVisible;
+        LinuxLsfgAdvancedPanel.IsVisible = show;
+        BtnLinuxLsfgAdvanced.Content = show ? "Advanced ▴" : "Advanced ▾";
     }
 
     private void BtnLinuxLsfgPreset_Click(object? s, RoutedEventArgs e)

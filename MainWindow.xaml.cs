@@ -366,20 +366,20 @@ public partial class MainWindow : Window
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(18, 30, 51));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 48, 71));
-            TxtWinLsfgSub.Text = "Install Lossless Scaling on Steam to enable 1-click LSFG 3.1 AutoScale & base-FPS cap pairing.";
+            TxtWinLsfgSub.Text = "Install Lossless Scaling on Steam to enable 1-click LSFG AutoScale & base-FPS cap pairing.";
             WinLsfgControlsPanel.Visibility = Visibility.Collapsed;
-            BtnWinLsfgTray.Visibility = Visibility.Collapsed;
+            BtnWinLsfgAdvanced.Visibility = Visibility.Collapsed;
             BtnWinLsfgOpen.Visibility = Visibility.Collapsed;
             _initializing = prev;
             return;
         }
 
         WinLsfgControlsPanel.Visibility = Visibility.Visible;
-        BtnWinLsfgTray.Visibility = Visibility.Visible;
+        BtnWinLsfgAdvanced.Visibility = Visibility.Visible;
         BtnWinLsfgOpen.Visibility = Visibility.Visible;
         BtnWinLsfgTray.Content = st.IsRunning ? "Reload Tray" : "Start Tray";
         bool is40 = string.Equals(st.PreferredModel, "LSFG4", StringComparison.OrdinalIgnoreCase);
-        TxtWinLsfgTitle.Text = $"Lossless Scaling Frame Generation ({(is40 ? "LSFG 4.0" : "LSFG 3.1")})";
+        TxtWinLsfgTitle.Text = $"Lossless Scaling ({(is40 ? "LSFG 4.0" : "LSFG 3.1")})";
         BtnWinLsfgModel40.Visibility = st.SupportsLsfg4 ? Visibility.Visible : Visibility.Collapsed;
 
         var liveT = _app.LatestTelemetry;
@@ -473,11 +473,18 @@ public partial class MainWindow : Window
         _initializing = prev;
     }
 
+    private void BtnWinLsfgAdvanced_Click(object sender, RoutedEventArgs e)
+    {
+        bool show = WinLsfgAdvancedPanel.Visibility != Visibility.Visible;
+        WinLsfgAdvancedPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        BtnWinLsfgAdvanced.Content = show ? "Advanced ▴" : "Advanced ▾";
+    }
+
     private void ShowWinLsfgToast((bool Ok, string Message) res, bool safeReload)
     {
         string msg = res.Message;
         if (res.Ok && !safeReload && LosslessScalingService.IsProcessRunning())
-            msg += " — click Reload Tray to apply mid-game";
+            msg += " — open Advanced → Reload Tray to apply mid-game";
         ShowToast(msg, !res.Ok);
     }
 
