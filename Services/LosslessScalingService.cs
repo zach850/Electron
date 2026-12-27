@@ -64,13 +64,15 @@ public sealed class LosslessScalingService
     };
 
     private readonly string _settingsXmlPath;
+    private readonly bool _isXmlOverride;
     private string? _cachedExePath;
     private readonly bool? _supportsLsfg4Override;
 
     public LosslessScalingService(string? settingsXmlOverride = null, string? exePathOverride = null, bool? supportsLsfg4Override = null)
     {
-        _settingsXmlPath = !string.IsNullOrWhiteSpace(settingsXmlOverride)
-            ? settingsXmlOverride
+        _isXmlOverride = !string.IsNullOrWhiteSpace(settingsXmlOverride);
+        _settingsXmlPath = _isXmlOverride
+            ? settingsXmlOverride!
             : Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Lossless Scaling",
@@ -415,7 +417,7 @@ public sealed class LosslessScalingService
         string pid = (presetId ?? "").Trim().ToLowerInvariant();
         return pid switch
         {
-            "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, label: "LSFG Off"),
+            "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, stopWhenDisabled: true, label: "LSFG Off"),
             "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
             "crisp" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Crisp 2× (100% Flow · G-Sync)"),
             "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
@@ -524,6 +526,7 @@ public sealed class LosslessScalingService
         bool? hdrSupport = null,
         bool? minimizeToTray = null,
         bool reloadIfRunning = false,
+        bool stopWhenDisabled = false,
         string? label = null)
     {
         try
@@ -549,10 +552,12 @@ public sealed class LosslessScalingService
             string resolvedModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"), model);
             ApplyFieldsToProfile(def, enabled, resolvedModel, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
 
-            // Propagate global tuning knobs (Model, Flow, Perf, G-Sync, HDR) to existing AutoScale per-game profiles
-            // so switching e.g. LSFG 4.0 -> 3.1 or Flow 75% -> 50% immediately applies to already-configured games
-            // without clobbering their per-game AutoScale Path or per-game Multiplier/Mode!
-            bool hasGlobalKnob = model != null || flowScale.HasValue || performanceMode.HasValue || gsyncSupport.HasValue || hdrSupport.HasValue;
+            // Propagate global tuning knobs (Model, Flow, Perf, G-Sync, HDR) AND global On/Off state to existing
+            // per-game AutoScale profiles:
+            // - Global Off pauses AutoScale=false on all per-game profiles (preserving their per-game FrameGeneration/Multiplier
+            //   so turning an active preset back ON seamlessly restores them without re-enabling games explicitly set to Off).
+            // - Global On restores AutoScale=true on per-game profiles whose FrameGeneration != "Off".
+            bool hasGlobalKnob = enabled.HasValue || model != null || flowScale.HasValue || performanceMode.HasValue || gsyncSupport.HasValue || hdrSupport.HasValue;
             int customSynced = 0;
             if (hasGlobalKnob)
             {
@@ -563,6 +568,16 @@ public sealed class LosslessScalingService
 
                     string existingFg = ReadStr(p, "FrameGeneration", "Off");
                     bool pActive = !string.Equals(existingFg, "Off", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(existingFg);
+
+                    if (enabled == false)
+                    {
+                        SetElement(p, "AutoScale", "false");
+                    }
+                    else if (enabled == true && pActive && !string.IsNullOrWhiteSpace(ReadStr(p, "Path", "")))
+                    {
+                        SetElement(p, "AutoScale", "true");
+                    }
+
                     ApplyFieldsToProfile(
                         p,
                         enabled: (model != null && pActive) ? true : null,
@@ -581,7 +596,13 @@ public sealed class LosslessScalingService
             SaveDocumentAtomically(doc);
 
             string reloadNote = "";
-            if (reloadIfRunning && IsProcessRunning())
+            if (enabled == false && stopWhenDisabled && !_isXmlOverride && IsProcessRunning())
+            {
+                // Immediately stop active scaling overlay & LS FPS counter (zero impact on the running game!)
+                KillRunningInstances();
+                reloadNote = " (stopped active overlay)";
+            }
+            else if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
             {
                 var rel = ReloadMinimized();
                 if (rel.Ok) reloadNote = " (reloaded in tray)";

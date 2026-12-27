@@ -980,6 +980,26 @@ try
            sh2LowLat?.Element("QueueTarget")?.Value == "0" && sh2LowLat?.Element("SyncMode")?.Value == "OFF",
         "SetPacingMode(lowlat) writes QueueTarget=0 & SyncMode=OFF across Default and per-game profiles");
 
+    // Global Off pauses per-game AutoScale=false (preserving per-game config), and Smooth 2x restores AutoScale=true without re-enabling explicitly-Off games
+    lsSvc.SyncPerGameProfile("ExplicitOffGame", @"C:\Games\OffGame\off.exe", "2x", monitorHz: 144);
+    lsSvc.SyncPerGameProfile("ExplicitOffGame", @"C:\Games\OffGame\off.exe", "off", monitorHz: 144);
+    var offAll = lsSvc.ApplyPreset("off");
+    var offDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var sh2Paused = offDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .FirstOrDefault(p => p.Element("Title")?.Value == "SILENT HILL 2");
+    Assert(offAll.Ok && sh2Paused?.Element("AutoScale")?.Value == "false" && sh2Paused?.Element("FrameGeneration")?.Value == "LSFG3",
+        "Global Off pauses AutoScale=false on per-game profiles while preserving per-game FrameGeneration");
+
+    var resumeSmooth = lsSvc.ApplyPreset("smooth", monitorHz: 360);
+    var resumeDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var sh2Resumed = resumeDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .FirstOrDefault(p => p.Element("Title")?.Value == "SILENT HILL 2");
+    var explicitOffAfter = resumeDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .FirstOrDefault(p => p.Element("Title")?.Value == "ExplicitOffGame");
+    Assert(resumeSmooth.Ok && sh2Resumed?.Element("AutoScale")?.Value == "true" &&
+           explicitOffAfter?.Element("AutoScale")?.Value == "false" && explicitOffAfter?.Element("FrameGeneration")?.Value == "Off",
+        "Global preset restores AutoScale=true on active games while keeping explicitly-Off games disabled");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

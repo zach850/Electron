@@ -493,7 +493,16 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: string pid }) return;
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
-        var res = await Task.Run(() => _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload));
+        var res = await Task.Run(() =>
+        {
+            var r = _app.LosslessScaling.ApplyPreset(pid, hz, reloadIfRunning: safeReload);
+            if (r.Ok && !string.Equals(pid, "off", StringComparison.OrdinalIgnoreCase) &&
+                _app.FocusMode.IsSessionActive && !LosslessScalingService.IsProcessRunning())
+            {
+                _app.LosslessScaling.EnsureRunningMinimized();
+            }
+            return r;
+        });
         ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
@@ -3856,7 +3865,8 @@ public partial class MainWindow : Window
                     : $"{gameName} extras saved (auto-applies on launch, reverts on exit).";
                 if (syncLsfgXml && lsfgInstalled)
                 {
-                    bool safeReload = !_app.FocusMode.IsSessionActive;
+                    bool turningOff = !LosslessScalingService.IsActiveMode(lsfg);
+                    bool safeReload = !_app.FocusMode.IsSessionActive || (turningOff && appliedLive);
                     string targetExe = ResolveGameExeTarget();
                     var lsRes = await Task.Run(() => _app.LosslessScaling.SyncPerGameProfile(
                         gameName,
@@ -3868,7 +3878,7 @@ public partial class MainWindow : Window
                         ? $"{lsRes.Message} + {cap} FPS cap (use Borderless Windowed in-game)"
                         : (LosslessScalingService.IsActiveMode(lsfg) ? $"{lsRes.Message} (use Borderless Windowed in-game)" : lsRes.Message);
                     if (lsRes.Ok && !safeReload && LosslessScalingService.IsProcessRunning())
-                        toast += " — click Reload Tray to apply mid-game";
+                        toast += " — open Advanced → Reload Tray to apply mid-game";
                     RefreshWinLsfgUi();
                 }
 
