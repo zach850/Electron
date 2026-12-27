@@ -676,15 +676,21 @@ public sealed class LosslessScalingService
                         existing.Remove();
                     }
                     SaveDocumentAtomically(doc);
-                    if (reloadIfRunning && IsProcessRunning())
-                        ReloadMinimized();
                 }
-                return (true, $"LSFG AutoScale disabled for {gameTitle}");
+                if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
+                    KillRunningInstances();
+                return (true, $"LSFG disabled for {gameTitle}");
             }
 
             // Ensure MinimizeToTray so background launches never steal focus from the game!
             SetElement(root, "MinimizeToTray", "true");
             SetElement(root, "CloseToTray", "true");
+
+            // Keep global Default enabled when user enables a game so Master Switch stays in sync
+            string defFg = ReadStr(def, "FrameGeneration", "Off");
+            string activeModel = ResolvePreferredModel(defFg);
+            if (string.Equals(defFg, "Off", StringComparison.OrdinalIgnoreCase))
+                SetElement(def, "FrameGeneration", activeModel);
 
             var prof = existing ?? new XElement(def);
             if (existing == null)
@@ -708,7 +714,6 @@ public sealed class LosslessScalingService
             int mult = ParseMultiplier(modeNorm);
             if (mult < 2) mult = 2;
 
-            string activeModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"));
             ApplyFieldsToProfile(
                 prof,
                 enabled: true,
@@ -723,7 +728,7 @@ public sealed class LosslessScalingService
 
             SaveDocumentAtomically(doc);
 
-            if (reloadIfRunning && IsProcessRunning())
+            if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
                 ReloadMinimized();
 
             string mTag = activeModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";

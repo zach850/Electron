@@ -636,21 +636,27 @@ public partial class MainWindow : Window
         {
             if (!st.Installed)
             {
-                TxtLinuxLsfgTitle.Text = "Lossless Scaling Frame Generation (lsfg-vk)";
+                TxtLinuxLsfgTitle.Text = "Lossless Scaling (lsfg-vk)";
                 TxtLinuxLsfgStatus.Text = "Not Installed";
                 TxtLinuxLsfgStatus.Foreground = BrushHex("#94A3B8");
                 BadgeLinuxLsfgStatus.Background = BrushHex("#121E33");
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#233047");
-                TxtLinuxLsfgSub.Text = "Install lsfg-vk + Lossless Scaling on Steam to unlock native Vulkan 2×–4× Frame Gen.";
-                LinuxLsfgControlsPanel.IsVisible = false;
+                TxtLinuxLsfgSub.Text = "Install lsfg-vk + Lossless Scaling on Steam to enable 1-click per-game 2×/3× Frame Gen.";
+                ChkLinuxLsfgEnabled.IsVisible = false;
+                BtnLxLsfgModelAuto.IsVisible = false;
+                BtnLxLsfgModel40.IsVisible = false;
+                BtnLxLsfgModel31.IsVisible = false;
                 BtnLinuxLsfgAdvanced.IsVisible = false;
                 BtnLinuxLsfgFixNow.IsVisible = false;
+                LinuxLsfgAdvancedPanel.IsVisible = false;
                 return;
             }
 
             string modelTag = st.Model == "lsfg-4.0" ? "LSFG 4.0" : (st.Model == "lsfg-3.1" ? "LSFG 3.1" : (st.SupportsLsfg4 ? "Auto 4.0" : $"v{st.Version}"));
-            TxtLinuxLsfgTitle.Text = $"Lossless Scaling (lsfg-vk v{st.Version} · {modelTag})";
-            LinuxLsfgControlsPanel.IsVisible = true;
+            TxtLinuxLsfgTitle.Text = "Lossless Scaling (lsfg-vk)";
+            ChkLinuxLsfgEnabled.IsVisible = true;
+            ChkLinuxLsfgEnabled.IsChecked = st.Multiplier >= 2;
+            BtnLxLsfgModelAuto.IsVisible = true;
             BtnLinuxLsfgAdvanced.IsVisible = true;
             BtnLinuxLsfgFixNow.IsVisible = st.Issues.Count > 0;
             BtnLinuxLsfgRepair.Content = st.Issues.Count > 0 ? "Fix Issues" : "Verify";
@@ -711,11 +717,6 @@ public partial class MainWindow : Window
                 b.Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8");
             }
 
-            StylePill(BtnLxLsfgOff, st.Multiplier <= 1, "#94A3B8");
-            StylePill(BtnLxLsfgSmooth, st.PresetId == "smooth", "#34D399");
-            StylePill(BtnLxLsfgCrisp, st.PresetId == "crisp", "#34D399");
-            StylePill(BtnLxLsfgVrr3, st.PresetId == "vrr", "#34D399");
-
             StylePill(BtnLxLsfgFlow50, st.FlowScalePct == 50, "#22D3EE");
             StylePill(BtnLxLsfgFlow75, st.FlowScalePct == 75, "#22D3EE");
             StylePill(BtnLxLsfgFlow90, st.FlowScalePct == 90, "#22D3EE");
@@ -733,7 +734,7 @@ public partial class MainWindow : Window
             bool isForced40 = st.Model == "lsfg-4.0";
             ChkLxLsfgPerf.IsChecked = st.PerformanceMode;
             ChkLxLsfgPerf.IsEnabled = !isForced40;
-            ChkLxLsfgPerf.Content = isForced40 ? "Perf (3.1 only)" : "Performance Mode";
+            ChkLxLsfgPerf.Content = isForced40 ? "Perf (3.1 only)" : "Perf Mode";
             ChkLxLsfgFp16.IsChecked = st.AllowFp16;
             ChkLxLsfgHdr.IsChecked = st.HdrMode;
         }
@@ -750,10 +751,11 @@ public partial class MainWindow : Window
         BtnLinuxLsfgAdvanced.Content = show ? "Advanced ▴" : "Advanced ▾";
     }
 
-    private void BtnLinuxLsfgPreset_Click(object? s, RoutedEventArgs e)
+    private void ChkLinuxLsfgEnabled_Changed(object? s, RoutedEventArgs e)
     {
-        if (s is not Button { Tag: string pid }) return;
-        var res = _app.Lsfg.ApplyPreset(pid);
+        if (_updatingLinuxLsfgUi) return;
+        bool wantOn = ChkLinuxLsfgEnabled.IsChecked == true;
+        var res = _app.Lsfg.ApplyPreset(wantOn ? "smooth" : "off");
         ShowToast(res.Message, !res.Ok);
         RefreshLinuxLsfgUi();
     }
@@ -2416,7 +2418,7 @@ public partial class MainWindow : Window
             bool exOpen = string.Equals(_expandedGameExtrasKey, gKey, StringComparison.OrdinalIgnoreCase);
             var exParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(ex.FanPreset)) exParts.Add(char.ToUpper(ex.FanPreset[0]) + ex.FanPreset[1..]);
-            if (!string.IsNullOrWhiteSpace(ex.LsfgMode)) exParts.Add($"LSFG {ex.LsfgMode.ToUpperInvariant()}");
+            if (LinuxLsfgService.ParseMultiplier(ex.LsfgMode) >= 2) exParts.Add($"LSFG {ex.LsfgMode!.ToUpperInvariant()}");
             string exLbl = exParts.Count > 0 ? string.Join(" · ", exParts) : "⚙";
             var exBtn = new Button
             {
@@ -2488,16 +2490,17 @@ public partial class MainWindow : Window
                 {
                     var lsBar = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                     lsBar.Children.Add(new TextBlock { Text = "LSFG:", FontSize = 11, Foreground = BrushHex("#94A3B8"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
-                    foreach (var lm in new (string Id, string Lbl)[] { ("", "Keep"), ("off", "Off"), ("2x", "2×"), ("3x", "3×"), ("4x", "4×") })
+                    bool isOff = LinuxLsfgService.ParseMultiplier(ex.LsfgMode) < 2;
+                    foreach (var lm in new (string Id, string Lbl)[] { ("", "Off"), ("2x", "2×"), ("3x", "3×") })
                     {
-                        bool on = string.Equals(ex.LsfgMode ?? "", lm.Id, StringComparison.OrdinalIgnoreCase);
+                        bool on = lm.Id == "" ? isOff : string.Equals(ex.LsfgMode ?? "", lm.Id, StringComparison.OrdinalIgnoreCase);
                         var lb = new Button
                         {
                             Content = lm.Lbl,
-                            Padding = new Thickness(7, 2),
+                            Padding = new Thickness(9, 2),
                             FontSize = 10.5,
                             Margin = new Thickness(0, 0, 4, 2),
-                            BorderBrush = BrushHex(on ? "#34D399" : "#233047"),
+                            BorderBrush = BrushHex(on ? (lm.Id == "" ? "#94A3B8" : "#34D399") : "#233047"),
                             Foreground = BrushHex(on ? "#F8FAFC" : "#94A3B8"),
                         };
                         lb.Classes.Add("ghost");
