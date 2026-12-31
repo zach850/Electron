@@ -42,6 +42,7 @@ public sealed class FocusModeService : IDisposable
     private bool _appliedFpsCap;
     private uint _savedFpsCap;
     private bool _autoShowedHud;
+    private bool _autoLaunchedLsfg;
     private readonly List<string> _lastActions = new();
 
     public event Action? StateChanged;
@@ -144,7 +145,13 @@ public sealed class FocusModeService : IDisposable
             if (ex != null && LosslessScalingService.IsActiveMode(ex.LsfgMode))
             {
                 if (_config.AutoLaunchLosslessScaling && _losslessScaling != null)
-                    _losslessScaling.EnsureRunningMinimized();
+                {
+                    if (!LosslessScalingService.IsProcessRunning())
+                    {
+                        var lsRes = _losslessScaling.EnsureRunningMinimized();
+                        if (lsRes.Ok) _autoLaunchedLsfg = true;
+                    }
+                }
                 _lastActions.Add($"LSFG ({ex.LsfgMode.ToUpperInvariant()}) → Tray Active");
             }
 
@@ -425,9 +432,13 @@ public sealed class FocusModeService : IDisposable
                 _config.AutoLaunchLosslessScaling &&
                 _losslessScaling != null)
             {
+                bool wasRunning = LosslessScalingService.IsProcessRunning();
                 var lsRes = _losslessScaling.EnsureRunningMinimized();
                 if (lsRes.Ok)
+                {
+                    if (!wasRunning) _autoLaunchedLsfg = true;
                     _lastActions.Add($"LSFG ({ex.LsfgMode.ToUpperInvariant()}) → Tray Active");
+                }
             }
         }
 
@@ -521,6 +532,16 @@ public sealed class FocusModeService : IDisposable
             }
             _appliedFpsCap = false;
             _savedFpsCap = 0;
+        }
+
+        if (_autoLaunchedLsfg)
+        {
+            if (_losslessScaling != null && !_losslessScaling.GetStatus().Enabled)
+            {
+                _losslessScaling.StopRunningInstances();
+                _lastActions.Add("LSFG Tray → Stopped");
+            }
+            _autoLaunchedLsfg = false;
         }
 
         if (_autoShowedHud)

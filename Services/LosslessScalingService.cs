@@ -54,7 +54,64 @@ public sealed class LosslessScalingService
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
     private const int SW_RESTORE = 9;
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HARDWAREINPUT
+    {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public InputUnion U;
+    }
+
+    public static int NativeInputStructSize => Marshal.SizeOf<INPUT>();
 
     private static readonly HashSet<string> IgnoredExeNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -67,6 +124,7 @@ public sealed class LosslessScalingService
     private readonly bool _isXmlOverride;
     private string? _cachedExePath;
     private readonly bool? _supportsLsfg4Override;
+    private string? _preferredModelOverride;
 
     public LosslessScalingService(string? settingsXmlOverride = null, string? exePathOverride = null, bool? supportsLsfg4Override = null)
     {
@@ -111,6 +169,7 @@ public sealed class LosslessScalingService
         }
         if (string.Equals(currentFrameGenType, "LSFG4", StringComparison.OrdinalIgnoreCase)) return "LSFG4";
         if (string.Equals(currentFrameGenType, "LSFG3", StringComparison.OrdinalIgnoreCase)) return "LSFG3";
+        if (!string.IsNullOrWhiteSpace(_preferredModelOverride)) return _preferredModelOverride;
         return DetectInstalledAppVersion().SupportsLsfg4 ? "LSFG4" : "LSFG3";
     }
 
@@ -429,8 +488,16 @@ public sealed class LosslessScalingService
     public (bool Ok, string Message) SetModel(string model, bool reloadIfRunning = false)
     {
         string targetModel = ResolvePreferredModel(explicitModel: model);
+        _preferredModelOverride = targetModel;
         string mLbl = targetModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
-        return UpdateDefaultProfile(enabled: true, model: targetModel, reloadIfRunning: reloadIfRunning, label: $"Frame Gen Model → {mLbl}");
+        bool currentlyEnabled = GetStatus().Enabled;
+        // Preserve Off state: changing the model (4.0 / 3.1) updates active per-game profiles and preference
+        // without turning Default LSFG on globally!
+        return UpdateDefaultProfile(
+            enabled: currentlyEnabled ? true : null,
+            model: targetModel,
+            reloadIfRunning: reloadIfRunning,
+            label: currentlyEnabled ? $"Frame Gen Model → {mLbl}" : $"Preferred Model → {mLbl} (LSFG stays Off)");
     }
 
     public (bool Ok, string Message) SetCaptureApi(string captureApi, bool reloadIfRunning = false)
@@ -781,24 +848,31 @@ public sealed class LosslessScalingService
                 KillRunningInstances();
             }
 
-            if (minimized)
+            // Update MinimizeToTray in Settings.xml so tray launches stay hidden and "Open App" actually opens visibly!
+            try
             {
-                // Make sure MinimizeToTray is enabled so it sits quietly in tray
-                try
+                if (File.Exists(_settingsXmlPath))
                 {
-                    if (File.Exists(_settingsXmlPath))
+                    var doc = XDocument.Load(_settingsXmlPath);
+                    if (doc.Root != null)
                     {
-                        var doc = XDocument.Load(_settingsXmlPath);
-                        if (doc.Root != null && !ReadBool(doc.Root, "MinimizeToTray", false))
+                        bool curMin = ReadBool(doc.Root, "MinimizeToTray", false);
+                        if (minimized && !curMin)
                         {
                             SetElement(doc.Root, "MinimizeToTray", "true");
                             SetElement(doc.Root, "CloseToTray", "true");
                             SaveDocumentAtomically(doc);
                         }
+                        else if (!minimized && curMin)
+                        {
+                            SetElement(doc.Root, "MinimizeToTray", "false");
+                            SetElement(doc.Root, "CloseToTray", "true");
+                            SaveDocumentAtomically(doc);
+                        }
                     }
                 }
-                catch { }
             }
+            catch { }
 
             var psi = new ProcessStartInfo
             {
@@ -817,6 +891,153 @@ public sealed class LosslessScalingService
         }
     }
 
+    public (string Key, string Modifiers, string DisplayLabel) ReadConfiguredHotkey()
+    {
+        string key = "S";
+        string mods = "Alt Control";
+        try
+        {
+            if (File.Exists(_settingsXmlPath))
+            {
+                var doc = XDocument.Load(_settingsXmlPath);
+                if (doc.Root != null)
+                {
+                    string k = ReadStr(doc.Root, "Hotkey", "S").Trim();
+                    string m = ReadStr(doc.Root, "HotkeyModifierKeys", "Alt Control").Trim();
+                    if (!string.IsNullOrEmpty(k)) key = k;
+                    if (!string.IsNullOrEmpty(m)) mods = m;
+                }
+            }
+        }
+        catch { }
+
+        var labelParts = new List<string>();
+        foreach (string tok in mods.Split(new[] { ' ', ',', '+' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string t = tok.Trim().ToLowerInvariant();
+            if (t is "control" or "ctrl" && !labelParts.Contains("Ctrl")) labelParts.Add("Ctrl");
+            else if (t == "alt" && !labelParts.Contains("Alt")) labelParts.Add("Alt");
+            else if (t == "shift" && !labelParts.Contains("Shift")) labelParts.Add("Shift");
+            else if (t is "windows" or "win" && !labelParts.Contains("Win")) labelParts.Add("Win");
+        }
+        labelParts.Add(key.ToUpperInvariant());
+        return (key, mods, string.Join("+", labelParts));
+    }
+
+    public static (ushort[] ModifierVks, ushort KeyVk) ParseHotkeyToVirtualKeys(string? keyName, string? modifiers)
+    {
+        var modList = new List<ushort>();
+        foreach (string tok in (modifiers ?? "").Split(new[] { ' ', ',', '+' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            ushort mv = tok.Trim().ToLowerInvariant() switch
+            {
+                "control" or "ctrl" => 0x11, // VK_CONTROL
+                "alt" => 0x12,               // VK_MENU
+                "shift" => 0x10,             // VK_SHIFT
+                "windows" or "win" => 0x5B,  // VK_LWIN
+                _ => 0,
+            };
+            if (mv != 0 && !modList.Contains(mv))
+                modList.Add(mv);
+        }
+
+        string k = (keyName ?? "").Trim().ToUpperInvariant();
+        ushort keyVk = 0;
+        if (k.Length == 1 && k[0] >= 'A' && k[0] <= 'Z')
+            keyVk = k[0];
+        else if (k.Length == 1 && k[0] >= '0' && k[0] <= '9')
+            keyVk = k[0];
+        else if (k.Length == 2 && k[0] == 'D' && k[1] >= '0' && k[1] <= '9')
+            keyVk = k[1];
+        else if (k.StartsWith("F", StringComparison.Ordinal) && int.TryParse(k[1..], out int fNum) && fNum is >= 1 and <= 24)
+            keyVk = (ushort)(0x6F + fNum);
+        else if (k.StartsWith("NUMPAD", StringComparison.Ordinal) && int.TryParse(k[6..], out int np) && np is >= 0 and <= 9)
+            keyVk = (ushort)(0x60 + np);
+        else
+            keyVk = k switch
+            {
+                "SPACE" => 0x20,
+                "TAB" => 0x09,
+                "INSERT" => 0x2D,
+                "DELETE" => 0x2E,
+                "HOME" => 0x24,
+                "END" => 0x23,
+                "PAGEUP" or "PRIOR" => 0x21,
+                "PAGEDOWN" or "NEXT" => 0x22,
+                _ => 0,
+            };
+
+        return (modList.ToArray(), keyVk);
+    }
+
+    /// <summary>
+    /// Triggers Lossless Scaling's configured global scale hotkey on the currently focused window
+    /// (e.g. Amazon Luna in Brave/Chrome, emulators, or non-Steam games) via Win32 SendInput.
+    /// Refuses to trigger if Electron itself still has focus.
+    /// </summary>
+    public (bool Ok, string Message) TriggerScaleHotkey()
+    {
+        if (!IsProcessRunning())
+            return (false, "Lossless Scaling is not running in the tray.");
+
+        IntPtr fg = GetForegroundWindow();
+        if (fg != IntPtr.Zero)
+        {
+            GetWindowThreadProcessId(fg, out uint fgPid);
+            if (fgPid == (uint)Environment.ProcessId)
+                return (false, "Click your browser or game window during the 5s countdown so Electron doesn't scale itself.");
+        }
+
+        var (key, mods, label) = ReadConfiguredHotkey();
+        var (modVks, keyVk) = ParseHotkeyToVirtualKeys(key, mods);
+        if (keyVk == 0)
+            return (false, $"Unsupported Lossless Scaling hotkey '{label}' — press it manually in your game/browser.");
+
+        try
+        {
+            static INPUT MakeKey(ushort vk, bool keyUp) => new()
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT
+                    {
+                        wVk = vk,
+                        wScan = 0,
+                        dwFlags = keyUp ? KEYEVENTF_KEYUP : 0,
+                        time = 0,
+                        dwExtraInfo = IntPtr.Zero,
+                    }
+                }
+            };
+
+            int cb = Marshal.SizeOf<INPUT>();
+            if (modVks.Length > 0)
+            {
+                var downMods = modVks.Select(v => MakeKey(v, keyUp: false)).ToArray();
+                SendInput((uint)downMods.Length, downMods, cb);
+                Thread.Sleep(25);
+            }
+
+            SendInput(1, new[] { MakeKey(keyVk, keyUp: false) }, cb);
+            Thread.Sleep(40);
+            SendInput(1, new[] { MakeKey(keyVk, keyUp: true) }, cb);
+
+            if (modVks.Length > 0)
+            {
+                Thread.Sleep(25);
+                var upMods = modVks.Reverse().Select(v => MakeKey(v, keyUp: true)).ToArray();
+                SendInput((uint)upMods.Length, upMods, cb);
+            }
+
+            return (true, $"Triggered Lossless Scaling ({label}) on active window.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not send Lossless Scaling hotkey ({label}): {ex.Message}");
+        }
+    }
+
     public (bool Ok, string Message) ReloadMinimized()
     {
         try
@@ -828,6 +1049,12 @@ public sealed class LosslessScalingService
         {
             return (false, $"Reload failed: {ex.Message}");
         }
+    }
+
+    public void StopRunningInstances()
+    {
+        if (_isXmlOverride) return;
+        KillRunningInstances();
     }
 
     private static void KillRunningInstances()

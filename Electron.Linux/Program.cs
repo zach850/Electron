@@ -978,6 +978,19 @@ internal sealed class Program
                    cloudRes.Running && cloudRes.BrowserName == "chrome",
                 "LinuxLsfgService detects running Amazon Luna / cloud-gaming browser sessions cleanly");
 
+            // Linux 1-click Scale Browser helper (v2.2.8 parity)
+            string fakeBinDir = Path.Combine(tmp, "fake_bins");
+            Directory.CreateDirectory(fakeBinDir);
+            string fakeBrave = Path.Combine(fakeBinDir, "brave-browser");
+            File.WriteAllText(fakeBrave, "#!/bin/sh\n");
+            string? foundBrowser = LinuxLsfgService.FindInstalledBrowserBinary(new[] { fakeBinDir });
+            var braveArgs = LinuxLsfgService.BuildBrowserLaunchArgs(fakeBrave, "https://luna.amazon.com");
+            var ffArgs = LinuxLsfgService.BuildBrowserLaunchArgs("/usr/bin/firefox");
+            Assert(foundBrowser == fakeBrave &&
+                   braveArgs.Contains("--enable-features=Vulkan") && braveArgs.Contains("https://luna.amazon.com") &&
+                   ffArgs.Length == 0,
+                "LinuxLsfgService discovers installed browser & builds Vulkan lsfg-vk launch args cleanly");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

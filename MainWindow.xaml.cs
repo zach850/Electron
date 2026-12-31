@@ -384,6 +384,7 @@ public partial class MainWindow : Window
             ChkWinLsfgEnabled.Visibility = Visibility.Collapsed;
             BtnWinLsfgModel40.Visibility = Visibility.Collapsed;
             BtnWinLsfgModel31.Visibility = Visibility.Collapsed;
+            BtnWinLsfgScale.Visibility = Visibility.Collapsed;
             BtnWinLsfgAdvanced.Visibility = Visibility.Collapsed;
             BtnWinLsfgOpen.Visibility = Visibility.Collapsed;
             WinLsfgAdvancedPanel.Visibility = Visibility.Collapsed;
@@ -394,6 +395,7 @@ public partial class MainWindow : Window
         ChkWinLsfgEnabled.Visibility = Visibility.Visible;
         ChkWinLsfgEnabled.IsChecked = st.Enabled;
         BtnWinLsfgModel31.Visibility = Visibility.Visible;
+        BtnWinLsfgScale.Visibility = Visibility.Visible;
         BtnWinLsfgAdvanced.Visibility = Visibility.Visible;
         BtnWinLsfgOpen.Visibility = Visibility.Visible;
         BtnWinLsfgTray.Content = st.IsRunning ? "Reload Tray" : "Start Tray";
@@ -477,8 +479,8 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgCapDxgi, !isWgc, cyan);
 
         ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
-        ChkWinLsfgPerf.IsEnabled = !is40;
-        ChkWinLsfgPerf.Content = is40 ? "Perf (3.1 only)" : "Perf Mode";
+        ChkWinLsfgPerf.IsEnabled = true;
+        ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1)" : "Perf Mode";
         ChkWinLsfgGsync.IsChecked = st.GsyncSupport;
         ChkWinLsfgHdr.IsChecked = st.HdrSupport;
         ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
@@ -617,6 +619,75 @@ public partial class MainWindow : Window
             RefreshWinLsfgUi();
         }
         finally { BtnWinLsfgTray.IsEnabled = true; }
+    }
+
+    private System.Threading.CancellationTokenSource? _lsfgScaleCts;
+
+    private async void BtnWinLsfgScale_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lsfgScaleCts != null)
+        {
+            _lsfgScaleCts.Cancel();
+            _lsfgScaleCts.Dispose();
+            _lsfgScaleCts = null;
+            BtnWinLsfgScale.Content = "Scale (5s)";
+            ShowToast("Scale countdown cancelled.");
+            return;
+        }
+
+        var cts = new System.Threading.CancellationTokenSource();
+        _lsfgScaleCts = cts;
+        BtnWinLsfgScale.Content = "Arming…";
+        try
+        {
+            int hz = NvidiaDrsService.GetMonitorMaxHz();
+            var armRes = await Task.Run(() =>
+            {
+                var st = _app.LosslessScaling.GetStatus();
+                if (!st.Installed)
+                    return (false, "Lossless Scaling is not installed.");
+                if (!st.Enabled)
+                {
+                    var presetRes = _app.LosslessScaling.ApplyPreset("smooth", hz, reloadIfRunning: st.IsRunning);
+                    if (!presetRes.Ok) return presetRes;
+                }
+                if (!LosslessScalingService.IsProcessRunning())
+                    return _app.LosslessScaling.EnsureRunningMinimized();
+                return (true, "Lossless Scaling ready.");
+            });
+
+            if (!armRes.Item1)
+            {
+                ShowToast(armRes.Item2, isError: true);
+                return;
+            }
+
+            RefreshWinLsfgUi();
+            ShowToast("Click your browser or game window (e.g. Amazon Luna) — scaling in 5s…");
+            for (int sec = 5; sec >= 1; sec--)
+            {
+                BtnWinLsfgScale.Content = $"{sec}s…";
+                await Task.Delay(1000, cts.Token);
+            }
+
+            BtnWinLsfgScale.Content = "Scaling…";
+            var trig = await Task.Run(() => _app.LosslessScaling.TriggerScaleHotkey());
+            ShowToast(trig.Message, !trig.Ok);
+            RefreshWinLsfgUi();
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled cleanly by user clicking the button again
+        }
+        finally
+        {
+            if (ReferenceEquals(_lsfgScaleCts, cts))
+            {
+                _lsfgScaleCts.Dispose();
+                _lsfgScaleCts = null;
+            }
+            BtnWinLsfgScale.Content = "Scale (5s)";
+        }
     }
 
     private async void BtnWinLsfgOpen_Click(object sender, RoutedEventArgs e)

@@ -379,6 +379,80 @@ public sealed class LinuxLsfgService
         return (false, "");
     }
 
+    private static readonly string[] LinuxBrowserBinaries =
+    {
+        "brave-browser", "brave", "google-chrome-stable", "google-chrome",
+        "chromium", "chromium-browser", "microsoft-edge-stable", "microsoft-edge", "firefox",
+    };
+
+    public static string? FindInstalledBrowserBinary(IEnumerable<string>? searchDirsOverride = null)
+    {
+        var dirs = searchDirsOverride != null
+            ? searchDirsOverride.ToList()
+            : new List<string> { "/usr/bin", "/usr/local/bin", "/opt/brave.com/brave", "/opt/google/chrome" };
+        foreach (var bin in LinuxBrowserBinaries)
+        {
+            foreach (var d in dirs)
+            {
+                string cand = Path.Combine(d, bin);
+                if (File.Exists(cand)) return cand;
+            }
+        }
+        return null;
+    }
+
+    public static string[] BuildBrowserLaunchArgs(string browserPath, string? url = null)
+    {
+        var args = new List<string>();
+        string fn = Path.GetFileName(browserPath).ToLowerInvariant();
+        if (!fn.Contains("firefox"))
+            args.Add("--enable-features=Vulkan");
+        if (!string.IsNullOrWhiteSpace(url))
+            args.Add(url.Trim());
+        return args.ToArray();
+    }
+
+    public (bool Ok, string Message) LaunchBrowserWithLsfg(string? url = null)
+    {
+        var st = GetStatus();
+        if (!st.Installed)
+            return (false, "lsfg-vk is not installed.");
+
+        string? browser = FindInstalledBrowserBinary();
+        if (string.IsNullOrEmpty(browser))
+            return (false, "No supported browser (Brave, Chrome, Chromium, Edge, Firefox) found in /usr/bin.");
+
+        EnsureWrapperReady();
+        if (!File.Exists(WrapperPath))
+            return (false, $"Could not create {WrapperPath}.");
+
+        if (st.Multiplier <= 1)
+        {
+            var preset = ApplyPreset("smooth");
+            if (!preset.Ok) return preset;
+        }
+
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = WrapperPath,
+                UseShellExecute = false,
+                RedirectStandardOutput = false,
+                RedirectStandardError = false,
+            };
+            psi.ArgumentList.Add(browser);
+            foreach (var arg in BuildBrowserLaunchArgs(browser, url))
+                psi.ArgumentList.Add(arg);
+            System.Diagnostics.Process.Start(psi);
+            return (true, $"Launched {Path.GetFileName(browser)} via ~/lsfg (2× Vulkan Frame Gen).");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not launch browser via ~/lsfg: {ex.Message}");
+        }
+    }
+
     public bool IsHookedInAnyRunningGame() => DetectHookedProcess().Hooked;
 
     /// <summary>

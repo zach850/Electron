@@ -647,6 +647,7 @@ public partial class MainWindow : Window
                 BtnLxLsfgModelAuto.IsVisible = false;
                 BtnLxLsfgModel40.IsVisible = false;
                 BtnLxLsfgModel31.IsVisible = false;
+                BtnLinuxLsfgScaleBrowser.IsVisible = false;
                 BtnLinuxLsfgAdvanced.IsVisible = false;
                 BtnLinuxLsfgFixNow.IsVisible = false;
                 LinuxLsfgAdvancedPanel.IsVisible = false;
@@ -658,6 +659,7 @@ public partial class MainWindow : Window
             ChkLinuxLsfgEnabled.IsVisible = true;
             ChkLinuxLsfgEnabled.IsChecked = st.Multiplier >= 2;
             BtnLxLsfgModelAuto.IsVisible = true;
+            BtnLinuxLsfgScaleBrowser.IsVisible = true;
             BtnLinuxLsfgAdvanced.IsVisible = true;
             BtnLinuxLsfgFixNow.IsVisible = st.Issues.Count > 0;
             BtnLinuxLsfgRepair.Content = st.Issues.Count > 0 ? "Fix Issues" : "Verify";
@@ -737,8 +739,8 @@ public partial class MainWindow : Window
 
             bool isForced40 = st.Model == "lsfg-4.0";
             ChkLxLsfgPerf.IsChecked = st.PerformanceMode;
-            ChkLxLsfgPerf.IsEnabled = !isForced40;
-            ChkLxLsfgPerf.Content = isForced40 ? "Perf (3.1 only)" : "Perf Mode";
+            ChkLxLsfgPerf.IsEnabled = true;
+            ChkLxLsfgPerf.Content = isForced40 ? "Perf Mode (3.1)" : "Perf Mode";
             ChkLxLsfgFp16.IsChecked = st.AllowFp16;
             ChkLxLsfgHdr.IsChecked = st.HdrMode;
 
@@ -754,6 +756,13 @@ public partial class MainWindow : Window
         {
             _updatingLinuxLsfgUi = false;
         }
+    }
+
+    private void BtnLinuxLsfgScaleBrowser_Click(object? s, RoutedEventArgs e)
+    {
+        var res = _app.Lsfg.LaunchBrowserWithLsfg();
+        ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
     }
 
     private void BtnLinuxLsfgAdvanced_Click(object? s, RoutedEventArgs e)

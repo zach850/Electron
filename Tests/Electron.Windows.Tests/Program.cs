@@ -1096,6 +1096,23 @@ try
            !FpsMonitorService.IsWindowCoveringMonitor(100, 100, 1280, 720, 0, 0, 2560, 1440),
         "IsWindowCoveringMonitor accurately distinguishes fullscreen browsers from maximized/windowed tabs");
 
+    // 18. 1-CLICK SCALE (5S) HOTKEY PARSER, NON-ENABLING MODEL SWITCH & PERF MODE TOGGLE (v2.2.8)
+    var parsedHk = LosslessScalingService.ParseHotkeyToVirtualKeys("S", "Alt Control");
+    var parsedF8 = LosslessScalingService.ParseHotkeyToVirtualKeys("F8", "Shift");
+    Assert(parsedHk.KeyVk == (ushort)'S' && parsedHk.ModifierVks.Contains((ushort)0x11) && parsedHk.ModifierVks.Contains((ushort)0x12) &&
+           parsedF8.KeyVk == 0x77 && parsedF8.ModifierVks.Length == 1 && parsedF8.ModifierVks[0] == 0x10 &&
+           LosslessScalingService.NativeInputStructSize == (IntPtr.Size == 8 ? 40 : 28),
+        $"LosslessScalingService parses global hotkeys & x64 INPUT struct cleanly (size={LosslessScalingService.NativeInputStructSize})");
+
+    lsSvc.ApplyPreset("off");
+    var offModelSw = lsSvc.SetModel("LSFG3");
+    var stAfterOffModel = lsSvc.GetStatus();
+    Assert(offModelSw.Ok && !stAfterOffModel.Enabled && stAfterOffModel.FrameGenType == "Off" && stAfterOffModel.PreferredModel == "LSFG3",
+        "SetModel(LSFG3) preserves global LSFG=Off while remembering 3.1 preference for per-game profiles");
+    Assert(lsSvc.UpdateDefaultProfile(performanceMode: false).Ok && !lsSvc.GetStatus().PerformanceMode && !lsSvc.GetStatus().Enabled &&
+           lsSvc.UpdateDefaultProfile(performanceMode: true).Ok && lsSvc.GetStatus().PerformanceMode && !lsSvc.GetStatus().Enabled,
+        "Perf Mode toggles cleanly on/off without turning global LSFG on");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }
