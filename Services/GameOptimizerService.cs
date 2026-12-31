@@ -63,7 +63,7 @@ public sealed class GameOptimizerService
         "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "ShellHost", "LockApp", "Widgets", "PhoneExperienceHost", "CrossDeviceResume",
         "Taskmgr", "SystemSettings", "ApplicationFrameHost", "SnippingTool", "ScreenClippingHost",
         "CalculatorApp", "Notepad", "mspaint", "Microsoft.Photos", "Photos", "WinStore.App", "YourPhone",
-        "obs64", "NVIDIA Overlay", "NVIDIA App", "NVIDIA Share", "nvcontainer", "GameBar", "GameBarFTServer",
+        "obs64", "NVIDIA Overlay", "NVIDIA App", "NVIDIA Share", "nvcontainer", "GameBar", "GameBarFTServer", "XboxGameBarWidgets",
         "wallpaper32", "wallpaper64", "LosslessScaling", "Overwolf", "OverwolfBrowser", "Medal", "MedalEncoder",
         "lghub", "lghub_system_tray", "LogiOptionsPlus", "logioptionsplus_agent",
         "SteelSeriesGG", "iCUE", "ArmouryCrate", "NZXT CAM",

@@ -22,6 +22,8 @@ public sealed class LinuxLsfgStatus
     public bool ActiveInGame { get; init; }
     public string ActiveProcessName { get; init; } = "";
     public bool IsBrowserCloudSession { get; init; }
+    public bool IsCloudBrowserRunning { get; init; }
+    public string CloudBrowserName { get; init; } = "";
     public string ProfileName { get; init; } = "electron-lsfg";
     public int Multiplier { get; init; } = 1;
     public int FlowScalePct { get; init; } = 75;
@@ -328,6 +330,55 @@ public sealed class LinuxLsfgService
         return (false, "", false);
     }
 
+    private static readonly string[] CloudGamingUrlMarkers =
+    {
+        "luna.amazon.", "play.geforcenow.", "xbox.com/play", "boosteroid.com", "cloud.boosteroid", "amazon luna", "geforce now", "xbox cloud gaming",
+    };
+
+    public static bool IsCloudGamingCmdline(string? cmdline)
+    {
+        if (string.IsNullOrWhiteSpace(cmdline)) return false;
+        foreach (var marker in CloudGamingUrlMarkers)
+        {
+            if (cmdline.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    public (bool Running, string BrowserName) DetectActiveCloudBrowser()
+    {
+        if (!Directory.Exists(_procRoot)) return (false, "");
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(_procRoot))
+            {
+                string name = Path.GetFileName(dir);
+                if (name.Length == 0 || !char.IsDigit(name[0])) continue;
+                try
+                {
+                    string statFile = Path.Combine(dir, "stat");
+                    if (File.Exists(statFile) && LinuxPerGameProfileService.IsZombieStat(File.ReadAllText(statFile)))
+                        continue;
+
+                    string commFile = Path.Combine(dir, "comm");
+                    if (!File.Exists(commFile)) continue;
+                    string comm = File.ReadAllText(commFile).Trim();
+                    if (!IsBrowserProcess(comm)) continue;
+
+                    string cmdFile = Path.Combine(dir, "cmdline");
+                    if (!File.Exists(cmdFile)) continue;
+                    string cmd = File.ReadAllText(cmdFile).Replace('\0', ' ');
+                    if (IsCloudGamingCmdline(cmd))
+                        return (true, comm);
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return (false, "");
+    }
+
     public bool IsHookedInAnyRunningGame() => DetectHookedProcess().Hooked;
 
     /// <summary>
@@ -406,6 +457,7 @@ public sealed class LinuxLsfgService
             : "custom";
 
         var hooked = DetectHookedProcess();
+        var cloudBrowser = DetectActiveCloudBrowser();
         return new LinuxLsfgStatus
         {
             Installed = true,
@@ -420,6 +472,8 @@ public sealed class LinuxLsfgService
             ActiveInGame = hooked.Hooked,
             ActiveProcessName = hooked.ProcessName,
             IsBrowserCloudSession = hooked.Hooked && hooked.IsBrowser,
+            IsCloudBrowserRunning = cloudBrowser.Running,
+            CloudBrowserName = cloudBrowser.BrowserName,
             ProfileName = pname,
             Multiplier = prof.Multiplier,
             FlowScalePct = flowPct,

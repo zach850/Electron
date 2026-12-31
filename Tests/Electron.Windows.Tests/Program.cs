@@ -1089,6 +1089,22 @@ try
            !NvmlService.Diagnose(standaloneLsfgSnap).Any(d => d.Detail.Contains("0→")),
         "Standalone LSFG (without base FPS) formats cleanly in HUD and diagnostics without '0→120 FPS'");
 
+    // 17. NATIVE AMAZON LUNA / CLOUD GAMING & FULLSCREEN BROWSER FPS (NO LSFG REQUIRED) (v2.2.6)
+    Assert(FpsMonitorService.IsIgnoredDesktopApp("XboxGameBarWidgets.exe") &&
+           GameOptimizerService.IsIgnoredProcess("XboxGameBarWidgets.exe") &&
+           FpsMonitorService.IsCloudGamingWindowTitle("Fortnite - Amazon Luna - Google Chrome") &&
+           FpsMonitorService.IsCloudGamingWindowTitle("Cyberpunk 2077 | GeForce NOW - Microsoft Edge") &&
+           FpsMonitorService.IsCloudGamingWindowTitle("Halo Infinite | Xbox Cloud Gaming - Google Chrome") &&
+           !FpsMonitorService.IsCloudGamingWindowTitle("YouTube - Google Chrome") &&
+           !FpsMonitorService.IsCloudGamingWindowTitle("GitHub - Google Chrome"),
+        "Cloud gaming browser title detection matches Amazon Luna/GeForce NOW/Xbox Cloud Gaming while ignoring regular tabs");
+
+    Assert(FpsMonitorService.IsWindowCoveringMonitor(0, 0, 2560, 1440, 0, 0, 2560, 1440) &&
+           FpsMonitorService.IsWindowCoveringMonitor(-2, 0, 2562, 1440, 0, 0, 2560, 1440) &&
+           !FpsMonitorService.IsWindowCoveringMonitor(0, 0, 2560, 1392, 0, 0, 2560, 1440) &&
+           !FpsMonitorService.IsWindowCoveringMonitor(100, 100, 1280, 720, 0, 0, 2560, 1440),
+        "IsWindowCoveringMonitor accurately distinguishes fullscreen browsers from maximized/windowed tabs");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

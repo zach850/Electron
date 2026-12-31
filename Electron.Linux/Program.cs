@@ -971,6 +971,15 @@ internal sealed class Program
                    hookedRes.Hooked && hookedRes.ProcessName == "chrome" && hookedRes.IsBrowser,
                 "LinuxLsfgService skips zombie PIDs and detects active lsfg-vk browser/cloud-gaming sessions");
 
+            // Linux Cloud-Gaming browser detection (Amazon Luna / GeForce NOW / Xbox Cloud Gaming, v2.2.6 parity)
+            File.WriteAllText(Path.Combine(chromePidDir, "cmdline"), "/usr/bin/google-chrome\0--app=https://luna.amazon.com/game/123\0");
+            var cloudRes = lxBrowserLsfg.DetectActiveCloudBrowser();
+            Assert(LinuxLsfgService.IsCloudGamingCmdline("chrome --app=https://luna.amazon.com/") &&
+                   LinuxLsfgService.IsCloudGamingCmdline("msedge https://xbox.com/play") &&
+                   !LinuxLsfgService.IsCloudGamingCmdline("chrome https://github.com") &&
+                   cloudRes.Running && cloudRes.BrowserName == "chrome",
+                "LinuxLsfgService detects running Amazon Luna / cloud-gaming browser sessions cleanly");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

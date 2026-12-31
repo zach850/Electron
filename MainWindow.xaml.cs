@@ -531,7 +531,7 @@ public partial class MainWindow : Window
         var res = await Task.Run(() =>
         {
             var r = _app.LosslessScaling.ApplyPreset(wantOn ? "smooth" : "off", hz, reloadIfRunning: safeReload);
-            if (r.Ok && wantOn && _app.FocusMode.IsSessionActive && !LosslessScalingService.IsProcessRunning())
+            if (r.Ok && wantOn && !LosslessScalingService.IsProcessRunning())
                 _app.LosslessScaling.EnsureRunningMinimized();
             return r;
         });

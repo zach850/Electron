@@ -282,6 +282,55 @@ public sealed class FpsMonitorService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
     #endregion
 
     private const uint STILL_ACTIVE = 259;
@@ -307,7 +356,7 @@ public sealed class FpsMonitorService : IDisposable
         "Creative Cloud.exe", "CCXProcess.exe", "AdobeIPCBroker.exe",
         "steam.exe", "steamwebhelper.exe", "GameOverlayUI.exe", "EpicGamesLauncher.exe", "EpicWebHelper.exe", "EALauncher.exe", "EADesktop.exe",
         "Battle.net.exe", "RiotClientUx.exe", "RiotClientServices.exe", "XboxPcApp.exe", "UbisoftConnect.exe", "upc.exe", "GalaxyClient.exe", "Playnite.DesktopApp.exe",
-        "NVIDIA Overlay.exe", "NVIDIA App.exe", "NVIDIA Share.exe", "nvcontainer.exe", "GameBar.exe", "GameBarFTServer.exe",
+        "NVIDIA Overlay.exe", "NVIDIA App.exe", "NVIDIA Share.exe", "nvcontainer.exe", "GameBar.exe", "GameBarFTServer.exe", "XboxGameBarWidgets.exe",
         "lghub.exe", "lghub_system_tray.exe", "LogiOptionsPlus.exe", "logioptionsplus_agent.exe",
         "SteelSeriesGG.exe", "iCUE.exe", "ArmouryCrate.exe", "NZXT CAM.exe",
         "RazerCentral.exe", "Razer Synapse 3.exe", "RazerAppEngine.exe",
@@ -324,6 +373,40 @@ public sealed class FpsMonitorService : IDisposable
 
     public static bool IsBrowserExe(string? exeName) =>
         !string.IsNullOrWhiteSpace(exeName) && BrowserApps.Contains(exeName.Trim());
+
+    private static readonly string[] CloudGamingTitleMarkers =
+    {
+        "Amazon Luna", "GeForce NOW", "Xbox Cloud Gaming", "Boosteroid", "PlayStation Cloud", "Shadow PC", "xCloud",
+    };
+
+    /// <summary>
+    /// Returns true if a browser window title identifies an active cloud-gaming platform
+    /// (e.g. Amazon Luna, GeForce NOW, Xbox Cloud Gaming) so FPS tracking works even windowed/maximized.
+    /// </summary>
+    public static bool IsCloudGamingWindowTitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return false;
+        foreach (var marker in CloudGamingTitleMarkers)
+        {
+            if (title.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true when a window's bounds cover its full monitor (borderless/HTML5 fullscreen browser).
+    /// </summary>
+    public static bool IsWindowCoveringMonitor(
+        int winLeft, int winTop, int winRight, int winBottom,
+        int monLeft, int monTop, int monRight, int monBottom,
+        int tolerancePx = 4) =>
+        (winRight - winLeft) >= 640 &&
+        (winBottom - winTop) >= 360 &&
+        winLeft <= monLeft + tolerancePx &&
+        winTop <= monTop + tolerancePx &&
+        winRight >= monRight - tolerancePx &&
+        winBottom >= monBottom - tolerancePx;
 
     public static bool IsLosslessScalingExe(string? exeName) =>
         !string.IsNullOrWhiteSpace(exeName) &&
@@ -1156,8 +1239,8 @@ public sealed class FpsMonitorService : IDisposable
         }
 
         // Browser / Cloud Gaming / Video LSFG detection (e.g., Amazon Luna, GeForce NOW, Xbox Cloud Gaming in Chrome):
-        // Browsers are never reported as standalone games while browsing, but when LosslessScaling.exe is actively
-        // scaling a browser stream we pair Chrome's base FPS with LSFG's output FPS (or report standalone LSFG FPS).
+        // When LosslessScaling.exe is actively scaling a browser stream we pair Chrome's base FPS with LSFG's output FPS
+        // (or report standalone LSFG FPS).
         if (lsfgTracker != null && lsfgRecentCount >= 10)
         {
             double browserBaseFps = 0;
@@ -1175,7 +1258,164 @@ public sealed class FpsMonitorService : IDisposable
             }
         }
 
+        // Native Browser Cloud Gaming / Fullscreen Browser FPS (NO LSFG required!):
+        // Stays hidden during normal web browsing, but automatically reports live FPS when Chrome/Edge/Brave/Firefox
+        // is running a cloud-gaming platform (Amazon Luna, GeForce NOW, Xbox Cloud Gaming, etc.) or is fullscreen.
+        if (browserTracker != null && browserRecentCount >= 16 &&
+            IsBrowserWindowCloudOrFullscreen(browserTracker.ExeName) &&
+            TryBuildBrowserSample(browserTracker, cutoff2s, cutoff10s, gpuLoadPercent, out var browserSample))
+        {
+            return browserSample;
+        }
+
         return default;
+    }
+
+    private static bool IsWindowCloudOrFullscreen(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd) || IsIconic(hWnd))
+            return false;
+
+        var titleSb = new StringBuilder(256);
+        int titleLen = GetWindowTextW(hWnd, titleSb, titleSb.Capacity);
+        if (titleLen > 0 && IsCloudGamingWindowTitle(titleSb.ToString(0, titleLen)))
+            return true;
+
+        if (GetWindowRect(hWnd, out var wr))
+        {
+            IntPtr hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfoW(hMon, ref mi) &&
+                    IsWindowCoveringMonitor(wr.Left, wr.Top, wr.Right, wr.Bottom,
+                        mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool IsBrowserWindowCloudOrFullscreen(string browserExe)
+    {
+        if (string.IsNullOrWhiteSpace(browserExe)) return false;
+        try
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero)
+            {
+                GetWindowThreadProcessId(fg, out uint fgPid);
+                string fgExe = ResolveProcessExeName(fgPid);
+                if (fgExe.Equals(browserExe, StringComparison.OrdinalIgnoreCase))
+                    return IsWindowCloudOrFullscreen(fg);
+
+                // If the user clicked Electron or Lossless Scaling on a 2nd monitor while Luna is playing,
+                // still detect a visible cloud-gaming or fullscreen browser window!
+                bool isUtilityFocused =
+                    fgExe.Equals("Electron.exe", StringComparison.OrdinalIgnoreCase) ||
+                    fgExe.Equals("LosslessScaling.exe", StringComparison.OrdinalIgnoreCase);
+                if (!isUtilityFocused)
+                    return false;
+            }
+
+            bool found = false;
+            EnumWindows((hWnd, _) =>
+            {
+                if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+                GetWindowThreadProcessId(hWnd, out uint pid);
+                string exe = ResolveProcessExeName(pid);
+                if (exe.Equals(browserExe, StringComparison.OrdinalIgnoreCase) && IsWindowCloudOrFullscreen(hWnd))
+                {
+                    found = true;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool TryBuildBrowserSample(
+        PidTracker tr,
+        long cutoff2s,
+        long cutoff10s,
+        int gpuLoadPercent,
+        out FpsSample sample)
+    {
+        sample = default;
+        _scratchBrowserFrames.Clear();
+        _scratchBrowserFlips.Clear();
+        _scratchLongWindow.Clear();
+
+        long seq = Volatile.Read(ref tr.WriteSeq);
+        long start = Math.Max(0, seq - PidTracker.RingCapacity);
+        for (long i = seq - 1; i >= start; i--)
+        {
+            int slot = (int)(i & PidTracker.RingMask);
+            long fq = tr.FrameQpcs[slot];
+            if (fq < cutoff10s) break;
+            double fm = tr.FrameMs[slot];
+            if (fm < 0.35 || fm > 1000.0) continue;
+            _scratchLongWindow.Add(fm);
+            if (fq >= cutoff2s) _scratchBrowserFrames.Add(fm);
+        }
+
+        bool isHwFlip = Volatile.Read(ref tr.LastPublishedHwFlipQpc) >= cutoff2s;
+        if (isHwFlip)
+        {
+            long fSeq = Volatile.Read(ref tr.FlipWriteSeq);
+            long fStart = Math.Max(0, fSeq - PidTracker.RingCapacity);
+            for (long i = fSeq - 1; i >= fStart; i--)
+            {
+                int slot = (int)(i & PidTracker.RingMask);
+                if (tr.FlipQpcs[slot] < cutoff2s) break;
+                double fm = tr.FlipMs[slot];
+                if (fm >= 0.35 && fm <= 1000.0) _scratchBrowserFlips.Add(fm);
+            }
+        }
+
+        // Prefer whichever ring has more live frames (Chrome hardware video/WebRTC streams often flip via MPO or DXGI)
+        bool useFlips = _scratchBrowserFlips.Count >= 16 && _scratchBrowserFlips.Count > _scratchBrowserFrames.Count;
+        List<double> active = useFlips ? _scratchBrowserFlips : _scratchBrowserFrames;
+        if (active.Count < 16) return false;
+
+        active.Sort();
+        int m = active.Count;
+        double sum = 0;
+        for (int i = 0; i < m; i++) sum += active[i];
+        double avgMs = sum / m;
+        double fps = Math.Round(1000.0 / Math.Max(0.1, avgMs), 0);
+        if (fps < 12.0) return false;
+
+        int idx99 = Math.Clamp((int)Math.Floor(m * 0.99), 0, m - 1);
+        double p99Ms = active[idx99];
+        double p999Ms = p99Ms;
+        if (!useFlips && _scratchLongWindow.Count >= 10)
+        {
+            _scratchLongWindow.Sort();
+            int idx999 = Math.Clamp((int)Math.Floor(_scratchLongWindow.Count * 0.999), 0, _scratchLongWindow.Count - 1);
+            p999Ms = _scratchLongWindow[idx999];
+        }
+        else if (m >= 10)
+        {
+            int idx999 = Math.Clamp((int)Math.Floor(m * 0.999), 0, m - 1);
+            p999Ms = active[idx999];
+        }
+
+        double low1 = Math.Round(1000.0 / Math.Max(0.1, p99Ms), 0);
+        double low01 = Math.Round(1000.0 / Math.Max(0.1, p999Ms), 0);
+        double gpuBusy = gpuLoadPercent >= 5
+            ? Math.Round(avgMs * (Math.Clamp(gpuLoadPercent, 5, 100) / 100.0), 2)
+            : 0;
+        string mode = isHwFlip ? "HW Flip · Browser" : "Browser";
+        sample = new FpsSample(fps, low1, low01, Math.Round(avgMs, 1), gpuBusy, 0, tr.ExeName, mode);
+        return true;
     }
 
     private static double ComputeTrackerRecentFps(PidTracker tr, long cutoff2s, List<double> scratchFrames, List<double> scratchFlips)
@@ -1312,7 +1552,7 @@ public sealed class FpsMonitorService : IDisposable
 
     /// <summary>
     /// Copies up to <paramref name="maxFrames"/> real per-frame frametimes (in ms, oldest -> newest)
-    /// for the active game process (or active LSFG overlay for browser/cloud streams) directly from
+    /// for the active game process (or active LSFG / cloud-gaming browser) directly from
     /// the lock-free SPSC ring buffer. Zero allocations!
     /// </summary>
     public void CopyRecentFrametimes(string? preferredExe, List<double> dest, int maxFrames = 120)
@@ -1332,11 +1572,13 @@ public sealed class FpsMonitorService : IDisposable
         bool chosenIsPref = false;
         PidTracker? lsfgFallback = null;
         long lsfgLastQpc = 0;
+        PidTracker? browserFallback = null;
+        long browserLastQpc = 0;
 
         foreach (var kv in _pids)
         {
             var tr = kv.Value;
-            if (tr.IsExcluded && !tr.IsLsfgOverlay) continue;
+            if (tr.IsExcluded && !tr.IsLsfgOverlay && !tr.IsBrowser) continue;
             long last = Volatile.Read(ref tr.LastPublishedFrameQpc);
             if (last < cutoff) continue;
             if (!IsProcessAlive(kv.Key)) continue;
@@ -1347,6 +1589,15 @@ public sealed class FpsMonitorService : IDisposable
                 {
                     lsfgFallback = tr;
                     lsfgLastQpc = last;
+                }
+                continue;
+            }
+            if (tr.IsBrowser)
+            {
+                if (last > browserLastQpc)
+                {
+                    browserFallback = tr;
+                    browserLastQpc = last;
                 }
                 continue;
             }
@@ -1368,7 +1619,13 @@ public sealed class FpsMonitorService : IDisposable
             }
         }
 
-        chosen ??= lsfgFallback;
+        if (chosen == null)
+        {
+            if (lsfgFallback != null)
+                chosen = lsfgFallback;
+            else if (browserFallback != null && IsBrowserWindowCloudOrFullscreen(browserFallback.ExeName))
+                chosen = browserFallback;
+        }
         if (chosen == null) return;
         long seq = Volatile.Read(ref chosen.WriteSeq);
         int take = (int)Math.Min(Math.Min(maxFrames, PidTracker.RingCapacity), seq);

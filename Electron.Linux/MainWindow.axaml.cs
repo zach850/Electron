@@ -705,9 +705,11 @@ public partial class MainWindow : Window
                     ? $"⚠ GPU pegged at {_latest.GpuLoadPercent}% — cap base FPS (15–20% headroom) or switch to LSFG 3.1 Perf"
                     : (st.Issues.Count > 0
                         ? $"⚠ {st.Issues[0]}"
-                        : (st.RegisteredGameCount > 0
-                            ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
-                            : "Changes hot-reload live mid-game")));
+                        : (!st.ActiveInGame && st.IsCloudBrowserRunning
+                            ? $"Cloud browser ({st.CloudBrowserName}) detected · launch via ~/lsfg for 2× FPS"
+                            : (st.RegisteredGameCount > 0
+                                ? $"{st.RegisteredGameCount} game exe(s) auto-registered"
+                                : "Changes hot-reload live mid-game"))));
             TxtLinuxLsfgSub.Text = (lsfgGpuStarved || lsfgVramStarved)
                 ? regNote
                 : $"{regNote} · Profile '{st.ProfileName}' · FP16 {(st.AllowFp16 ? "ON" : "OFF")}";
