@@ -52,6 +52,9 @@ public sealed class LinuxLsfgService
     private readonly string _procRoot;
     private readonly List<string> _libDirs;
     private string _cachedDll = "";
+    private bool _browserAutoOffArmed;
+
+    public event Action? BrowserLsfgAutoStopped;
 
     private static readonly HashSet<string> IgnoredExeNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -426,7 +429,8 @@ public sealed class LinuxLsfgService
         if (!File.Exists(WrapperPath))
             return (false, $"Could not create {WrapperPath}.");
 
-        if (st.Multiplier <= 1)
+        bool wasOffBeforeLaunch = st.Multiplier <= 1;
+        if (wasOffBeforeLaunch)
         {
             var preset = ApplyPreset("smooth");
             if (!preset.Ok) return preset;
@@ -444,13 +448,44 @@ public sealed class LinuxLsfgService
             psi.ArgumentList.Add(browser);
             foreach (var arg in BuildBrowserLaunchArgs(browser, url))
                 psi.ArgumentList.Add(arg);
-            System.Diagnostics.Process.Start(psi);
-            return (true, $"Launched {Path.GetFileName(browser)} via ~/lsfg (2× Vulkan Frame Gen).");
+            var proc = System.Diagnostics.Process.Start(psi);
+            if (proc != null && wasOffBeforeLaunch)
+            {
+                _browserAutoOffArmed = true;
+                try
+                {
+                    proc.EnableRaisingEvents = true;
+                    proc.Exited += (_, _) => HandleTrackedBrowserExited();
+                }
+                catch { }
+            }
+            return (true, $"Launched {Path.GetFileName(browser)} via ~/lsfg (2× Vulkan Frame Gen — auto-resets Off on close).");
         }
         catch (Exception ex)
         {
             return (false, $"Could not launch browser via ~/lsfg: {ex.Message}");
         }
+    }
+
+    public bool EnsureDefaultOffOnStartup()
+    {
+        var st = GetStatus();
+        if (!st.Installed || st.Multiplier <= 1 || st.ActiveInGame)
+            return false;
+        return ApplyPreset("off").Ok;
+    }
+
+    public bool HandleTrackedBrowserExited(bool forceForTest = false)
+    {
+        if (!_browserAutoOffArmed && !forceForTest) return false;
+        _browserAutoOffArmed = false;
+        if (!IsHookedInAnyRunningGame())
+        {
+            ApplyPreset("off");
+            BrowserLsfgAutoStopped?.Invoke();
+            return true;
+        }
+        return false;
     }
 
     public bool IsHookedInAnyRunningGame() => DetectHookedProcess().Hooked;

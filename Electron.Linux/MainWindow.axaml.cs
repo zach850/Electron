@@ -304,6 +304,11 @@ public partial class MainWindow : Window
         UpdatePcFanLabels();
         RefreshSilentCrashBanner();
         RefreshLinuxLsfgUi();
+        _app.Lsfg.BrowserLsfgAutoStopped += () => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshLinuxLsfgUi();
+            ShowToast("LSFG auto-reset to Off after closing cloud browser.");
+        });
 
         var pc = _app.PcFans.Config;
         SliderPcLow.Value = Math.Clamp(pc.FanLowPct, SliderPcLow.Minimum, SliderPcLow.Maximum);

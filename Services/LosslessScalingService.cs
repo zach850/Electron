@@ -60,6 +60,18 @@ public sealed class LosslessScalingService
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -477,10 +489,10 @@ public sealed class LosslessScalingService
         return pid switch
         {
             "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, stopWhenDisabled: true, label: "LSFG Off"),
-            "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
-            "crisp" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Crisp 2× (100% Flow · G-Sync)"),
-            "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
-            "adaptive" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Adaptive ({adaptiveTarget} FPS target)"),
+            "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
+            "crisp" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Crisp 2× (100% Flow · G-Sync)"),
+            "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
+            "adaptive" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Adaptive ({adaptiveTarget} FPS target)"),
             _ => (false, $"Unknown LSFG preset: {presetId}"),
         };
     }
@@ -592,6 +604,7 @@ public sealed class LosslessScalingService
         bool? gsyncSupport = null,
         bool? hdrSupport = null,
         bool? minimizeToTray = null,
+        bool? drawFps = null,
         bool reloadIfRunning = false,
         bool stopWhenDisabled = false,
         string? label = null)
@@ -617,14 +630,14 @@ public sealed class LosslessScalingService
             }
 
             string resolvedModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"), model);
-            ApplyFieldsToProfile(def, enabled, resolvedModel, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport);
+            ApplyFieldsToProfile(def, enabled, resolvedModel, mode, multiplier, adaptiveTargetFps, flowScale, performanceMode, gsyncSupport, hdrSupport, drawFps);
 
-            // Propagate global tuning knobs (Model, Flow, Perf, G-Sync, HDR) AND global On/Off state to existing
+            // Propagate global tuning knobs (Model, Flow, Perf, G-Sync, HDR, DrawFps) AND global On/Off state to existing
             // per-game AutoScale profiles:
             // - Global Off pauses AutoScale=false on all per-game profiles (preserving their per-game FrameGeneration/Multiplier
             //   so turning an active preset back ON seamlessly restores them without re-enabling games explicitly set to Off).
             // - Global On restores AutoScale=true on per-game profiles whose FrameGeneration != "Off".
-            bool hasGlobalKnob = enabled.HasValue || model != null || flowScale.HasValue || performanceMode.HasValue || gsyncSupport.HasValue || hdrSupport.HasValue;
+            bool hasGlobalKnob = enabled.HasValue || model != null || flowScale.HasValue || performanceMode.HasValue || gsyncSupport.HasValue || hdrSupport.HasValue || drawFps.HasValue;
             int customSynced = 0;
             if (hasGlobalKnob)
             {
@@ -655,7 +668,8 @@ public sealed class LosslessScalingService
                         flowScale: flowScale,
                         performanceMode: performanceMode,
                         gsyncSupport: gsyncSupport,
-                        hdrSupport: hdrSupport);
+                        hdrSupport: hdrSupport,
+                        drawFps: drawFps);
                     customSynced++;
                 }
             }
@@ -753,11 +767,9 @@ public sealed class LosslessScalingService
             SetElement(root, "MinimizeToTray", "true");
             SetElement(root, "CloseToTray", "true");
 
-            // Keep global Default enabled when user enables a game so Master Switch stays in sync
+            // Keep global Default FrameGeneration untouched (Off stays Off); only enable LSFG on this game's profile
             string defFg = ReadStr(def, "FrameGeneration", "Off");
             string activeModel = ResolvePreferredModel(defFg);
-            if (string.Equals(defFg, "Off", StringComparison.OrdinalIgnoreCase))
-                SetElement(def, "FrameGeneration", activeModel);
 
             var prof = existing ?? new XElement(def);
             if (existing == null)
@@ -791,7 +803,8 @@ public sealed class LosslessScalingService
                 flowScale: flowScale,
                 performanceMode: performanceMode,
                 gsyncSupport: true,
-                hdrSupport: null);
+                hdrSupport: null,
+                drawFps: false);
 
             SaveDocumentAtomically(doc);
 
@@ -971,27 +984,124 @@ public sealed class LosslessScalingService
     }
 
     /// <summary>
+    /// Decides when an active Scale (5s) session should automatically stop Lossless Scaling and reset global LSFG to Off:
+    /// - Immediately (after threshold) when the target window/process exits.
+    /// - When scaling a cloud-gaming browser tab (e.g. Amazon Luna) and the user closes/leaves the cloud tab.
+    /// </summary>
+    public static bool ShouldAutoStopScaleSession(
+        bool targetWindowAlive,
+        bool wasCloudBrowser,
+        bool stillCloudGamingTab,
+        int consecutiveIdleTicks,
+        int idleThresholdTicks = 3)
+    {
+        if (!targetWindowAlive) return true;
+        if (wasCloudBrowser && !stillCloudGamingTab && consecutiveIdleTicks >= idleThresholdTicks) return true;
+        return false;
+    }
+
+    public static bool IsScaleTargetWindowAlive(IntPtr hWnd, uint pid)
+    {
+        if (pid > 4 && !GameOptimizerService.IsProcessAlive((int)pid))
+            return false;
+        if (hWnd != IntPtr.Zero && !IsWindow(hWnd))
+            return false;
+        return hWnd != IntPtr.Zero || pid > 4;
+    }
+
+    public static bool IsScaleTargetStillCloudGaming(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero || !IsWindow(hWnd) || !IsWindowVisible(hWnd) || IsIconic(hWnd))
+            return false;
+        var sb = new System.Text.StringBuilder(256);
+        int len = GetWindowTextW(hWnd, sb, sb.Capacity);
+        return len > 0 && FpsMonitorService.IsCloudGamingWindowTitle(sb.ToString(0, len));
+    }
+
+    /// <summary>
+    /// Ensures global Default LSFG always starts Off when Electron launches (preserving all per-game AutoScale profiles).
+    /// Also ensures Lossless Scaling's built-in DrawFps is Off so there is no duplicate FPS overlay.
+    /// </summary>
+    public bool EnsureDefaultOffOnStartup()
+    {
+        if (!File.Exists(_settingsXmlPath)) return false;
+        var st = GetStatus();
+        if (!st.Installed) return false;
+        if (st.Enabled)
+        {
+            StopActiveSessionAndResetGlobal("startup default off");
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Stops Lossless Scaling immediately and resets ONLY the Default profile's FrameGeneration back to Off
+    /// (preserving all per-game AutoScale profiles intact for future game launches).
+    /// </summary>
+    public (bool Ok, string Message) StopActiveSessionAndResetGlobal(string? reason = null)
+    {
+        try
+        {
+            if (!_isXmlOverride && IsProcessRunning())
+                KillRunningInstances();
+
+            if (File.Exists(_settingsXmlPath))
+            {
+                var doc = LoadOrCreateDocument();
+                var def = doc.Root?.Element("GameProfiles")?.Elements("Profile")
+                    .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+                if (def != null)
+                {
+                    bool changed = false;
+                    if (!string.Equals(ReadStr(def, "FrameGeneration", "Off"), "Off", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetElement(def, "FrameGeneration", "Off");
+                        changed = true;
+                    }
+                    if (ReadBool(def, "DrawFps", false))
+                    {
+                        SetElement(def, "DrawFps", "false");
+                        changed = true;
+                    }
+                    if (changed)
+                        SaveDocumentAtomically(doc);
+                }
+            }
+            string note = string.IsNullOrWhiteSpace(reason) ? "LSFG closed & reset to Off." : $"LSFG auto-closed ({reason}).";
+            return (true, note);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not stop LSFG session: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Triggers Lossless Scaling's configured global scale hotkey on the currently focused window
     /// (e.g. Amazon Luna in Brave/Chrome, emulators, or non-Steam games) via Win32 SendInput.
     /// Refuses to trigger if Electron itself still has focus.
     /// </summary>
-    public (bool Ok, string Message) TriggerScaleHotkey()
+    public (bool Ok, string Message, IntPtr TargetHwnd, uint TargetPid, bool TargetIsCloudBrowser) TriggerScaleHotkey()
     {
         if (!IsProcessRunning())
-            return (false, "Lossless Scaling is not running in the tray.");
+            return (false, "Lossless Scaling is not running in the tray.", IntPtr.Zero, 0, false);
 
         IntPtr fg = GetForegroundWindow();
+        uint fgPid = 0;
+        bool isCloudBrowser = false;
         if (fg != IntPtr.Zero)
         {
-            GetWindowThreadProcessId(fg, out uint fgPid);
+            GetWindowThreadProcessId(fg, out fgPid);
             if (fgPid == (uint)Environment.ProcessId)
-                return (false, "Click your browser or game window during the 5s countdown so Electron doesn't scale itself.");
+                return (false, "Click your browser or game window during the 5s countdown so Electron doesn't scale itself.", IntPtr.Zero, 0, false);
+            isCloudBrowser = IsScaleTargetStillCloudGaming(fg);
         }
 
         var (key, mods, label) = ReadConfiguredHotkey();
         var (modVks, keyVk) = ParseHotkeyToVirtualKeys(key, mods);
         if (keyVk == 0)
-            return (false, $"Unsupported Lossless Scaling hotkey '{label}' — press it manually in your game/browser.");
+            return (false, $"Unsupported Lossless Scaling hotkey '{label}' — press it manually in your game/browser.", fg, fgPid, isCloudBrowser);
 
         try
         {
@@ -1030,11 +1140,11 @@ public sealed class LosslessScalingService
                 SendInput((uint)upMods.Length, upMods, cb);
             }
 
-            return (true, $"Triggered Lossless Scaling ({label}) on active window.");
+            return (true, $"Triggered Lossless Scaling ({label}) — will auto-close when you leave the game.", fg, fgPid, isCloudBrowser);
         }
         catch (Exception ex)
         {
-            return (false, $"Could not send Lossless Scaling hotkey ({label}): {ex.Message}");
+            return (false, $"Could not send Lossless Scaling hotkey ({label}): {ex.Message}", fg, fgPid, isCloudBrowser);
         }
     }
 
@@ -1133,7 +1243,8 @@ public sealed class LosslessScalingService
         int? flowScale,
         bool? performanceMode,
         bool? gsyncSupport,
-        bool? hdrSupport)
+        bool? hdrSupport,
+        bool? drawFps = null)
     {
         if (enabled.HasValue)
         {
@@ -1158,6 +1269,8 @@ public sealed class LosslessScalingService
             SetElement(prof, "GsyncSupport", gsyncSupport.Value ? "true" : "false");
         if (hdrSupport.HasValue)
             SetElement(prof, "HdrSupport", hdrSupport.Value ? "true" : "false");
+        if (drawFps.HasValue)
+            SetElement(prof, "DrawFps", drawFps.Value ? "true" : "false");
     }
 
     private void SaveDocumentAtomically(XDocument doc)

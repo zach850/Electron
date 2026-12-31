@@ -534,13 +534,10 @@ public sealed class FocusModeService : IDisposable
             _savedFpsCap = 0;
         }
 
-        if (_autoLaunchedLsfg)
+        if (_autoLaunchedLsfg || (_losslessScaling != null && LosslessScalingService.IsProcessRunning()))
         {
-            if (_losslessScaling != null && !_losslessScaling.GetStatus().Enabled)
-            {
-                _losslessScaling.StopRunningInstances();
-                _lastActions.Add("LSFG Tray → Stopped");
-            }
+            _losslessScaling?.StopActiveSessionAndResetGlobal("game exited");
+            _lastActions.Add("LSFG → Closed");
             _autoLaunchedLsfg = false;
         }
 

@@ -68,6 +68,9 @@ public partial class App : Application
         if (savedPc.Enabled && LinuxEnvironment.IsRoot())
             PcFans.SetEnabled(true);
 
+        // Always start with global lsfg-vk Off unless already actively hooked into a running game
+        try { Lsfg?.EnsureDefaultOffOnStartup(); } catch { }
+
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var win = new MainWindow(this);

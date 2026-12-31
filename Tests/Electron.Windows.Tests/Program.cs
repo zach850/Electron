@@ -1114,6 +1114,38 @@ try
            lsSvc.UpdateDefaultProfile(performanceMode: true).Ok && lsSvc.GetStatus().PerformanceMode && !lsSvc.GetStatus().Enabled,
         "Perf Mode toggles cleanly on/off without turning global LSFG on");
 
+    // Default Lossless Scaling's built-in DrawFps OFF when Electron applies LSFG (avoid duplicate FPS counter)
+    var drawTestGame = lsSvc.SyncPerGameProfile("LunaTest", @"C:\Games\Luna\luna.exe", "2x", monitorHz: 144);
+    var drawDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var lunaProf = drawDoc.Root!.Element("GameProfiles")!.Elements("Profile").FirstOrDefault(p => p.Element("Title")?.Value == "LunaTest");
+    var defAfterGame = drawDoc.Root!.Element("GameProfiles")!.Elements("Profile").FirstOrDefault(p => p.Element("Title")?.Value == "Default");
+    Assert(drawTestGame.Ok && lunaProf?.Element("DrawFps")?.Value == "false" &&
+           defAfterGame?.Element("FrameGeneration")?.Value == "Off",
+        "SyncPerGameProfile defaults Lossless Scaling DrawFps=false and keeps Default FrameGeneration=Off");
+
+    lsSvc.ApplyPreset("smooth", monitorHz: 144);
+    Assert(File.ReadAllText(lsXml).Contains("<DrawFps>false</DrawFps>") && !File.ReadAllText(lsXml).Contains("<DrawFps>true</DrawFps>"),
+        "ApplyPreset defaults Lossless Scaling DrawFps=false so Electron's HUD is the single FPS readout");
+
+    // Auto-close LSFG session resets ONLY Default FrameGeneration=Off while preserving per-game AutoScale profiles
+    Assert(LosslessScalingService.ShouldAutoStopScaleSession(targetWindowAlive: false, wasCloudBrowser: false, stillCloudGamingTab: false, consecutiveIdleTicks: 0) &&
+           LosslessScalingService.ShouldAutoStopScaleSession(targetWindowAlive: true, wasCloudBrowser: true, stillCloudGamingTab: false, consecutiveIdleTicks: 4, idleThresholdTicks: 4) &&
+           !LosslessScalingService.ShouldAutoStopScaleSession(targetWindowAlive: true, wasCloudBrowser: true, stillCloudGamingTab: false, consecutiveIdleTicks: 2, idleThresholdTicks: 4) &&
+           !LosslessScalingService.ShouldAutoStopScaleSession(targetWindowAlive: true, wasCloudBrowser: true, stillCloudGamingTab: true, consecutiveIdleTicks: 0),
+        "ShouldAutoStopScaleSession triggers cleanly on window exit or sustained exit from cloud-gaming tab");
+
+    var autoStopRes = lsSvc.StopActiveSessionAndResetGlobal("left cloud game");
+    var afterStopDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    var defAfterStop = afterStopDoc.Root!.Element("GameProfiles")!.Elements("Profile").FirstOrDefault(p => p.Element("Title")?.Value == "Default");
+    var lunaAfterStop = afterStopDoc.Root!.Element("GameProfiles")!.Elements("Profile").FirstOrDefault(p => p.Element("Title")?.Value == "LunaTest");
+    Assert(autoStopRes.Ok && defAfterStop?.Element("FrameGeneration")?.Value == "Off" &&
+           lunaAfterStop?.Element("AutoScale")?.Value == "true" && lunaAfterStop?.Element("FrameGeneration")?.Value != "Off",
+        "StopActiveSessionAndResetGlobal resets Default to Off while preserving per-game AutoScale profiles");
+
+    lsSvc.ApplyPreset("smooth", monitorHz: 144);
+    Assert(lsSvc.GetStatus().Enabled && lsSvc.EnsureDefaultOffOnStartup() && !lsSvc.GetStatus().Enabled && !lsSvc.EnsureDefaultOffOnStartup(),
+        "EnsureDefaultOffOnStartup resets stale global LSFG back to Off on launch while preserving per-game profiles");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }

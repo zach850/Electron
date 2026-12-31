@@ -114,8 +114,14 @@ public partial class MainWindow : Window
                 _lastActiveGameKey = BuildActiveGameKey();
                 RenderGamesList();
                 RenderProfileDiffCard(force: true);
+                RefreshWinLsfgUi();
             }
         });
+        _app.LsfgAutoStopped += () =>
+        {
+            RefreshWinLsfgUi();
+            ShowToast("LSFG auto-closed after leaving the game.");
+        };
         _app.SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(RenderSessionHistory);
         _app.ProfileDiff.DiffUpdated += () =>
         {
@@ -528,6 +534,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         bool wantOn = ChkWinLsfgEnabled.IsChecked == true;
+        if (!wantOn) _app.ClearLsfgScaleSession();
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         var res = await Task.Run(() =>
@@ -672,6 +679,8 @@ public partial class MainWindow : Window
 
             BtnWinLsfgScale.Content = "Scaling…";
             var trig = await Task.Run(() => _app.LosslessScaling.TriggerScaleHotkey());
+            if (trig.Ok)
+                _app.RegisterLsfgScaleSession(trig.TargetHwnd, trig.TargetPid, trig.TargetIsCloudBrowser);
             ShowToast(trig.Message, !trig.Ok);
             RefreshWinLsfgUi();
         }

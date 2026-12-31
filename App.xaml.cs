@@ -176,6 +176,8 @@ public partial class App : System.Windows.Application
         GameOptimizer = new GameOptimizerService();
         NvidiaDrs = new NvidiaDrsService();
         LosslessScaling = new LosslessScalingService();
+        // Always start with global Default LSFG Off (per-game AutoScale profiles stay intact)
+        try { LosslessScaling.EnsureDefaultOffOnStartup(); } catch { }
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         ProfileDiff = new ProfileDiffService(Store.DataDirectory);
@@ -342,13 +344,75 @@ public partial class App : System.Windows.Application
         }, token);
     }
 
+    private bool _lsfgAutoStopArmed;
+    private IntPtr _lsfgTargetHwnd;
+    private uint _lsfgTargetPid;
+    private bool _lsfgTargetWasCloud;
+    private DateTime _lsfgWatchStartedUtc = DateTime.MinValue;
+    private int _lsfgTargetIdleTicks;
+
+    public bool HasActiveLsfgScaleWatch => _lsfgAutoStopArmed;
+
+    public event Action? LsfgAutoStopped;
+
+    public void RegisterLsfgScaleSession(IntPtr targetHwnd, uint targetPid, bool wasCloudBrowser)
+    {
+        _lsfgTargetHwnd = targetHwnd;
+        _lsfgTargetPid = targetPid;
+        _lsfgTargetWasCloud = wasCloudBrowser;
+        _lsfgWatchStartedUtc = DateTime.UtcNow;
+        _lsfgTargetIdleTicks = 0;
+        _lsfgAutoStopArmed = targetHwnd != IntPtr.Zero || targetPid > 4;
+    }
+
+    public void ClearLsfgScaleSession()
+    {
+        _lsfgAutoStopArmed = false;
+        _lsfgTargetHwnd = IntPtr.Zero;
+        _lsfgTargetPid = 0;
+        _lsfgTargetWasCloud = false;
+        _lsfgTargetIdleTicks = 0;
+    }
+
+    private void TickLsfgScaleAutoStop()
+    {
+        if (!_lsfgAutoStopArmed) return;
+        if (!LosslessScalingService.IsProcessRunning())
+        {
+            ClearLsfgScaleSession();
+            return;
+        }
+        if ((DateTime.UtcNow - _lsfgWatchStartedUtc).TotalSeconds < 6.0)
+            return;
+
+        bool alive = LosslessScalingService.IsScaleTargetWindowAlive(_lsfgTargetHwnd, _lsfgTargetPid);
+        bool stillCloud = _lsfgTargetWasCloud && alive && LosslessScalingService.IsScaleTargetStillCloudGaming(_lsfgTargetHwnd);
+        if (_lsfgTargetWasCloud && alive && !stillCloud)
+            _lsfgTargetIdleTicks++;
+        else
+            _lsfgTargetIdleTicks = 0;
+
+        if (LosslessScalingService.ShouldAutoStopScaleSession(alive, _lsfgTargetWasCloud, stillCloud, _lsfgTargetIdleTicks, idleThresholdTicks: 4))
+        {
+            string reason = !alive ? "window closed" : "left cloud game";
+            ClearLsfgScaleSession();
+            Task.Run(() =>
+            {
+                LosslessScaling.StopActiveSessionAndResetGlobal(reason);
+                Dispatcher.BeginInvoke(() => LsfgAutoStopped?.Invoke());
+            });
+        }
+    }
+
     private void PollTelemetryTick(bool forceGameDetect = false)
     {
         bool anyUiVisible = (MainWin.IsVisible && MainWin.WindowState != WindowState.Minimized)
                             || CornerHud.IsVisible
                             || FullOverlay.IsVisible;
 
-        if (!forceGameDetect && !anyUiVisible && !SessionLogger.IsRecording)
+        TickLsfgScaleAutoStop();
+
+        if (!forceGameDetect && !anyUiVisible && !SessionLogger.IsRecording && !_lsfgAutoStopArmed)
         {
             // Zero-waste tray mode: only touch NVML/SuperIO every 3s if a custom GPU or PC fan curve is actively driving fans
             if (!Nvml.FanCurve.Enabled && !PcFans.Config.Enabled) return;
@@ -838,6 +902,17 @@ public partial class App : System.Windows.Application
         FocusMode?.Dispose();
         FpsMonitor?.Dispose();
         PcFans?.Dispose();
+
+        // Always reset global Default LSFG to Off on exit so next launch starts clean
+        try
+        {
+            if (_lsfgAutoStopArmed || (LosslessScaling != null && LosslessScaling.GetStatus().Enabled))
+            {
+                ClearLsfgScaleSession();
+                LosslessScaling?.StopActiveSessionAndResetGlobal("electron exited");
+            }
+        }
+        catch { }
 
         // Clean hardware restore on graceful exit when Startup Auto-Apply is off so no stale GPU lock lingers!
         try

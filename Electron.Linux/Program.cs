@@ -991,6 +991,17 @@ internal sealed class Program
                    ffArgs.Length == 0,
                 "LinuxLsfgService discovers installed browser & builds Vulkan lsfg-vk launch args cleanly");
 
+            // Linux browser LSFG auto-reset back to Off (1x) on exit when no other game is hooked
+            string emptyProc = Path.Combine(tmp, "empty_proc_autostop");
+            Directory.CreateDirectory(emptyProc);
+            var lxAutoStop = new LinuxLsfgService(userHomeOverride: tmp, confPathOverride: Path.Combine(tmp, "lsfg_autostop.toml"), procRootOverride: emptyProc, libDirsOverride: new[] { tmp });
+            lxAutoStop.ApplyPreset("smooth");
+            Assert(lxAutoStop.GetStatus().Multiplier == 2 && lxAutoStop.HandleTrackedBrowserExited(forceForTest: true) && lxAutoStop.GetStatus().Multiplier == 1,
+                "LinuxLsfgService auto-resets global lsfg-vk back to Off (1x) when cloud browser exits");
+            lxAutoStop.ApplyPreset("smooth");
+            Assert(lxAutoStop.GetStatus().Multiplier == 2 && lxAutoStop.EnsureDefaultOffOnStartup() && lxAutoStop.GetStatus().Multiplier == 1,
+                "LinuxLsfgService.EnsureDefaultOffOnStartup resets idle global lsfg-vk back to Off (1x) on launch");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }
