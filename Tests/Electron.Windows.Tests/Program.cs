@@ -1000,7 +1000,7 @@ try
            explicitOffAfter?.Element("AutoScale")?.Value == "false" && explicitOffAfter?.Element("FrameGeneration")?.Value == "Off",
         "Global preset restores AutoScale=true on active games while keeping explicitly-Off games disabled");
 
-    // 15. VRAM GUARD (iGPU OFFLOAD + LIVE PCIe SPILLOVER) & NVIDIA 10 GB SHADER CACHE (v2.2.0)
+    // 15. VRAM GUARD (LIVE PCIe SPILLOVER & HOGS) & NVIDIA 10 GB SHADER CACHE (v2.2.0 / v2.2.7)
     Assert(NvidiaDrsService.FormatShaderCacheLabel(0) == "Default (4 GB)" &&
            NvidiaDrsService.FormatShaderCacheLabel(NvidiaDrsService.SHADER_CACHE_10GB_MB) == "10 GB" &&
            NvidiaDrsService.FormatShaderCacheLabel(NvidiaDrsService.SHADER_CACHE_UNLIMITED) == "Unlimited" &&
@@ -1008,15 +1008,6 @@ try
            NvidiaDrsService.IsLargeShaderCache(NvidiaDrsService.SHADER_CACHE_10GB_MB) &&
            NvidiaDrsService.IsLargeShaderCache(NvidiaDrsService.SHADER_CACHE_UNLIMITED),
         "NvidiaDrsService shader cache size helpers classify Default (4 GB), 10 GB & Unlimited accurately");
-
-    var dual = VramGuardService.ClassifyDualGpu(new[] { "Intel(R) UHD Graphics 630", "NVIDIA GeForce RTX 3070" });
-    var single = VramGuardService.ClassifyDualGpu(new[] { "NVIDIA GeForce RTX 3070", "Microsoft Basic Display Adapter" });
-    Assert(dual.HasDualGpu && dual.IgpuName.Contains("UHD") && dual.DgpuName.Contains("3070") && !single.HasDualGpu,
-        "VramGuardService accurately detects dual-GPU (iGPU + dGPU) topology and ignores virtual adapters");
-
-    string prefTok = VramGuardService.SetGpuPreferenceToken("SwapEffectUpgradeEnable=1;", 1);
-    Assert(VramGuardService.HasPowerSavingPreference(prefTok) && prefTok.Contains("SwapEffectUpgradeEnable=1"),
-        $"VramGuardService preserves existing DirectX tokens while setting GpuPreference=1 ({prefTok})");
 
     var vramAgg = VramGuardService.AggregateSamples(new[]
     {
@@ -1047,8 +1038,8 @@ try
 
     var cleanAudit = healthSvc.RunAudit(liveTelemetry: new TelemetrySnapshot { TempC = 54, HotspotTempC = 66, GpuLoadPercent = 50, VramUsedMb = 4000, VramTotalMb = 8192 });
     Assert(!cleanAudit.Items.Any(i => i.Id is "mouse-accel" or "hvci" or "shader-cache" or "igpu-offload" or "vram-spillover") &&
-           cleanAudit.Items.Any(i => i.Id == "vram-guard"),
-        "System Health omits placebo/gimmick checks (mouse-accel, hvci, delete-shader-cache) and unifies VRAM & iGPU offload into vram-guard");
+           cleanAudit.Items.Any(i => i.Id == "vram-guard" && !i.CanAutoFix),
+        "System Health keeps vram-guard strictly read-only (no iGPU offload auto-fix) and omits placebo checks");
 
     // 16. CLOUD GAMING / BROWSER LSFG DETECTION & STRAY BACKGROUND APP FILTERING (v2.2.5)
     Assert(FpsMonitorService.IsIgnoredDesktopApp("iCloudHome.exe") &&

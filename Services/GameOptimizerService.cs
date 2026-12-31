@@ -288,7 +288,7 @@ public sealed class GameOptimizerService
             badge = "VRAM SPILLOVER";
             severity = "critical";
             string hogNote = !string.IsNullOrEmpty(t.TopBackgroundVramHogs) ? $" (Bg: {t.TopBackgroundVramHogs})" : "";
-            diagnosis = $"Spilling {t.ActiveGameVramSpilloverMb} MB to system RAM{hogNote} — drop Textures 1 step or offload desktop apps to iGPU.";
+            diagnosis = $"Spilling {t.ActiveGameVramSpilloverMb} MB to system RAM{hogNote} — drop Textures 1 step or close heavy background apps.";
         }
         else if (t.IsLsfgActive && vramPct >= 92)
         {

@@ -1438,7 +1438,7 @@ public sealed class NvmlService : IDisposable
                 Severity = "critical",
                 Title = $"PCIe VRAM Spillover ({t.ActiveGameVramSpilloverMb} MB in System RAM)",
                 Detail = $"Your game is overflowing {t.ActiveGameVramSpilloverMb} MB across PCIe into slow system RAM, causing frame spikes.{hogSuffix}",
-                Action = "Drop Textures 1 notch or run System Health → iGPU VRAM Offload to reclaim desktop VRAM.",
+                Action = "Drop Textures 1 notch or close heavy background apps (browsers, Discord) while gaming.",
             });
         }
 

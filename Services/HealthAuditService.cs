@@ -592,51 +592,38 @@ public sealed class HealthAuditService
             });
         }
 
-        // Unified VRAM Headroom & iGPU Offload Check (live PCIe spillover + dual-GPU background app offload)
+        // Live VRAM Spillover & Background Hogs Check (read-only telemetry; never alters Windows GPU preferences)
         var vramSnap = _vramGuard.SampleVramUsage();
         if (vramSnap.Sampled)
         {
             bool is8GbTier = liveTelemetry is { VramTotalMb: > 0 and <= 8500 };
             bool spilloverWarn = vramSnap.ActiveGameSharedSpilloverMb >= 300;
             bool bgWarn = vramSnap.TotalBackgroundDedicatedMb >= (is8GbTier ? 450 : 800);
-            bool hasUnloadedDual = vramSnap.HasDualGpu && vramSnap.EligibleAppCount > 0 && vramSnap.OffloadedAppCount < vramSnap.EligibleAppCount;
-            bool dualOffloadWarn = hasUnloadedDual && (is8GbTier || vramSnap.TotalBackgroundDedicatedMb >= 350);
             string hogList = vramSnap.TopBackgroundHogs.Count > 0
                 ? string.Join(", ", vramSnap.TopBackgroundHogs.Select(h => $"{h.Name} {h.DedicatedMb} MB"))
                 : "None";
 
-            string vramStatus = (spilloverWarn || bgWarn || dualOffloadWarn) ? "warn" : "optimal";
-            string offloadTag = vramSnap.HasDualGpu && vramSnap.EligibleAppCount > 0
-                ? $" · {vramSnap.OffloadedAppCount}/{vramSnap.EligibleAppCount} apps on {vramSnap.IgpuName}"
-                : "";
+            string vramStatus = (spilloverWarn || bgWarn) ? "warn" : "optimal";
             string curVramVal = spilloverWarn
                 ? $"{vramSnap.ActiveGameName}: {vramSnap.ActiveGameSharedSpilloverMb} MB RAM spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
-                : (dualOffloadWarn
-                    ? $"{vramSnap.OffloadedAppCount}/{vramSnap.EligibleAppCount} desktop apps on {vramSnap.IgpuName} · Bg {vramSnap.TotalBackgroundDedicatedMb} MB"
-                    : $"0 MB spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB{offloadTag}");
+                : $"0 MB spillover · Bg {vramSnap.TotalBackgroundDedicatedMb} MB";
             string impactText = spilloverWarn
                 ? $"{vramSnap.ActiveGameName} is overflowing {vramSnap.ActiveGameSharedSpilloverMb} MB over PCIe into system RAM (causes frame spikes). Top desktop hogs: {hogList}."
-                : (dualOffloadWarn
-                    ? $"Route Brave/Chrome/Edge, WebView2, Discord, VS Code & Steam UI to {vramSnap.IgpuName} to reclaim ~500 MB–1.2 GB of {vramSnap.DgpuName} VRAM."
-                    : (bgWarn
-                        ? $"Background apps ({hogList}) are holding {vramSnap.TotalBackgroundDedicatedMb} MB of VRAM."
-                        : $"Zero PCIe RAM spillover detected{(vramSnap.HasDualGpu && !hasUnloadedDual ? $" — desktop apps routed to {vramSnap.IgpuName}." : ".")}"));
-            string fixGuide = hasUnloadedDual
-                ? $"Click Fix to route desktop apps to {vramSnap.IgpuName} (restart open apps once), or drop in-game Textures 1 notch."
-                : (vramSnap.HasDualGpu
-                    ? $"Desktop apps are configured for {vramSnap.IgpuName} — restart already-open apps ({hogList}) once or drop in-game Textures 1 notch."
-                    : $"Drop in-game Textures 1 notch or close heavy background apps ({hogList}) while gaming.");
+                : (bgWarn
+                    ? $"Background apps ({hogList}) are holding {vramSnap.TotalBackgroundDedicatedMb} MB of VRAM."
+                    : "Zero PCIe RAM spillover detected.");
+            string fixGuide = $"Drop in-game Textures 1 notch or close heavy background apps ({hogList}) while gaming.";
             items.Add(new HealthCheckItem
             {
                 Id = "vram-guard",
-                Title = vramSnap.HasDualGpu ? "VRAM Headroom & iGPU Offload" : "Live VRAM Spillover & Background Hogs",
+                Title = "Live VRAM Spillover & Background Hogs",
                 Category = "Performance",
                 Status = vramStatus,
                 CurrentValue = curVramVal,
-                RecommendedValue = vramSnap.HasDualGpu ? $"0 MB spillover · Desktop apps on {vramSnap.IgpuName}" : "0 MB PCIe spillover · <400 MB background VRAM",
+                RecommendedValue = "0 MB PCIe spillover · <400 MB background VRAM",
                 Impact = impactText,
                 TransparencyNote = fixGuide,
-                CanAutoFix = hasUnloadedDual,
+                CanAutoFix = false,
                 RequiresRestart = false,
             });
         }
@@ -720,7 +707,7 @@ public sealed class HealthAuditService
         return new HealthAuditReport
         {
             Score = score,
-            HasSnapshot = File.Exists(_snapshotPath) || _vramGuard.HasOffloadBackup,
+            HasSnapshot = File.Exists(_snapshotPath),
             SnapshotDate = snapDate,
             ShaderCacheMb = 0,
             Pillars = pillars,
@@ -1050,12 +1037,6 @@ public sealed class HealthAuditService
                     var (deleted, freedMb) = CleanShaderCaches();
                     return (true, $"Cleaned {deleted} stale shader cache files ({freedMb} MB freed).");
 
-                case "igpu-offload":
-                case "vram-spillover":
-                case "vram-guard":
-                    var off = _vramGuard.ApplyIgpuOffload();
-                    return (off.Ok, off.Message);
-
                 default:
                     return (false, $"Unknown health item: {id}");
             }
@@ -1126,9 +1107,6 @@ public sealed class HealthAuditService
                 using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", writable: true);
                 key?.DeleteValue("DirectXUserGlobalSettings", throwOnMissingValue: false);
             }
-
-            if (_vramGuard.HasOffloadBackup)
-                _vramGuard.RevertIgpuOffload();
 
             return (true, $"Reverted all settings to original snapshot ({snap.SavedAt}).");
         }

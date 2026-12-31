@@ -930,7 +930,7 @@ internal sealed class Program
                    ElectronLinux.Windows.LinuxMiniHudWindow.FormatLsfgBadge(true, 1, 98, 95) == "",
                 "LinuxMiniHudWindow formats live LSFG badge and >=96% GPU / >=92% VRAM spillover warnings accurately");
 
-            // Linux VRAM Guard: 10 GB shader cache, dual-GPU DRM offload, and /proc/<pid>/fdinfo VRAM+GTT parsing (v2.2.0)
+            // Linux VRAM Guard: 10 GB shader cache and /proc/<pid>/fdinfo VRAM+GTT spillover parsing (v2.2.0 / v2.2.7)
             string vgEnvDir = Path.Combine(tmp, "vg_env");
             string vgProc = Path.Combine(tmp, "vg_proc");
             string vgBraveFd = Path.Combine(vgProc, "4100", "fdinfo");
@@ -943,14 +943,12 @@ internal sealed class Program
             File.WriteAllText(Path.Combine(vgGameFd, "18"), "drm-driver:\tamdgpu\ndrm-memory-vram:\t6400 MiB\ndrm-memory-gtt:\t950 MiB\n");
             var lxVramGuard = new LinuxVramGuardService(envDirOverride: vgEnvDir, drmRootOverride: drmRoot, procRootOverride: vgProc);
             var vgSnap = lxVramGuard.Sample();
-            Assert(vgSnap.HasDualGpu && vgSnap.TotalBackgroundVramMb == 512 &&
+            Assert(vgSnap.TotalBackgroundVramMb == 512 &&
                    vgSnap.TopBackgroundHogs.Count == 1 && vgSnap.TopBackgroundHogs[0].Name == "brave" &&
                    vgSnap.ActiveGameVramMb == 6400 && vgSnap.ActiveGameGttSpilloverMb == 950,
-                $"LinuxVramGuardService detects dual-GPU DRM, desktop VRAM hogs ({vgSnap.TotalBackgroundVramMb} MB) & game GTT spillover ({vgSnap.ActiveGameGttSpilloverMb} MB)");
-            Assert(lxVramGuard.EnableLargeShaderCache().Ok && lxVramGuard.IsLargeShaderCacheEnabled() &&
-                   lxVramGuard.EnableIgpuOffload().Ok && lxVramGuard.IsIgpuOffloadEnabled() &&
-                   lxVramGuard.RevertIgpuOffload().Ok && !lxVramGuard.IsIgpuOffloadEnabled(),
-                "LinuxVramGuardService writes 10 GB Mesa/NVIDIA shader cache & reversible iGPU offload drop-ins cleanly");
+                $"LinuxVramGuardService detects desktop VRAM hogs ({vgSnap.TotalBackgroundVramMb} MB) & game GTT spillover ({vgSnap.ActiveGameGttSpilloverMb} MB)");
+            Assert(lxVramGuard.EnableLargeShaderCache().Ok && lxVramGuard.IsLargeShaderCacheEnabled(),
+                "LinuxVramGuardService writes 10 GB Mesa/NVIDIA shader cache drop-in cleanly");
 
             // Linux Browser/Cloud LSFG hooked process detection & zombie skip (v2.2.5 parity)
             string browserProcRoot = Path.Combine(tmp, "lsfg_browser_proc");
