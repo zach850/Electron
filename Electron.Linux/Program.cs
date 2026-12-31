@@ -952,6 +952,25 @@ internal sealed class Program
                    lxVramGuard.RevertIgpuOffload().Ok && !lxVramGuard.IsIgpuOffloadEnabled(),
                 "LinuxVramGuardService writes 10 GB Mesa/NVIDIA shader cache & reversible iGPU offload drop-ins cleanly");
 
+            // Linux Browser/Cloud LSFG hooked process detection & zombie skip (v2.2.5 parity)
+            string browserProcRoot = Path.Combine(tmp, "lsfg_browser_proc");
+            string zombiePidDir = Path.Combine(browserProcRoot, "7100");
+            string chromePidDir = Path.Combine(browserProcRoot, "7200");
+            Directory.CreateDirectory(zombiePidDir);
+            Directory.CreateDirectory(chromePidDir);
+            File.WriteAllText(Path.Combine(zombiePidDir, "stat"), "7100 (oldgame) Z 1 7100 7100 0 -1\n");
+            File.WriteAllText(Path.Combine(zombiePidDir, "maps"), "7f0000000000-7f0000010000 r-xp 00000000 /usr/lib/liblsfg-vk-layer.so\n");
+            File.WriteAllText(Path.Combine(chromePidDir, "stat"), "7200 (chrome) S 1 7200 7200 0 -1\n");
+            File.WriteAllText(Path.Combine(chromePidDir, "comm"), "chrome\n");
+            File.WriteAllText(Path.Combine(chromePidDir, "maps"), "7f0000000000-7f0000010000 r-xp 00000000 /usr/lib/liblsfg-vk-layer.so\n");
+            var lxBrowserLsfg = new LinuxLsfgService(userHomeOverride: tmp, confPathOverride: Path.Combine(tmp, "lsfg_browser_conf.toml"), procRootOverride: browserProcRoot, libDirsOverride: new[] { tmp });
+            var hookedRes = lxBrowserLsfg.DetectHookedProcess();
+            Assert(LinuxLsfgService.IsBrowserProcess("chrome") &&
+                   LinuxLsfgService.IsBrowserProcess("chromium") &&
+                   !LinuxLsfgService.IsBrowserProcess("eldenring.exe") &&
+                   hookedRes.Hooked && hookedRes.ProcessName == "chrome" && hookedRes.IsBrowser,
+                "LinuxLsfgService skips zombie PIDs and detects active lsfg-vk browser/cloud-gaming sessions");
+
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;
         }

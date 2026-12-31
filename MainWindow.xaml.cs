@@ -402,7 +402,11 @@ public partial class MainWindow : Window
         BtnWinLsfgModel40.Visibility = st.SupportsLsfg4 ? Visibility.Visible : Visibility.Collapsed;
 
         var liveT = _app.LatestTelemetry;
-        bool lsfgLive = liveT.IsLsfgActive && liveT.FpsBaseCurrent > 0;
+        bool lsfgLive = liveT.IsLsfgActive && liveT.FpsCurrent > 0;
+        string lsfgFpsTxt = liveT.FpsBaseCurrent > 0
+            ? $"{liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS"
+            : $"{liveT.FpsCurrent:F0} FPS";
+        string lsfgSrcTag = FpsMonitorService.IsBrowserExe(liveT.ActivePresentProcess) ? " · Browser" : "";
         double liveVramPct = liveT.VramTotalMb > 0 ? (liveT.VramUsedMb * 100.0 / liveT.VramTotalMb) : 0;
         bool lsfgGpuStarved = lsfgLive && liveT.GpuLoadPercent >= 96;
         bool lsfgVramStarved = lsfgLive && liveVramPct >= 92;
@@ -410,14 +414,14 @@ public partial class MainWindow : Window
         if (lsfgGpuStarved || lsfgVramStarved)
         {
             string warnMetric = lsfgVramStarved ? $"VRAM {Math.Round(liveVramPct)}%" : $"GPU {liveT.GpuLoadPercent}%";
-            TxtWinLsfgStatus.Text = $"⚠ {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS · {warnMetric}";
+            TxtWinLsfgStatus.Text = $"⚠ {lsfgFpsTxt}{lsfgSrcTag} · {warnMetric}";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(39, 27, 9));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(217, 119, 6));
         }
         else if (lsfgLive)
         {
-            TxtWinLsfgStatus.Text = $"● {liveT.FpsBaseCurrent:F0}→{liveT.FpsCurrent:F0} FPS";
+            TxtWinLsfgStatus.Text = $"● {lsfgFpsTxt}{lsfgSrcTag}";
             TxtWinLsfgStatus.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
             BadgeWinLsfgStatus.Background = new SolidColorBrush(Color.FromRgb(11, 34, 29));
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(21, 94, 75));
@@ -1152,7 +1156,7 @@ public partial class MainWindow : Window
         string shortGpu = t.GpuName.Replace("NVIDIA GeForce ", "", StringComparison.OrdinalIgnoreCase);
         string fpsPillText = t.IsLsfgActive && t.FpsBaseCurrent > 0
             ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS (LSFG)"
-            : $"{t.FpsCurrent:F0} FPS";
+            : (t.IsLsfgActive ? $"{t.FpsCurrent:F0} FPS (LSFG)" : $"{t.FpsCurrent:F0} FPS");
         SetText(TopGpuPill, t.FpsCurrent > 0
             ? $"{fpsPillText} • {shortGpu} • {t.TempC}°C"
             : $"{shortGpu} • {t.TempC}°C");

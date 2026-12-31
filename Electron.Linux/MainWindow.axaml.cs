@@ -668,17 +668,18 @@ public partial class MainWindow : Window
             bool lsfgGpuStarved = st.ActiveInGame && st.Multiplier >= 2 && _latest.GpuLoadPercent >= 96;
             bool lsfgVramStarved = st.ActiveInGame && st.Multiplier >= 2 && vramPct >= 92;
 
+            string lsfgSrcTag = st.IsBrowserCloudSession ? " · Browser" : "";
             if (lsfgGpuStarved || lsfgVramStarved)
             {
                 string metric = lsfgVramStarved ? $"VRAM {Math.Round(vramPct)}%" : $"GPU {_latest.GpuLoadPercent}%";
-                TxtLinuxLsfgStatus.Text = $"⚠ LIVE · {st.Multiplier}× · {metric}";
+                TxtLinuxLsfgStatus.Text = $"⚠ LIVE · {st.Multiplier}×{lsfgSrcTag} · {metric}";
                 TxtLinuxLsfgStatus.Foreground = BrushHex("#FBBF24");
                 BadgeLinuxLsfgStatus.Background = BrushHex("#271B09");
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#D97706");
             }
             else if (st.ActiveInGame)
             {
-                TxtLinuxLsfgStatus.Text = $"● LIVE · {(st.Multiplier <= 1 ? "1×" : $"{st.Multiplier}×")}";
+                TxtLinuxLsfgStatus.Text = $"● LIVE · {(st.Multiplier <= 1 ? "1×" : $"{st.Multiplier}×")}{lsfgSrcTag}";
                 TxtLinuxLsfgStatus.Foreground = BrushHex("#34D399");
                 BadgeLinuxLsfgStatus.Background = BrushHex("#0B221D");
                 BadgeLinuxLsfgStatus.BorderBrush = BrushHex("#155E4B");

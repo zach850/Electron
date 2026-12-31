@@ -53,15 +53,23 @@ public sealed class GameOptimizerService
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "Electron", "explorer", "dwm", "chrome", "msedge", "msedgewebview2", "firefox", "brave", "opera", "opera_gx", "vivaldi", "zen", "waterfox",
-        "Discord", "Spotify", "Slack", "Teams", "ms-teams", "Telegram", "WhatsApp", "Signal",
+        "Discord", "Spotify", "SpotifyWebHelper", "Slack", "Teams", "ms-teams", "Telegram", "WhatsApp", "Signal",
+        "Notion", "Obsidian", "Figma", "Postman",
+        "iCloudHome", "iCloudServices", "iCloudDrive", "iCloudPhotos", "ApplePhotoStreams",
+        "OneDrive", "Dropbox", "GoogleDriveFS", "Creative Cloud", "CCXProcess", "AdobeIPCBroker",
         "steam", "steamwebhelper", "GameOverlayUI", "EpicGamesLauncher", "EpicWebHelper", "EALauncher", "EADesktop",
         "Battle.net", "RiotClientServices", "RiotClientUx", "XboxPcApp", "UbisoftConnect", "upc", "GalaxyClient", "Playnite.DesktopApp",
         "Code", "devenv", "Antigravity", "Cursor", "WindowsTerminal", "powershell", "pwsh",
         "SearchHost", "ShellExperienceHost", "StartMenuExperienceHost", "TextInputHost", "ShellHost", "LockApp", "Widgets", "PhoneExperienceHost", "CrossDeviceResume",
         "Taskmgr", "SystemSettings", "ApplicationFrameHost", "SnippingTool", "ScreenClippingHost",
+        "CalculatorApp", "Notepad", "mspaint", "Microsoft.Photos", "Photos", "WinStore.App", "YourPhone",
         "obs64", "NVIDIA Overlay", "NVIDIA App", "NVIDIA Share", "nvcontainer", "GameBar", "GameBarFTServer",
         "wallpaper32", "wallpaper64", "LosslessScaling", "Overwolf", "OverwolfBrowser", "Medal", "MedalEncoder",
-        "lghub", "lghub_system_tray", "SteelSeriesGG", "iCUE", "ArmouryCrate", "NZXT CAM",
+        "lghub", "lghub_system_tray", "LogiOptionsPlus", "logioptionsplus_agent",
+        "SteelSeriesGG", "iCUE", "ArmouryCrate", "NZXT CAM",
+        "RazerCentral", "Razer Synapse 3", "RazerAppEngine",
+        "StreamDeck", "ElgatoAudioControlServer", "ShareX",
+        "PowerToys", "PowerToys.FancyZones", "PowerToys.PowerLauncher", "PowerToys.Settings",
         "MSIAfterburner", "RTSS", "PresentMon", "CrashReportClient", "UnrealCEFSubProcess",
     };
 
@@ -287,14 +295,16 @@ public sealed class GameOptimizerService
             vramCapped = true;
             badge = "LSFG VRAM FULL";
             severity = "warn";
-            diagnosis = $"VRAM {vramGbUsed:F1}/{vramGbTotal:F0} GB during LSFG ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS) — drop Textures 1 step or use LSFG 3.1 Perf.";
+            string lsfgFpsDesc = t.FpsBaseCurrent > 0 ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0} FPS";
+            diagnosis = $"VRAM {vramGbUsed:F1}/{vramGbTotal:F0} GB during LSFG ({lsfgFpsDesc}) — drop Textures 1 step or use LSFG 3.1 Perf.";
         }
         else if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
         {
             gpuBound = true;
             badge = "LSFG STARVED";
             severity = "warn";
-            diagnosis = $"GPU at {t.GpuLoadPercent}% during LSFG ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS) — cap base FPS (45–60) or use LSFG 3.1 Perf.";
+            string lsfgFpsDesc = t.FpsBaseCurrent > 0 ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0} FPS";
+            diagnosis = $"GPU at {t.GpuLoadPercent}% during LSFG ({lsfgFpsDesc}) — cap base FPS (45–60) or use LSFG 3.1 Perf.";
         }
         else if (vramPct >= 88)
         {

@@ -179,6 +179,7 @@ public sealed class LinuxPerGameProfileService
     private static readonly string[] IgnoredCmdlineTokens =
     {
         "CrashReportClient", "UnrealCEFSubProcess", "steamwebhelper", "GameOverlayUI", "wineserver", "xdg-open",
+        "onedrive", "dropbox", "icloud", "nextcloud", "syncthing", "obsidian", "slack", "discord", "spotify",
     };
 
     /// <summary>

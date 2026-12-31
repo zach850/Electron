@@ -1444,21 +1444,23 @@ public sealed class NvmlService : IDisposable
 
         if (t.IsLsfgActive && vramPct >= 92)
         {
+            string lsfgFpsDesc = t.FpsBaseCurrent > 0 ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0} FPS";
             list.Add(new BottleneckDiagnostic
             {
                 Severity = "warn",
                 Title = $"LSFG VRAM Spillover ({t.VramUsedMb / 1024.0:F1} / {t.VramTotalMb / 1024.0:F0} GB)",
-                Detail = $"VRAM is saturated during Lossless Scaling ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS), spilling frame-gen buffers into system RAM.",
+                Detail = $"VRAM is saturated during Lossless Scaling ({lsfgFpsDesc}), spilling frame-gen buffers into system RAM.",
                 Action = "Drop Textures 1 notch or switch to LSFG 3.1 Performance Mode (~300 MB less VRAM).",
             });
         }
         else if (t.IsLsfgActive && t.GpuLoadPercent >= 96)
         {
+            string lsfgFpsDesc = t.FpsBaseCurrent > 0 ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0} FPS";
             list.Add(new BottleneckDiagnostic
             {
                 Severity = "warn",
                 Title = $"LSFG GPU Starvation (GPU {t.GpuLoadPercent}%)",
-                Detail = $"GPU is maxed out while Lossless Scaling is active ({t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS), starving frame pacing.",
+                Detail = $"GPU is maxed out while Lossless Scaling is active ({lsfgFpsDesc}), starving frame pacing.",
                 Action = "Cap base FPS (~45–60) so GPU sits at 75–85%, or switch to LSFG 3.1 Performance Mode.",
             });
         }

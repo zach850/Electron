@@ -286,19 +286,33 @@ public sealed class FpsMonitorService : IDisposable
 
     private const uint STILL_ACTIVE = 259;
 
+    private static readonly HashSet<string> BrowserApps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "zen.exe", "waterfox.exe",
+    };
+
     private static readonly HashSet<string> IgnoredDesktopApps = new(StringComparer.OrdinalIgnoreCase)
     {
         "dwm.exe", "Electron.exe", "explorer.exe", "SearchHost.exe", "ShellExperienceHost.exe",
         "StartMenuExperienceHost.exe", "TextInputHost.exe", "ShellHost.exe", "ApplicationFrameHost.exe",
         "SystemSettings.exe", "Taskmgr.exe", "CrossDeviceResume.exe", "LockApp.exe",
-        "SnippingTool.exe", "ScreenClippingHost.exe",
+        "SnippingTool.exe", "ScreenClippingHost.exe", "CalculatorApp.exe", "Notepad.exe", "mspaint.exe",
+        "Microsoft.Photos.exe", "Photos.exe", "WinStore.App.exe", "YourPhone.exe",
         "Code.exe", "devenv.exe", "Antigravity.exe", "Cursor.exe", "WindowsTerminal.exe", "powershell.exe", "pwsh.exe",
-        "Discord.exe", "Spotify.exe", "Slack.exe", "Teams.exe", "ms-teams.exe", "Telegram.exe", "WhatsApp.exe", "Signal.exe",
+        "Discord.exe", "Spotify.exe", "SpotifyWebHelper.exe", "Slack.exe", "Teams.exe", "ms-teams.exe", "Telegram.exe", "WhatsApp.exe", "Signal.exe",
+        "Notion.exe", "Obsidian.exe", "Figma.exe", "Postman.exe",
         "chrome.exe", "msedge.exe", "msedgewebview2.exe", "brave.exe", "firefox.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "zen.exe", "waterfox.exe",
+        "iCloudHome.exe", "iCloudServices.exe", "iCloudDrive.exe", "iCloudPhotos.exe", "ApplePhotoStreams.exe",
+        "OneDrive.exe", "Dropbox.exe", "GoogleDriveFS.exe",
+        "Creative Cloud.exe", "CCXProcess.exe", "AdobeIPCBroker.exe",
         "steam.exe", "steamwebhelper.exe", "GameOverlayUI.exe", "EpicGamesLauncher.exe", "EpicWebHelper.exe", "EALauncher.exe", "EADesktop.exe",
         "Battle.net.exe", "RiotClientUx.exe", "RiotClientServices.exe", "XboxPcApp.exe", "UbisoftConnect.exe", "upc.exe", "GalaxyClient.exe", "Playnite.DesktopApp.exe",
         "NVIDIA Overlay.exe", "NVIDIA App.exe", "NVIDIA Share.exe", "nvcontainer.exe", "GameBar.exe", "GameBarFTServer.exe",
-        "lghub.exe", "lghub_system_tray.exe", "SteelSeriesGG.exe", "iCUE.exe", "ArmouryCrate.exe", "NZXT CAM.exe",
+        "lghub.exe", "lghub_system_tray.exe", "LogiOptionsPlus.exe", "logioptionsplus_agent.exe",
+        "SteelSeriesGG.exe", "iCUE.exe", "ArmouryCrate.exe", "NZXT CAM.exe",
+        "RazerCentral.exe", "Razer Synapse 3.exe", "RazerAppEngine.exe",
+        "StreamDeck.exe", "ElgatoAudioControlServer.exe", "ShareX.exe",
+        "PowerToys.exe", "PowerToys.FancyZones.exe", "PowerToys.PowerLauncher.exe", "PowerToys.Settings.exe",
         "wallpaper32.exe", "wallpaper64.exe", "LosslessScaling.exe", "Overwolf.exe", "OverwolfBrowser.exe", "Medal.exe", "MedalEncoder.exe",
         "obs64.exe", "PDFMonitor.exe", "Widgets.exe", "PhoneExperienceHost.exe",
         "MSIAfterburner.exe", "RTSS.exe", "PresentMon.exe", "EncoderServer.exe",
@@ -308,18 +322,39 @@ public sealed class FpsMonitorService : IDisposable
     public static bool IsIgnoredDesktopApp(string? exeName) =>
         string.IsNullOrWhiteSpace(exeName) || IgnoredDesktopApps.Contains(exeName.Trim());
 
+    public static bool IsBrowserExe(string? exeName) =>
+        !string.IsNullOrWhiteSpace(exeName) && BrowserApps.Contains(exeName.Trim());
+
     public static bool IsLosslessScalingExe(string? exeName) =>
         !string.IsNullOrWhiteSpace(exeName) &&
         exeName.Trim().Equals("LosslessScaling.exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Rejects sporadic 1-9 FPS redraws from unrecognized desktop utilities when no known game is active,
+    /// while still tracking known/preferred games even during low-FPS loading screens.
+    /// </summary>
+    public static bool ShouldAcceptProcessSample(bool isPreferred, int recentFramesIn2s, double fps) =>
+        isPreferred
+            ? recentFramesIn2s >= 3 && fps >= 1.0
+            : recentFramesIn2s >= 16 && fps >= 10.0;
+
+    /// <summary>
     /// Decides whether LosslessScaling.exe's ETW swapchain present rate represents active frame generation
-    /// over a live game (requiring sustained presents above the game's base FPS to ignore idle WinUI repaints).
+    /// over a live game or browser cloud-gaming stream (requiring sustained presents above base FPS).
     /// </summary>
     public static bool ShouldTreatAsActiveLsfgOutput(double baseFps, double lsfgFps, int lsfgRecentFrames) =>
         baseFps >= 5.0 &&
         lsfgRecentFrames >= 10 &&
         lsfgFps >= Math.Max(baseFps * 1.15, baseFps + 4.0);
+
+    /// <summary>
+    /// Detects active Lossless Scaling frame generation when scaling a browser/cloud stream or video window
+    /// whose underlying base swapchain bypassed DXGI present capture (e.g. Amazon Luna / GeForce NOW in Chrome).
+    /// Requires HW Flip or sustained high-rate output so idle WinUI settings repaints are ignored.
+    /// </summary>
+    public static bool ShouldTreatAsStandaloneLsfgOutput(double lsfgFps, int lsfgRecentFrames, bool isHwFlip) =>
+        (isHwFlip && lsfgRecentFrames >= 30 && lsfgFps >= 35.0) ||
+        (lsfgRecentFrames >= 60 && lsfgFps >= 45.0);
 
     /// <summary>
     /// Lock-free Single-Producer (ETW callback thread) / Single-Consumer (Telemetry timer thread)
@@ -333,6 +368,7 @@ public sealed class FpsMonitorService : IDisposable
         public readonly string ExeName;
         public readonly bool IsExcluded;
         public readonly bool IsLsfgOverlay;
+        public readonly bool IsBrowser;
 
         // Producer-only fields (written solely by ProcessTrace thread)
         public long LastDxgiPresentQpc;
@@ -360,11 +396,12 @@ public sealed class FpsMonitorService : IDisposable
         public readonly long[] FlipQpcs = new long[RingCapacity];
         public readonly double[] FlipMs = new double[RingCapacity];
 
-        public PidTracker(string exeName, bool isExcluded, bool isLsfgOverlay = false)
+        public PidTracker(string exeName, bool isExcluded, bool isLsfgOverlay = false, bool isBrowser = false)
         {
             ExeName = exeName;
             IsExcluded = isExcluded;
             IsLsfgOverlay = isLsfgOverlay;
+            IsBrowser = isBrowser;
         }
     }
 
@@ -376,6 +413,8 @@ public sealed class FpsMonitorService : IDisposable
     private readonly List<double> _scratchLsfgFrames = new(256);
     private readonly List<double> _scratchLsfgLongWindow = new(1024);
     private readonly List<double> _scratchLsfgFlips = new(256);
+    private readonly List<double> _scratchBrowserFrames = new(256);
+    private readonly List<double> _scratchBrowserFlips = new(256);
     private readonly double _qpcToMs;
     private readonly long _qpcFreq;
 
@@ -724,13 +763,14 @@ public sealed class FpsMonitorService : IDisposable
         {
             string exe = ResolveProcessExeName(pid);
             bool isLsfg = IsLosslessScalingExe(exe);
+            bool isBrowser = IsBrowserExe(exe);
             bool excluded = string.IsNullOrEmpty(exe) || IgnoredDesktopApps.Contains(exe);
-            tracker = new PidTracker(exe, excluded, isLsfg);
+            tracker = new PidTracker(exe, excluded, isLsfg, isBrowser);
             _pids[pid] = tracker;
         }
         Volatile.Write(ref tracker.LastSeenEventQpc, qpc);
 
-        if (tracker.IsExcluded && !tracker.IsLsfgOverlay) return;
+        if (tracker.IsExcluded && !tracker.IsLsfgOverlay && !tracker.IsBrowser) return;
 
         if (isPresentStop)
         {
@@ -814,7 +854,7 @@ public sealed class FpsMonitorService : IDisposable
             Volatile.Write(ref tracker.LastPublishedFrameQpc, qpc);
             Volatile.Write(ref tracker.WriteSeq, seq + 1);
 
-            if (tracker.IsLsfgOverlay)
+            if (tracker.IsLsfgOverlay || tracker.IsBrowser)
                 return;
 
             long totalFrames = Interlocked.Increment(ref _framesCaptured);
@@ -916,14 +956,16 @@ public sealed class FpsMonitorService : IDisposable
         bool chosenIsPreferred = false;
         PidTracker? lsfgTracker = null;
         int lsfgRecentCount = 0;
+        PidTracker? browserTracker = null;
+        int browserRecentCount = 0;
 
         foreach (var kv in _pids)
         {
             uint pid = kv.Key;
             var tr = kv.Value;
-            if (tr.IsExcluded && !tr.IsLsfgOverlay) continue;
+            if (tr.IsExcluded && !tr.IsLsfgOverlay && !tr.IsBrowser) continue;
 
-            if (tr.IsLsfgOverlay)
+            if (tr.IsLsfgOverlay || tr.IsBrowser)
             {
                 long lSeq = Volatile.Read(ref tr.WriteSeq);
                 long lFlipSeq = Volatile.Read(ref tr.FlipWriteSeq);
@@ -957,10 +999,15 @@ public sealed class FpsMonitorService : IDisposable
                     }
                     if (fRecent > lRecent) lRecent = fRecent;
                 }
-                if (lRecent > lsfgRecentCount)
+                if (tr.IsLsfgOverlay && lRecent > lsfgRecentCount)
                 {
                     lsfgTracker = tr;
                     lsfgRecentCount = lRecent;
+                }
+                else if (tr.IsBrowser && lRecent > browserRecentCount)
+                {
+                    browserTracker = tr;
+                    browserRecentCount = lRecent;
                 }
                 continue;
             }
@@ -983,11 +1030,13 @@ public sealed class FpsMonitorService : IDisposable
                 if (tr.FrameQpcs[i & PidTracker.RingMask] >= cutoff2s) recentCount++;
                 else break;
             }
-            if (recentCount < 3) continue;
 
             bool isPref = prefBare != null &&
                 (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||
                  tr.ExeName.Equals(prefBare + ".exe", StringComparison.OrdinalIgnoreCase));
+
+            int minRequired = isPref ? 3 : 16;
+            if (recentCount < minRequired) continue;
 
             if (isPref && !chosenIsPreferred)
             {
@@ -1002,177 +1051,269 @@ public sealed class FpsMonitorService : IDisposable
             }
         }
 
-        if (chosen == null) return default;
-
-        _scratchFrames.Clear();
-        _scratchLongWindow.Clear();
-        double sumCpu = 0;
-        double sumWait = 0;
-
-        long chosenSeq = Volatile.Read(ref chosen.WriteSeq);
-        long startIdx = Math.Max(0, chosenSeq - PidTracker.RingCapacity);
-        for (long i = chosenSeq - 1; i >= startIdx; i--)
+        if (chosen != null)
         {
-            int slot = (int)(i & PidTracker.RingMask);
-            long fQpc = chosen.FrameQpcs[slot];
-            if (fQpc < cutoff10s) break;
+            _scratchFrames.Clear();
+            _scratchLongWindow.Clear();
+            double sumCpu = 0;
+            double sumWait = 0;
 
-            double fMs = chosen.FrameMs[slot];
-            if (fMs <= 0.1 || fMs > 1000.0) continue;
-            _scratchLongWindow.Add(fMs);
-
-            if (fQpc >= cutoff2s)
+            long chosenSeq = Volatile.Read(ref chosen.WriteSeq);
+            long startIdx = Math.Max(0, chosenSeq - PidTracker.RingCapacity);
+            for (long i = chosenSeq - 1; i >= startIdx; i--)
             {
-                _scratchFrames.Add(fMs);
-                sumCpu += chosen.CpuBusyMs[slot];
-                sumWait += chosen.PresentWaitMs[slot];
+                int slot = (int)(i & PidTracker.RingMask);
+                long fQpc = chosen.FrameQpcs[slot];
+                if (fQpc < cutoff10s) break;
+
+                double fMs = chosen.FrameMs[slot];
+                if (fMs <= 0.1 || fMs > 1000.0) continue;
+                _scratchLongWindow.Add(fMs);
+
+                if (fQpc >= cutoff2s)
+                {
+                    _scratchFrames.Add(fMs);
+                    sumCpu += chosen.CpuBusyMs[slot];
+                    sumWait += chosen.PresentWaitMs[slot];
+                }
+            }
+
+            int n = _scratchFrames.Count;
+            if (n >= 3)
+            {
+                // Check Hardware Scanout Flip ring (HW Flip mode + DLSS/FSR Frame Gen detection!)
+                long lastHwFlip = Volatile.Read(ref chosen.LastPublishedHwFlipQpc);
+                bool isHwFlip = lastHwFlip >= cutoff2s;
+                string presentMode = isHwFlip ? "HW Flip" : "DWM Composed";
+
+                _scratchFlips.Clear();
+                if (isHwFlip)
+                {
+                    long fSeq = Volatile.Read(ref chosen.FlipWriteSeq);
+                    long fStart = Math.Max(0, fSeq - PidTracker.RingCapacity);
+                    for (long i = fSeq - 1; i >= fStart; i--)
+                    {
+                        int fslot = (int)(i & PidTracker.RingMask);
+                        if (chosen.FlipQpcs[fslot] < cutoff2s) break;
+                        double fm = chosen.FlipMs[fslot];
+                        if (fm >= 0.35 && fm <= 1000.0) _scratchFlips.Add(fm);
+                    }
+                }
+
+                // If hardware scanout flips are running >= 1.6x faster than app DXGI presents,
+                // Frame Generation (DLSS 3/4 FG or FSR 3 FG) is actively inserting interpolated frames!
+                bool frameGenActive = _scratchFlips.Count >= Math.Max(12, (int)(n * 1.6));
+                List<double> activeFrames = frameGenActive ? _scratchFlips : _scratchFrames;
+                if (frameGenActive)
+                    presentMode = "HW Flip · FG";
+
+                activeFrames.Sort();
+                int m = activeFrames.Count;
+                double sumFrame = 0;
+                for (int i = 0; i < m; i++) sumFrame += activeFrames[i];
+                double avgMs = sumFrame / m;
+                double fps = Math.Round(1000.0 / Math.Max(0.1, avgMs), 0);
+
+                if (ShouldAcceptProcessSample(chosenIsPreferred, m, fps))
+                {
+                    int idx99 = Math.Clamp((int)Math.Floor(m * 0.99), 0, m - 1);
+                    double p99Ms = activeFrames[idx99];
+
+                    // 0.1% Low computed across up to 10s / 1024 frames for smooth, statistically real micro-stutter reporting
+                    double p999Ms = p99Ms;
+                    if (!frameGenActive && _scratchLongWindow.Count >= 10)
+                    {
+                        _scratchLongWindow.Sort();
+                        int idx999 = Math.Clamp((int)Math.Floor(_scratchLongWindow.Count * 0.999), 0, _scratchLongWindow.Count - 1);
+                        p999Ms = _scratchLongWindow[idx999];
+                    }
+                    else if (m >= 10)
+                    {
+                        int idx999 = Math.Clamp((int)Math.Floor(m * 0.999), 0, m - 1);
+                        p999Ms = activeFrames[idx999];
+                    }
+
+                    double avgCpuBusy = Math.Round(sumCpu / n, 2);
+                    double avgWait = sumWait / n;
+                    double avgGpuBusy = gpuLoadPercent >= 5
+                        ? Math.Round(avgMs * (Math.Clamp(gpuLoadPercent, 5, 100) / 100.0), 2)
+                        : (avgWait >= 0.35 ? Math.Round(avgMs, 2) : Math.Round(Math.Max(0.2, avgMs - avgCpuBusy * 0.15), 2));
+
+                    double low1 = Math.Round(1000.0 / Math.Max(0.1, p99Ms), 0);
+                    double low01 = Math.Round(1000.0 / Math.Max(0.1, p999Ms), 0);
+
+                    // External Frame Generation detection: LosslessScaling.exe presents generated frames on its own
+                    // fullscreen DXGI swapchain overlay while the game renders base frames underneath.
+                    if (!frameGenActive && lsfgTracker != null && lsfgRecentCount >= 10 &&
+                        TryBuildLsfgSample(lsfgTracker, cutoff2s, cutoff10s, fps, chosen.ExeName, avgGpuBusy, avgCpuBusy, gpuLoadPercent, allowStandalone: false, out var lsfgGameSample))
+                    {
+                        return lsfgGameSample;
+                    }
+
+                    return new FpsSample(fps, low1, low01, Math.Round(avgMs, 1), avgGpuBusy, avgCpuBusy, chosen.ExeName, presentMode);
+                }
             }
         }
 
-        int n = _scratchFrames.Count;
-        if (n < 3) return default;
-
-        // Check Hardware Scanout Flip ring (HW Flip mode + DLSS/FSR Frame Gen detection!)
-        long lastHwFlip = Volatile.Read(ref chosen.LastPublishedHwFlipQpc);
-        bool isHwFlip = lastHwFlip >= cutoff2s;
-        string presentMode = isHwFlip ? "HW Flip" : "DWM Composed";
-
-        _scratchFlips.Clear();
-        if (isHwFlip)
+        // Browser / Cloud Gaming / Video LSFG detection (e.g., Amazon Luna, GeForce NOW, Xbox Cloud Gaming in Chrome):
+        // Browsers are never reported as standalone games while browsing, but when LosslessScaling.exe is actively
+        // scaling a browser stream we pair Chrome's base FPS with LSFG's output FPS (or report standalone LSFG FPS).
+        if (lsfgTracker != null && lsfgRecentCount >= 10)
         {
-            long fSeq = Volatile.Read(ref chosen.FlipWriteSeq);
+            double browserBaseFps = 0;
+            string? browserExe = null;
+            if (browserTracker != null && browserRecentCount >= 10)
+            {
+                browserBaseFps = ComputeTrackerRecentFps(browserTracker, cutoff2s, _scratchBrowserFrames, _scratchBrowserFlips);
+                if (browserBaseFps >= 5.0)
+                    browserExe = browserTracker.ExeName;
+            }
+
+            if (TryBuildLsfgSample(lsfgTracker, cutoff2s, cutoff10s, browserBaseFps, browserExe, avgGpuBusy: 0, avgCpuBusy: 0, gpuLoadPercent, allowStandalone: true, out var lsfgCloudSample))
+            {
+                return lsfgCloudSample;
+            }
+        }
+
+        return default;
+    }
+
+    private static double ComputeTrackerRecentFps(PidTracker tr, long cutoff2s, List<double> scratchFrames, List<double> scratchFlips)
+    {
+        scratchFrames.Clear();
+        scratchFlips.Clear();
+
+        long seq = Volatile.Read(ref tr.WriteSeq);
+        long start = Math.Max(0, seq - PidTracker.RingCapacity);
+        for (long i = seq - 1; i >= start; i--)
+        {
+            int slot = (int)(i & PidTracker.RingMask);
+            if (tr.FrameQpcs[slot] < cutoff2s) break;
+            double fm = tr.FrameMs[slot];
+            if (fm >= 0.35 && fm <= 1000.0) scratchFrames.Add(fm);
+        }
+
+        if (Volatile.Read(ref tr.LastPublishedHwFlipQpc) >= cutoff2s)
+        {
+            long fSeq = Volatile.Read(ref tr.FlipWriteSeq);
             long fStart = Math.Max(0, fSeq - PidTracker.RingCapacity);
             for (long i = fSeq - 1; i >= fStart; i--)
             {
+                int slot = (int)(i & PidTracker.RingMask);
+                if (tr.FlipQpcs[slot] < cutoff2s) break;
+                double fm = tr.FlipMs[slot];
+                if (fm >= 0.35 && fm <= 1000.0) scratchFlips.Add(fm);
+            }
+        }
+
+        // Prefer the ring with more live presents (Chrome WebRTC/video overlays often flip via MPO or DXGI)
+        List<double> active = scratchFlips.Count >= 10 && scratchFlips.Count > scratchFrames.Count
+            ? scratchFlips
+            : scratchFrames;
+        if (active.Count < 10) return 0;
+
+        double sum = 0;
+        for (int i = 0; i < active.Count; i++) sum += active[i];
+        double avgMs = sum / active.Count;
+        return Math.Round(1000.0 / Math.Max(0.1, avgMs), 0);
+    }
+
+    private bool TryBuildLsfgSample(
+        PidTracker lsfgTracker,
+        long cutoff2s,
+        long cutoff10s,
+        double baseFps,
+        string? baseExe,
+        double avgGpuBusy,
+        double avgCpuBusy,
+        int gpuLoadPercent,
+        bool allowStandalone,
+        out FpsSample sample)
+    {
+        sample = default;
+        _scratchLsfgFrames.Clear();
+        _scratchLsfgLongWindow.Clear();
+        _scratchLsfgFlips.Clear();
+
+        long lSeq = Volatile.Read(ref lsfgTracker.WriteSeq);
+        long lStart = Math.Max(0, lSeq - PidTracker.RingCapacity);
+        for (long i = lSeq - 1; i >= lStart; i--)
+        {
+            int lslot = (int)(i & PidTracker.RingMask);
+            long fq = lsfgTracker.FrameQpcs[lslot];
+            if (fq < cutoff10s) break;
+            double fm = lsfgTracker.FrameMs[lslot];
+            if (fm <= 0.1 || fm > 1000.0) continue;
+            _scratchLsfgLongWindow.Add(fm);
+            if (fq >= cutoff2s) _scratchLsfgFrames.Add(fm);
+        }
+
+        bool lsfgIsHwFlip = Volatile.Read(ref lsfgTracker.LastPublishedHwFlipQpc) >= cutoff2s;
+        if (lsfgIsHwFlip)
+        {
+            long lfSeq = Volatile.Read(ref lsfgTracker.FlipWriteSeq);
+            long lfStart = Math.Max(0, lfSeq - PidTracker.RingCapacity);
+            for (long i = lfSeq - 1; i >= lfStart; i--)
+            {
                 int fslot = (int)(i & PidTracker.RingMask);
-                if (chosen.FlipQpcs[fslot] < cutoff2s) break;
-                double fm = chosen.FlipMs[fslot];
-                if (fm >= 0.35 && fm <= 1000.0) _scratchFlips.Add(fm);
+                if (lsfgTracker.FlipQpcs[fslot] < cutoff2s) break;
+                double fm = lsfgTracker.FlipMs[fslot];
+                if (fm >= 0.35 && fm <= 1000.0) _scratchLsfgFlips.Add(fm);
             }
         }
 
-        // If hardware scanout flips are running >= 1.6x faster than app DXGI presents,
-        // Frame Generation (DLSS 3/4 FG or FSR 3 FG) is actively inserting interpolated frames!
-        bool frameGenActive = _scratchFlips.Count >= Math.Max(12, (int)(n * 1.6));
-        List<double> activeFrames = frameGenActive ? _scratchFlips : _scratchFrames;
-        if (frameGenActive)
-            presentMode = "HW Flip · FG";
+        bool useLsfgFlips = _scratchLsfgFlips.Count >= 10 &&
+            (_scratchLsfgFrames.Count < 10 || _scratchLsfgFlips.Count >= (int)(_scratchLsfgFrames.Count * 1.6));
+        List<double> activeLsfg = useLsfgFlips ? _scratchLsfgFlips : _scratchLsfgFrames;
+        if (activeLsfg.Count < 10) return false;
 
-        activeFrames.Sort();
-        int m = activeFrames.Count;
-        double sumFrame = 0;
-        for (int i = 0; i < m; i++) sumFrame += activeFrames[i];
-        double avgMs = sumFrame / m;
-        int idx99 = Math.Clamp((int)Math.Floor(m * 0.99), 0, m - 1);
-        double p99Ms = activeFrames[idx99];
+        activeLsfg.Sort();
+        int lm = activeLsfg.Count;
+        double lSum = 0;
+        for (int i = 0; i < lm; i++) lSum += activeLsfg[i];
+        double lAvgMs = lSum / lm;
+        double lFps = Math.Round(1000.0 / Math.Max(0.1, lAvgMs), 0);
 
-        // 0.1% Low computed across up to 10s / 1024 frames for smooth, statistically real micro-stutter reporting
-        double p999Ms = p99Ms;
-        if (!frameGenActive && _scratchLongWindow.Count >= 10)
+        bool pairedValid = baseFps >= 5.0 && ShouldTreatAsActiveLsfgOutput(baseFps, lFps, lm);
+        bool standaloneValid = !pairedValid && allowStandalone && ShouldTreatAsStandaloneLsfgOutput(lFps, lm, lsfgIsHwFlip);
+        if (!pairedValid && !standaloneValid) return false;
+
+        int lIdx99 = Math.Clamp((int)Math.Floor(lm * 0.99), 0, lm - 1);
+        double lP99Ms = activeLsfg[lIdx99];
+        double lP999Ms = lP99Ms;
+        if (!useLsfgFlips && _scratchLsfgLongWindow.Count >= 10)
         {
-            _scratchLongWindow.Sort();
-            int idx999 = Math.Clamp((int)Math.Floor(_scratchLongWindow.Count * 0.999), 0, _scratchLongWindow.Count - 1);
-            p999Ms = _scratchLongWindow[idx999];
+            _scratchLsfgLongWindow.Sort();
+            int lIdx999 = Math.Clamp((int)Math.Floor(_scratchLsfgLongWindow.Count * 0.999), 0, _scratchLsfgLongWindow.Count - 1);
+            lP999Ms = _scratchLsfgLongWindow[lIdx999];
         }
-        else if (m >= 10)
+        else if (lm >= 10)
         {
-            int idx999 = Math.Clamp((int)Math.Floor(m * 0.999), 0, m - 1);
-            p999Ms = activeFrames[idx999];
+            int lIdx999 = Math.Clamp((int)Math.Floor(lm * 0.999), 0, lm - 1);
+            lP999Ms = activeLsfg[lIdx999];
         }
 
-        double avgCpuBusy = Math.Round(sumCpu / n, 2);
-        double avgWait = sumWait / n;
-        double avgGpuBusy = gpuLoadPercent >= 5
-            ? Math.Round(avgMs * (Math.Clamp(gpuLoadPercent, 5, 100) / 100.0), 2)
-            : (avgWait >= 0.35 ? Math.Round(avgMs, 2) : Math.Round(Math.Max(0.2, avgMs - avgCpuBusy * 0.15), 2));
-
-        double fps = Math.Round(1000.0 / Math.Max(0.1, avgMs), 0);
-        double low1 = Math.Round(1000.0 / Math.Max(0.1, p99Ms), 0);
-        double low01 = Math.Round(1000.0 / Math.Max(0.1, p999Ms), 0);
-
-        // External Frame Generation detection: LosslessScaling.exe presents generated frames on its own
-        // fullscreen DXGI swapchain overlay while the game renders base frames underneath.
-        if (!frameGenActive && lsfgTracker != null && lsfgRecentCount >= 10)
-        {
-            _scratchLsfgFrames.Clear();
-            _scratchLsfgLongWindow.Clear();
-            _scratchLsfgFlips.Clear();
-
-            long lSeq = Volatile.Read(ref lsfgTracker.WriteSeq);
-            long lStart = Math.Max(0, lSeq - PidTracker.RingCapacity);
-            for (long i = lSeq - 1; i >= lStart; i--)
-            {
-                int lslot = (int)(i & PidTracker.RingMask);
-                long fq = lsfgTracker.FrameQpcs[lslot];
-                if (fq < cutoff10s) break;
-                double fm = lsfgTracker.FrameMs[lslot];
-                if (fm <= 0.1 || fm > 1000.0) continue;
-                _scratchLsfgLongWindow.Add(fm);
-                if (fq >= cutoff2s) _scratchLsfgFrames.Add(fm);
-            }
-
-            bool lsfgIsHwFlip = Volatile.Read(ref lsfgTracker.LastPublishedHwFlipQpc) >= cutoff2s;
-            if (lsfgIsHwFlip)
-            {
-                long lfSeq = Volatile.Read(ref lsfgTracker.FlipWriteSeq);
-                long lfStart = Math.Max(0, lfSeq - PidTracker.RingCapacity);
-                for (long i = lfSeq - 1; i >= lfStart; i--)
-                {
-                    int fslot = (int)(i & PidTracker.RingMask);
-                    if (lsfgTracker.FlipQpcs[fslot] < cutoff2s) break;
-                    double fm = lsfgTracker.FlipMs[fslot];
-                    if (fm >= 0.35 && fm <= 1000.0) _scratchLsfgFlips.Add(fm);
-                }
-            }
-
-            bool useLsfgFlips = _scratchLsfgFlips.Count >= 10 &&
-                (_scratchLsfgFrames.Count < 10 || _scratchLsfgFlips.Count >= (int)(_scratchLsfgFrames.Count * 1.6));
-            List<double> activeLsfg = useLsfgFlips ? _scratchLsfgFlips : _scratchLsfgFrames;
-            if (activeLsfg.Count >= 10)
-            {
-                activeLsfg.Sort();
-                int lm = activeLsfg.Count;
-                double lSum = 0;
-                for (int i = 0; i < lm; i++) lSum += activeLsfg[i];
-                double lAvgMs = lSum / lm;
-                double lFps = Math.Round(1000.0 / Math.Max(0.1, lAvgMs), 0);
-
-                if (ShouldTreatAsActiveLsfgOutput(fps, lFps, lm))
-                {
-                    int lIdx99 = Math.Clamp((int)Math.Floor(lm * 0.99), 0, lm - 1);
-                    double lP99Ms = activeLsfg[lIdx99];
-                    double lP999Ms = lP99Ms;
-                    if (!useLsfgFlips && _scratchLsfgLongWindow.Count >= 10)
-                    {
-                        _scratchLsfgLongWindow.Sort();
-                        int lIdx999 = Math.Clamp((int)Math.Floor(_scratchLsfgLongWindow.Count * 0.999), 0, _scratchLsfgLongWindow.Count - 1);
-                        lP999Ms = _scratchLsfgLongWindow[lIdx999];
-                    }
-                    else if (lm >= 10)
-                    {
-                        int lIdx999 = Math.Clamp((int)Math.Floor(lm * 0.999), 0, lm - 1);
-                        lP999Ms = activeLsfg[lIdx999];
-                    }
-
-                    double lLow1 = Math.Round(1000.0 / Math.Max(0.1, lP99Ms), 0);
-                    double lLow01 = Math.Round(1000.0 / Math.Max(0.1, lP999Ms), 0);
-                    string lsfgMode = lsfgIsHwFlip ? "HW Flip · LSFG" : "LSFG";
-                    return new FpsSample(
-                        lFps, lLow1, lLow01, Math.Round(lAvgMs, 1),
-                        avgGpuBusy, avgCpuBusy, chosen.ExeName, lsfgMode,
-                        BaseFps: fps, IsLsfgActive: true);
-                }
-            }
-        }
-
-        return new FpsSample(fps, low1, low01, Math.Round(avgMs, 1), avgGpuBusy, avgCpuBusy, chosen.ExeName, presentMode);
+        double lLow1 = Math.Round(1000.0 / Math.Max(0.1, lP99Ms), 0);
+        double lLow01 = Math.Round(1000.0 / Math.Max(0.1, lP999Ms), 0);
+        double outGpuBusy = avgGpuBusy > 0
+            ? avgGpuBusy
+            : (gpuLoadPercent >= 5 ? Math.Round(lAvgMs * (Math.Clamp(gpuLoadPercent, 5, 100) / 100.0), 2) : 0);
+        string lsfgMode = lsfgIsHwFlip ? "HW Flip · LSFG" : "LSFG";
+        string procName = !string.IsNullOrWhiteSpace(baseExe) ? baseExe : lsfgTracker.ExeName;
+        sample = new FpsSample(
+            lFps, lLow1, lLow01, Math.Round(lAvgMs, 1),
+            outGpuBusy, avgCpuBusy, procName, lsfgMode,
+            BaseFps: pairedValid ? baseFps : 0,
+            IsLsfgActive: true);
+        return true;
     }
 
     public (long Events, long Frames) GetDiagnostics() => (Volatile.Read(ref _eventsProcessed), Volatile.Read(ref _framesCaptured));
 
     /// <summary>
     /// Copies up to <paramref name="maxFrames"/> real per-frame frametimes (in ms, oldest -> newest)
-    /// for the active game process directly from the lock-free SPSC ring buffer. Zero allocations!
+    /// for the active game process (or active LSFG overlay for browser/cloud streams) directly from
+    /// the lock-free SPSC ring buffer. Zero allocations!
     /// </summary>
     public void CopyRecentFrametimes(string? preferredExe, List<double> dest, int maxFrames = 120)
     {
@@ -1189,14 +1330,26 @@ public sealed class FpsMonitorService : IDisposable
         PidTracker? chosen = null;
         long chosenLastQpc = 0;
         bool chosenIsPref = false;
+        PidTracker? lsfgFallback = null;
+        long lsfgLastQpc = 0;
 
         foreach (var kv in _pids)
         {
             var tr = kv.Value;
-            if (tr.IsExcluded) continue;
+            if (tr.IsExcluded && !tr.IsLsfgOverlay) continue;
             long last = Volatile.Read(ref tr.LastPublishedFrameQpc);
             if (last < cutoff) continue;
             if (!IsProcessAlive(kv.Key)) continue;
+
+            if (tr.IsLsfgOverlay)
+            {
+                if (last > lsfgLastQpc)
+                {
+                    lsfgFallback = tr;
+                    lsfgLastQpc = last;
+                }
+                continue;
+            }
 
             bool isPref = prefBare != null &&
                 (tr.ExeName.Equals(preferredExe, StringComparison.OrdinalIgnoreCase) ||
@@ -1215,6 +1368,7 @@ public sealed class FpsMonitorService : IDisposable
             }
         }
 
+        chosen ??= lsfgFallback;
         if (chosen == null) return;
         long seq = Volatile.Read(ref chosen.WriteSeq);
         int take = (int)Math.Min(Math.Min(maxFrames, PidTracker.RingCapacity), seq);

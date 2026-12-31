@@ -418,6 +418,8 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
             return includeUnit
                 ? $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0} FPS"
                 : $"{t.FpsBaseCurrent:F0}→{t.FpsCurrent:F0}";
+        if (t.IsLsfgActive)
+            return includeUnit ? $"{t.FpsCurrent:F0} FPS (LSFG)" : $"{t.FpsCurrent:F0}";
         return includeUnit ? $"{t.FpsCurrent:F0} FPS" : $"{t.FpsCurrent:F0}";
     }
 
@@ -426,7 +428,7 @@ public sealed class NativeCornerHud : Forms.NativeWindow, IDisposable
         var t = _snapshot;
         var rows = new List<(string, string, Brush)>(8);
         if (_showFps && t.FpsCurrent > 0)
-            rows.Add((t.IsLsfgActive && t.FpsBaseCurrent > 0 ? "LSFG" : "FPS", FormatFpsReadout(t, includeUnit: false), _brGreen));
+            rows.Add((t.IsLsfgActive ? "LSFG" : "FPS", FormatFpsReadout(t, includeUnit: false), _brGreen));
         if (_showLows && t.FpsCurrent > 0)
         {
             string lows = t.FpsZeroPointOnePercentLow > 0

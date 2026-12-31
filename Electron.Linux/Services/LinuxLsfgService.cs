@@ -20,6 +20,8 @@ public sealed class LinuxLsfgStatus
     public bool WrapperReady { get; init; }
     public bool ConfVersionMismatch { get; init; }
     public bool ActiveInGame { get; init; }
+    public string ActiveProcessName { get; init; } = "";
+    public bool IsBrowserCloudSession { get; init; }
     public string ProfileName { get; init; } = "electron-lsfg";
     public int Multiplier { get; init; } = 1;
     public int FlowScalePct { get; init; } = 75;
@@ -270,9 +272,23 @@ public sealed class LinuxLsfgService
         return "decky-lsfg-vk";
     }
 
-    public bool IsHookedInAnyRunningGame()
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (!Directory.Exists(_procRoot)) return false;
+        "chrome", "chromium", "chromium-browser", "google-chrome", "msedge", "microsoft-edge",
+        "brave", "brave-browser", "firefox", "firefox-bin", "opera", "vivaldi-bin", "zen-bin", "waterfox",
+    };
+
+    public static bool IsBrowserProcess(string? commOrName)
+    {
+        if (string.IsNullOrWhiteSpace(commOrName)) return false;
+        string clean = Path.GetFileName(commOrName.Trim());
+        if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) clean = clean[..^4];
+        return BrowserProcessNames.Contains(clean);
+    }
+
+    public (bool Hooked, string ProcessName, bool IsBrowser) DetectHookedProcess()
+    {
+        if (!Directory.Exists(_procRoot)) return (false, "", false);
         try
         {
             foreach (var dir in Directory.EnumerateDirectories(_procRoot))
@@ -283,21 +299,36 @@ public sealed class LinuxLsfgService
                 if (!File.Exists(maps)) continue;
                 try
                 {
+                    string statFile = Path.Combine(dir, "stat");
+                    if (File.Exists(statFile) && LinuxPerGameProfileService.IsZombieStat(File.ReadAllText(statFile)))
+                        continue;
+
                     using var sr = new StreamReader(maps);
                     string? line;
                     while ((line = sr.ReadLine()) != null)
                     {
                         if (line.Contains("liblsfg-vk-layer.so", StringComparison.Ordinal) ||
                             line.Contains("liblsfg-vk.so", StringComparison.Ordinal))
-                            return true;
+                        {
+                            string comm = "";
+                            try
+                            {
+                                string commFile = Path.Combine(dir, "comm");
+                                if (File.Exists(commFile)) comm = File.ReadAllText(commFile).Trim();
+                            }
+                            catch { }
+                            return (true, comm, IsBrowserProcess(comm));
+                        }
                     }
                 }
                 catch { }
             }
         }
         catch { }
-        return false;
+        return (false, "", false);
     }
+
+    public bool IsHookedInAnyRunningGame() => DetectHookedProcess().Hooked;
 
     /// <summary>
     /// Best-effort discovery of a game's primary Windows .exe inside its Steam/Heroic install directory
@@ -374,6 +405,7 @@ public sealed class LinuxLsfgService
             : (prof.Multiplier == 3 && flowPct == 65 && (is40 || prof.PerformanceMode) && prof.PacingMode == "none" && data.AllowFp16) ? "vrr"
             : "custom";
 
+        var hooked = DetectHookedProcess();
         return new LinuxLsfgStatus
         {
             Installed = true,
@@ -385,7 +417,9 @@ public sealed class LinuxLsfgService
             DllFound = dllFound,
             WrapperReady = wrap.Exists,
             ConfVersionMismatch = confMismatch,
-            ActiveInGame = IsHookedInAnyRunningGame(),
+            ActiveInGame = hooked.Hooked,
+            ActiveProcessName = hooked.ProcessName,
+            IsBrowserCloudSession = hooked.Hooked && hooked.IsBrowser,
             ProfileName = pname,
             Multiplier = prof.Multiplier,
             FlowScalePct = flowPct,

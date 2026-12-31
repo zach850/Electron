@@ -374,7 +374,8 @@ public partial class App : System.Windows.Application
         if (snap.FpsCurrent >= 10)
         {
             string? gName = ActiveGame?.Name;
-            if (string.IsNullOrWhiteSpace(gName) && !string.IsNullOrWhiteSpace(snap.ActivePresentProcess))
+            if (string.IsNullOrWhiteSpace(gName) && !string.IsNullOrWhiteSpace(snap.ActivePresentProcess) &&
+                !GameOptimizerService.IsIgnoredProcess(snap.ActivePresentProcess))
                 gName = GameOptimizerService.ResolveCanonicalGameTitle(snap.ActivePresentProcess);
             if (!string.IsNullOrWhiteSpace(gName))
                 ProfileDiff.RecordSample(gName, OptimizationGoal, GetProfileDisplayName(OptimizationGoal), snap);

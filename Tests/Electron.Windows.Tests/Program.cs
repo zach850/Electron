@@ -1050,6 +1050,45 @@ try
            cleanAudit.Items.Any(i => i.Id == "vram-guard"),
         "System Health omits placebo/gimmick checks (mouse-accel, hvci, delete-shader-cache) and unifies VRAM & iGPU offload into vram-guard");
 
+    // 16. CLOUD GAMING / BROWSER LSFG DETECTION & STRAY BACKGROUND APP FILTERING (v2.2.5)
+    Assert(FpsMonitorService.IsIgnoredDesktopApp("iCloudHome.exe") &&
+           FpsMonitorService.IsIgnoredDesktopApp("OneDrive.exe") &&
+           FpsMonitorService.IsIgnoredDesktopApp("chrome.exe") &&
+           GameOptimizerService.IsIgnoredProcess("iCloudHome.exe") &&
+           FpsMonitorService.IsBrowserExe("chrome.exe") &&
+           FpsMonitorService.IsBrowserExe("msedge.exe") &&
+           !FpsMonitorService.IsBrowserExe("eldenring.exe"),
+        "Background sync apps (iCloudHome/OneDrive) are ignored and browsers are classified for LSFG cloud-gaming pairing");
+
+    Assert(!FpsMonitorService.ShouldAcceptProcessSample(isPreferred: false, recentFramesIn2s: 6, fps: 3) &&
+           !FpsMonitorService.ShouldAcceptProcessSample(isPreferred: false, recentFramesIn2s: 12, fps: 6) &&
+           FpsMonitorService.ShouldAcceptProcessSample(isPreferred: false, recentFramesIn2s: 40, fps: 60) &&
+           FpsMonitorService.ShouldAcceptProcessSample(isPreferred: true, recentFramesIn2s: 4, fps: 3),
+        "ShouldAcceptProcessSample rejects stray 3 FPS background app redraws while keeping real games & low-FPS loading screens");
+
+    Assert(FpsMonitorService.ShouldTreatAsStandaloneLsfgOutput(120, 80, isHwFlip: true) &&
+           FpsMonitorService.ShouldTreatAsStandaloneLsfgOutput(120, 90, isHwFlip: false) &&
+           !FpsMonitorService.ShouldTreatAsStandaloneLsfgOutput(24, 15, isHwFlip: false) &&
+           !FpsMonitorService.ShouldTreatAsStandaloneLsfgOutput(60, 20, isHwFlip: true),
+        "ShouldTreatAsStandaloneLsfgOutput detects active browser/cloud LSFG (e.g. Luna 120 FPS) while ignoring idle WinUI repaints");
+
+    var standaloneLsfgSnap = new TelemetrySnapshot
+    {
+        GpuName = "NVIDIA GeForce RTX 3070",
+        GpuLoadPercent = 97,
+        VramUsedMb = 4200,
+        VramTotalMb = 8192,
+        FpsCurrent = 120,
+        FpsBaseCurrent = 0,
+        IsLsfgActive = true,
+        ActivePresentProcess = "chrome.exe",
+        PresentMode = "HW Flip · LSFG",
+    };
+    Assert(NativeCornerHud.FormatFpsReadout(standaloneLsfgSnap, includeUnit: true) == "120 FPS (LSFG)" &&
+           NativeCornerHud.FormatFpsReadout(standaloneLsfgSnap, includeUnit: false) == "120" &&
+           !NvmlService.Diagnose(standaloneLsfgSnap).Any(d => d.Detail.Contains("0→")),
+        "Standalone LSFG (without base FPS) formats cleanly in HUD and diagnostics without '0→120 FPS'");
+
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }
