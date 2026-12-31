@@ -1153,7 +1153,7 @@ public sealed class LosslessScalingService
         if (flowScale.HasValue)
             SetElement(prof, "LSFGFlowScale", Math.Clamp(flowScale.Value, 25, 100).ToString());
         if (performanceMode.HasValue)
-            SetElement(prof, "LSFGSize", performanceMode.Value ? "PERFORMANCE" : "DEFAULT");
+            SetElement(prof, "LSFGSize", performanceMode.Value ? "PERFORMANCE" : "BALANCED");
         if (gsyncSupport.HasValue)
             SetElement(prof, "GsyncSupport", gsyncSupport.Value ? "true" : "false");
         if (hdrSupport.HasValue)
@@ -1162,6 +1162,13 @@ public sealed class LosslessScalingService
 
     private void SaveDocumentAtomically(XDocument doc)
     {
+        // Auto-heal any legacy invalid <LSFGSize>DEFAULT</LSFGSize> written by older builds to valid BALANCED enum
+        foreach (var el in doc.Descendants("LSFGSize"))
+        {
+            if (string.Equals(el.Value?.Trim(), "DEFAULT", StringComparison.OrdinalIgnoreCase))
+                el.Value = "BALANCED";
+        }
+
         string? dir = Path.GetDirectoryName(_settingsXmlPath);
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);

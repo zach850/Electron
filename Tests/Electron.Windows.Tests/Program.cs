@@ -847,8 +847,9 @@ try
 
     // Verify Crisp 2x (DEFAULT quality), VRR 3x (65% Flow), Flow 90%, HDR/G-Sync toggles & DiscoverPrimaryGameExe
     Assert(lsSvc.ApplyPreset("crisp", monitorHz: 144).Ok && !lsSvc.GetStatus().PerformanceMode && lsSvc.GetStatus().FlowScale == 100 &&
-           File.ReadAllText(lsXml).Contains("<LSFGSize>DEFAULT</LSFGSize>"),
-        "Crisp 2x button writes <LSFGSize>DEFAULT</LSFGSize> & 100% Flow Scale");
+           File.ReadAllText(lsXml).Contains("<LSFGSize>BALANCED</LSFGSize>") &&
+           !File.ReadAllText(lsXml).Contains("<LSFGSize>DEFAULT</LSFGSize>"),
+        "Crisp 2x button writes valid <LSFGSize>BALANCED</LSFGSize> & 100% Flow Scale");
     Assert(lsSvc.ApplyPreset("vrr", monitorHz: 144).Ok && lsSvc.GetStatus().Multiplier == 3 && lsSvc.GetStatus().FlowScale == 65 && lsSvc.GetStatus().PresetId == "vrr",
         "VRR 3x button writes 3x multiplier & 65% Flow Scale");
     Assert(lsSvc.UpdateDefaultProfile(flowScale: 90, hdrSupport: true, gsyncSupport: false).Ok &&
