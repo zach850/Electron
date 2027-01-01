@@ -175,8 +175,8 @@ public partial class MainWindow : Window
         HighlightChartMode();
         SelectTab("overview");
         _initializing = false;
-        // Run disk health audit in background priority so the window appears instantaneously after UAC!
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, RefreshHealthAudit);
+        // Run disk/WMI/EventLog health audit on a real worker thread so the UI never freezes on first open!
+        RefreshHealthAuditAsync();
 
         // One-shot startup update check (4s delay, zero polling, invisible if already latest!)
         _ = Task.Run(async () =>
@@ -322,6 +322,7 @@ public partial class MainWindow : Window
         {
             bool winStartup = _app.Watchdog.IsWindowsStartupEnabled();
             var drsStatus = _app.NvidiaDrs.ReadStatus();
+            var lsStatus = _app.LosslessScaling.GetStatus();
             Dispatcher.BeginInvoke(() =>
             {
                 bool prev = _initializing;
@@ -330,7 +331,7 @@ public partial class MainWindow : Window
                 ChkStartMinimized.IsEnabled = winStartup;
                 _initializing = prev;
                 ApplyNvidiaDrsStatusToUi(drsStatus);
-                RefreshWinLsfgUi();
+                ApplyWinLsfgStatusToUi(lsStatus);
             });
         });
     }
@@ -340,7 +341,14 @@ public partial class MainWindow : Window
         RefreshPcFansUi();
     }
 
-    private void RefreshNvidiaDrsUi() => ApplyNvidiaDrsStatusToUi(_app.NvidiaDrs.ReadStatus());
+    private void RefreshNvidiaDrsUi()
+    {
+        Task.Run(() =>
+        {
+            var st = _app.NvidiaDrs.ReadStatus();
+            Dispatcher.BeginInvoke(() => ApplyNvidiaDrsStatusToUi(st));
+        });
+    }
 
     private void ApplyNvidiaDrsStatusToUi(NvidiaDrsStatus st)
     {
@@ -399,7 +407,16 @@ public partial class MainWindow : Window
     private void RefreshWinLsfgUi()
     {
         if (WinLsfgCard == null) return;
-        var st = _app.LosslessScaling.GetStatus();
+        Task.Run(() =>
+        {
+            var st = _app.LosslessScaling.GetStatus();
+            Dispatcher.BeginInvoke(() => ApplyWinLsfgStatusToUi(st));
+        });
+    }
+
+    private void ApplyWinLsfgStatusToUi(WindowsLsfgStatus st)
+    {
+        if (WinLsfgCard == null) return;
         bool prev = _initializing;
         _initializing = true;
 
@@ -3841,8 +3858,11 @@ public partial class MainWindow : Window
     public void OnGamesLoaded()
     {
         _lastGamesScanUtc = DateTime.UtcNow;
-        RenderGamesList();
-        RenderSessionHistory();
+        if (TabGames.Visibility == Visibility.Visible)
+        {
+            RenderGamesList();
+            RenderSessionHistory();
+        }
         RefreshFocusLiveStatus();
     }
 
@@ -4410,17 +4430,43 @@ public partial class MainWindow : Window
         RefreshHealthAudit();
     }
 
-    private void RefreshHealthAudit()
+    private int _healthAuditRunning;
+
+    private void RefreshHealthAudit() => RefreshHealthAuditAsync();
+
+    private void RefreshHealthAuditAsync()
     {
-        var specs = _app.HardwareSpecs.GetSpecs();
-        var gpuId = _app.Nvml.GetGpuPciIdentity();
-        var report = _app.HealthAudit.RunAudit(
-            specs,
-            _app.LatestTelemetry.PcieLink,
-            _app.LatestTelemetry,
-            _app.Nvml.GetBar1TotalMb(),
-            _app.Nvml.GetVbiosVersion(),
-            gpuId);
+        if (System.Threading.Interlocked.CompareExchange(ref _healthAuditRunning, 1, 0) != 0)
+            return;
+
+        var liveSnap = _app.LatestTelemetry;
+        Task.Run(() =>
+        {
+            try
+            {
+                var specs = _app.HardwareSpecs.GetSpecs();
+                var gpuId = _app.Nvml.GetGpuPciIdentity();
+                int bar1Mb = _app.Nvml.GetBar1TotalMb();
+                string? vbios = _app.Nvml.GetVbiosVersion();
+                var report = _app.HealthAudit.RunAudit(
+                    specs,
+                    liveSnap.PcieLink,
+                    liveSnap,
+                    bar1Mb,
+                    vbios,
+                    gpuId);
+                Dispatcher.BeginInvoke(() => RenderHealthReport(report));
+            }
+            catch { }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref _healthAuditRunning, 0);
+            }
+        });
+    }
+
+    private void RenderHealthReport(HealthAuditReport report)
+    {
         _lastHealthReport = report;
 
         TxtHealthScore.Text = $"{report.Score}";

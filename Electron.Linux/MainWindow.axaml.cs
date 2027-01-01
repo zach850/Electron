@@ -531,7 +531,13 @@ public partial class MainWindow : Window
         if (tab == "hardware")
             RefreshHardwareTab(_latest);
         if (tab == "health")
-            RenderHealthReport(_app.HealthAudit.RunAudit());
+        {
+            Task.Run(() =>
+            {
+                var rep = _app.HealthAudit.RunAudit();
+                Dispatcher.UIThread.Post(() => RenderHealthReport(rep));
+            });
+        }
     }
 
     private static void SetNavHighlight(Button btn, bool active)
@@ -3027,9 +3033,16 @@ public partial class MainWindow : Window
                 string itemId = item.Id;
                 fixBtn.Click += (_, _) =>
                 {
-                    var r = _app.HealthAudit.ApplyFix(itemId);
-                    ShowToast(r.Message, !r.Ok);
-                    RenderHealthReport(_app.HealthAudit.RunAudit());
+                    Task.Run(() =>
+                    {
+                        var r = _app.HealthAudit.ApplyFix(itemId);
+                        var rep = _app.HealthAudit.RunAudit();
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            ShowToast(r.Message, !r.Ok);
+                            RenderHealthReport(rep);
+                        });
+                    });
                 };
                 DockPanel.SetDock(fixBtn, Dock.Right);
                 dp.Children.Add(fixBtn);
