@@ -1043,8 +1043,9 @@
                             <Border Style="{StaticResource CardBorder}" Margin="0,0,0,16">
                                 <StackPanel>
                                     <TextBlock Text="Startup &amp; Boot Safety" FontSize="15" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Auto-start silently in the tray with zero UAC prompts, and protect against unstable boot undervolts." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,14"/>
-                                    <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (silent Admin tray)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,14" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                    <TextBlock Text="Auto-start on Windows logon with zero UAC prompts, and protect against unstable boot undervolts." FontSize="12" Foreground="#94A3B8" Margin="0,2,0,14"/>
+                                    <CheckBox x:Name="ChkLaunchWithWindows" Content="Start with Windows (Admin, zero UAC prompt)" Style="{StaticResource ToggleSwitch}" Margin="0,0,0,10" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
+                                    <CheckBox x:Name="ChkStartMinimized" Content="Start minimized to system tray on boot (unchecked = opens Electron window on start)" Style="{StaticResource ToggleSwitch}" Margin="24,0,0,14" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
                                     <CheckBox x:Name="ChkApplyStartupProfile" Content="Restore active GPU profile on boot (auto-saves current profile · 30s watchdog)" Style="{StaticResource ToggleSwitch}" Checked="StartupOption_Changed" Unchecked="StartupOption_Changed"/>
                                 </StackPanel>
                             </Border>

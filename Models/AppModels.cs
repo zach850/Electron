@@ -317,6 +317,7 @@ public sealed class StartupProfileConfig
 {
     public bool ApplyOnStartup { get; set; }
     public bool LaunchWithWindows { get; set; }
+    public bool StartMinimized { get; set; }
     public string SavedLabel { get; set; } = "Factory Stock";
     public int CoreVfOffsetMhz { get; set; }
     public int MaxClockMhz { get; set; }

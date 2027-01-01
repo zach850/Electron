@@ -11,6 +11,7 @@ REPO="zach850/Electron"
 INSTALL_DIR="${HOME}/.local/share/electron"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
 
 if [[ "${1:-}" == "--check" ]]; then
@@ -39,7 +40,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     sudo rm -f /etc/systemd/system/electron-daemon.service /etc/udev/rules.d/99-electron-tuning.rules /usr/local/bin/electron-daemon
     sudo systemctl daemon-reload 2>/dev/null || true
   fi
-  rm -rf "$INSTALL_DIR" "$BIN_DIR/electron" "$APP_DIR/electron.desktop" "$ICON_DIR/electron.png"
+  rm -rf "$INSTALL_DIR" "$BIN_DIR/electron" "$APP_DIR/electron.desktop" "$AUTOSTART_DIR/electron.desktop" "$ICON_DIR/electron.png"
   echo "Electron removed cleanly."
   exit 0
 fi
@@ -73,6 +74,7 @@ if [[ -z "$DOWNLOAD_URL" ]]; then
     dotnet publish "$TMP_DIR/src/Electron.Linux/Electron.Linux.csproj" \
       -c Release -r linux-x64 --self-contained true \
       -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+      -p:PublishReadyToRun=true \
       -o "$TMP_DIR/out"
     mkdir -p "$INSTALL_DIR"
     cp -f "$TMP_DIR/out/Electron" "$INSTALL_DIR/Electron"
@@ -93,7 +95,7 @@ chmod +x "$INSTALL_DIR/Electron"
 printf '%s' "${LATEST_TAG:-v1.2.0}" > "$INSTALL_DIR/version.txt"
 
 echo "[2/3] Creating launcher (~/.local/bin/electron & desktop entry)..."
-mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
+mkdir -p "$BIN_DIR" "$APP_DIR" "$AUTOSTART_DIR" "$ICON_DIR"
 ln -sf "$INSTALL_DIR/Electron" "$BIN_DIR/electron"
 
 if [[ -f "$INSTALL_DIR/electron.png" ]]; then
@@ -111,6 +113,9 @@ Type=Application
 Categories=Utility;System;Game;
 StartupWMClass=Electron
 EOF
+
+cp -f "$APP_DIR/electron.desktop" "$AUTOSTART_DIR/electron.desktop"
+printf 'X-GNOME-Autostart-enabled=true\n' >> "$AUTOSTART_DIR/electron.desktop"
 
 update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 

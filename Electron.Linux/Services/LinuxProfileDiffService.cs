@@ -422,41 +422,54 @@ public sealed class LinuxProfileDiffService
                     entry.HighVoltageCount++;
                 }
 
-                // SOTA #1: 24-bin empirical V/F curve (or Watt-binned P/F curve when sysfs mV isn't exposed)
+                // SOTA #1: 24-bin empirical V/F curve (keep voltage-backed & watt-backed binning mutually exclusive per game)
                 if (snap.CoreClockMhz >= 500 && snap.PowerDrawW > 10)
                 {
-                    int binIdx;
-                    if (snap.VoltageMv >= VfBinMinMv)
+                    bool gameHasVoltage = gameSet.EmpiricalVfBins.Any(b => b.SumVoltageMv > 0);
+                    bool sampleHasVoltage = snap.VoltageMv >= VfBinMinMv;
+                    // Never mix watt-binned samples into voltage-backed bins (AMD voltages can briefly dip < 700 mV)
+                    if (!gameHasVoltage || sampleHasVoltage)
                     {
-                        binIdx = Math.Clamp((int)((snap.VoltageMv - VfBinMinMv) / VfBinStepMv), 0, VfBinCount - 1);
-                    }
-                    else
-                    {
-                        int maxW = Math.Max(40, snap.PowerMaxW > 0 ? snap.PowerMaxW : 300);
-                        binIdx = Math.Clamp((int)((snap.PowerDrawW / maxW) * (VfBinCount - 1)), 0, VfBinCount - 1);
-                    }
-
-                    VfCurveBin? bin = null;
-                    for (int i = 0; i < gameSet.EmpiricalVfBins.Count; i++)
-                    {
-                        if (gameSet.EmpiricalVfBins[i].BinIndex == binIdx)
+                        int binIdx;
+                        if (sampleHasVoltage)
                         {
-                            bin = gameSet.EmpiricalVfBins[i];
-                            break;
+                            binIdx = Math.Clamp((int)((snap.VoltageMv - VfBinMinMv) / VfBinStepMv), 0, VfBinCount - 1);
+                        }
+                        else if (snap.VoltageMv <= 0)
+                        {
+                            int maxW = Math.Max(40, snap.PowerMaxW > 0 ? snap.PowerMaxW : 300);
+                            binIdx = Math.Clamp((int)((snap.PowerDrawW / maxW) * (VfBinCount - 1)), 0, VfBinCount - 1);
+                        }
+                        else
+                        {
+                            binIdx = -1;
+                        }
+
+                        if (binIdx >= 0)
+                        {
+                            VfCurveBin? bin = null;
+                            for (int i = 0; i < gameSet.EmpiricalVfBins.Count; i++)
+                            {
+                                if (gameSet.EmpiricalVfBins[i].BinIndex == binIdx)
+                                {
+                                    bin = gameSet.EmpiricalVfBins[i];
+                                    break;
+                                }
+                            }
+                            if (bin == null)
+                            {
+                                bin = new VfCurveBin { BinIndex = binIdx };
+                                gameSet.EmpiricalVfBins.Add(bin);
+                            }
+                            double baseClock = snap.GpuVendor.Equals("NVIDIA", StringComparison.OrdinalIgnoreCase) && snap.SupportsVfOffset
+                                ? Math.Max(400, snap.CoreClockMhz - snap.CoreVfOffsetMhz)
+                                : snap.CoreClockMhz;
+                            bin.Samples++;
+                            if (sampleHasVoltage) bin.SumVoltageMv += snap.VoltageMv;
+                            bin.SumBaseClockMhz += baseClock;
+                            bin.SumWatts += snap.PowerDrawW;
                         }
                     }
-                    if (bin == null)
-                    {
-                        bin = new VfCurveBin { BinIndex = binIdx };
-                        gameSet.EmpiricalVfBins.Add(bin);
-                    }
-                    double baseClock = snap.GpuVendor.Equals("NVIDIA", StringComparison.OrdinalIgnoreCase) && snap.SupportsVfOffset
-                        ? Math.Max(400, snap.CoreClockMhz - snap.CoreVfOffsetMhz)
-                        : snap.CoreClockMhz;
-                    bin.Samples++;
-                    if (snap.VoltageMv >= VfBinMinMv) bin.SumVoltageMv += snap.VoltageMv;
-                    bin.SumBaseClockMhz += baseClock;
-                    bin.SumWatts += snap.PowerDrawW;
                 }
             }
 
@@ -812,18 +825,20 @@ public sealed class LinuxProfileDiffService
             }).ToList();
             if (contenders.Count == 0) contenders = new List<DiffRowView> { fastest };
 
+            double maxMhzPerW = Math.Max(0.1, contenders.Max(r => r.AvgWatts > 1 ? r.AvgClockMhz / r.AvgWatts : 0));
+
             double Score(DiffRowView r)
             {
                 double clkRatio = r.AvgClockMhz / fastestClock;
                 double fpsRatio = hasFps && loadMatched ? (r.AvgFps / fastestFps) : clkRatio;
-                double mhzPerW = r.AvgWatts > 1 ? r.AvgClockMhz / r.AvgWatts : 0;
+                double effNorm = r.AvgWatts > 1 ? (r.AvgClockMhz / r.AvgWatts) / maxMhzPerW : 0;
                 double voltKnee = empiricalKnee is { VoltageBacked: true } ? empiricalKnee.KneeVoltageMv : 1020;
                 double voltPenalty = r.AvgVoltageMv > voltKnee + 25 ? (r.AvgVoltageMv - (voltKnee + 25)) * (goal == "competitive" ? 0.02 : 0.045) : 0;
                 double heatPenalty = r.AvgHotspotC >= 85 ? (r.AvgHotspotC - 85) * 0.6 : (r.AvgTempC >= 78 ? (r.AvgTempC - 78) * 0.5 : 0);
                 double paretoBonus = r.IsParetoOptimal ? 1.5 : 0;
                 if (goal == "competitive")
-                    return (clkRatio * 46.0) + (fpsRatio * 34.0) + (mhzPerW * 0.8) + paretoBonus - voltPenalty - heatPenalty;
-                return (clkRatio * 35.0) + (fpsRatio * 25.0) + (mhzPerW * 2.2) + paretoBonus - voltPenalty - heatPenalty;
+                    return (clkRatio * 46.0) + (fpsRatio * 34.0) + (effNorm * 10.0) + paretoBonus - voltPenalty - heatPenalty;
+                return (clkRatio * 35.0) + (fpsRatio * 25.0) + (effNorm * 28.0) + paretoBonus - voltPenalty - heatPenalty;
             }
 
             winner = contenders.OrderByDescending(Score).First();
@@ -1122,8 +1137,9 @@ public sealed class LinuxProfileDiffService
             }
         }
 
+        int vfTol = isAmd ? 5 : 10;
         bool AlreadyExists(int vf, int cap, int pow) => existingCustomProfiles.Any(cp =>
-            Math.Abs(cp.CoreVfOffsetMhz - vf) <= 10 &&
+            Math.Abs(cp.CoreVfOffsetMhz - vf) <= vfTol &&
             Math.Abs(cp.MaxClockMhz - cap) <= 15 &&
             Math.Abs(cp.PowerLimitW - pow) <= 10);
 
@@ -1141,7 +1157,7 @@ public sealed class LinuxProfileDiffService
             ? hiRow.AvgClockMhz
             : Math.Max(balPreset.MaxClockMhz + 90, maxClockMhz > 0 ? maxClockMhz - 90 : balPreset.MaxClockMhz + 90);
         int baseUvClock = uvRow != null
-            ? Math.Max(balPreset.MaxClockMhz, uvRow.AvgClockMhz)
+            ? (uvRow.AvgClockMhz > 0 ? uvRow.AvgClockMhz : balPreset.MaxClockMhz)
             : (balPreset.MaxClockMhz > 0 ? balPreset.MaxClockMhz : observedPeak - 75);
 
         int sweetVf = isAmd
@@ -1180,7 +1196,9 @@ public sealed class LinuxProfileDiffService
             int kneeTarget = isAmd
                 ? Snap15(empiricalKnee.KneeBaseClockMhz + 30)
                 : Snap15(empiricalKnee.KneeBaseClockMhz + sweetVf);
-            sweetCap = Snap15(Math.Clamp(kneeTarget, baseUvClock + 15, Math.Max(baseUvClock + 30, observedPeak - 15)));
+            int loCap = Math.Max(1200, Math.Min(baseUvClock, kneeTarget));
+            int hiCap = Math.Max(loCap + 15, observedPeak - 15);
+            sweetCap = Snap15(Math.Clamp(kneeTarget, loCap, hiCap));
             string kneeLabel = empiricalKnee.VoltageBacked ? $"{empiricalKnee.KneeVoltageMv} mV" : $"{empiricalKnee.KneeWatts:F0}W";
             kneeBasis = $"pinned to your measured {kneeLabel} efficiency sweet spot ({empiricalKnee.PreKneeWattsPer15Mhz:F1}W vs {empiricalKnee.PostKneeWattsPer15Mhz:F1}W per +15 MHz)";
         }

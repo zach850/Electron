@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -20,7 +21,9 @@ public sealed class LinuxMiniHudWindow : Window
 
     // Compact 1-line elements
     private readonly TextBlock _cPower;
+    private readonly TextBlock _cSep1;
     private readonly TextBlock _cGpu;
+    private readonly TextBlock _cSep2;
     private readonly TextBlock _cCpu;
     private readonly TextBlock _cBat;
     private readonly TextBlock _cFans;
@@ -59,7 +62,9 @@ public sealed class LinuxMiniHudWindow : Window
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
 
         _cPower = MakeVal("0.0W", "#22D3EE", true);
+        _cSep1 = MakeSep();
         _cGpu = MakeVal("GPU 0°C", "#34D399", false);
+        _cSep2 = MakeSep();
         _cCpu = MakeVal("CPU 0°C", "#E2E8F0", false);
         _cBat = MakeVal("", "#34D399", false);
         _cFans = MakeVal("", "#C4B5FD", false);
@@ -73,9 +78,9 @@ public sealed class LinuxMiniHudWindow : Window
             {
                 MakeVal("⚡", "#22D3EE", true),
                 _cPower,
-                MakeSep(),
+                _cSep1,
                 _cGpu,
-                MakeSep(),
+                _cSep2,
                 _cCpu,
                 _cBat,
                 _cFans,
@@ -188,14 +193,19 @@ public sealed class LinuxMiniHudWindow : Window
 
         _cPower.IsVisible = _showPower;
         _cPower.Text = lim > 0 ? $"{w:F1}W / {lim}W" : $"{w:F1}W";
-        _cGpu.IsVisible = _showGpu;
-        _cGpu.Text = _showVram
+        bool showGpuCompact = _showGpu || _showVram;
+        _cGpu.IsVisible = showGpuCompact;
+        _cGpu.Text = _showGpu && _showVram
             ? $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C ({gpu.VramUsedMb / 1024.0:F1}G)"
-            : $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C";
+            : (_showGpu
+                ? $"GPU {gpu.GpuLoadPercent}% {gpu.TempC}°C"
+                : $"VRAM {gpu.VramUsedMb / 1024.0:F1}G");
         _cGpu.Foreground = Brush(gpuColor);
         _cCpu.IsVisible = _showCpu;
         _cCpu.Text = gpu.CpuTempAvailable ? $"CPU {gpu.CpuLoadPercent}% {gpu.CpuTempC:F0}°C" : $"CPU {gpu.CpuLoadPercent}%";
         _cCpu.Foreground = Brush(cpuColor);
+        _cSep1.IsVisible = _showPower && (showGpuCompact || _showCpu);
+        _cSep2.IsVisible = showGpuCompact && _showCpu;
 
         bool showBat = _showBattery && hh.HasBattery;
         _cBat.IsVisible = showBat;
@@ -230,9 +240,16 @@ public sealed class LinuxMiniHudWindow : Window
                 : $"⚡ Electron  •  {w:F1}W{(lim > 0 ? $" / {lim}W" : "")}  •  {modeTag}{lsfgSuffix}";
 
             _eGpuRow.IsVisible = _showGpu || _showVram;
-            _eGpuRow.Text = isStack
-                ? $"GPU {gpu.GpuLoadPercent}% · {gpu.TempC}°C{(_showVram ? $" · {gpu.VramUsedMb / 1024.0:F1}G" : "")}"
-                : $"GPU  {gpu.GpuLoadPercent}%  •  {gpu.CoreClockMhz} MHz  •  {gpu.TempC}°C{(_showVram ? $"  •  VRAM {gpu.VramUsedMb / 1024.0:F1}G" : "")}";
+            if (_showGpu)
+            {
+                _eGpuRow.Text = isStack
+                    ? $"GPU {gpu.GpuLoadPercent}% · {gpu.TempC}°C{(_showVram ? $" · {gpu.VramUsedMb / 1024.0:F1}G" : "")}"
+                    : $"GPU  {gpu.GpuLoadPercent}%  •  {gpu.CoreClockMhz} MHz  •  {gpu.TempC}°C{(_showVram ? $"  •  VRAM {gpu.VramUsedMb / 1024.0:F1}G" : "")}";
+            }
+            else if (_showVram)
+            {
+                _eGpuRow.Text = $"VRAM  {gpu.VramUsedMb / 1024.0:F1} / {gpu.VramTotalMb / 1024.0:F0} GB";
+            }
             _eGpuRow.Foreground = Brush(gpuColor);
 
             _eCpuRow.IsVisible = _showCpu;
@@ -257,15 +274,15 @@ public sealed class LinuxMiniHudWindow : Window
             }
         }
 
-        if (!_userDragged)
-            PositionToCorner();
+        // Do not re-call PositionToCorner() every 1s tick — under Wayland/XWayland or WM Super+Drag
+        // that snaps the window back and fights the compositor. Corner/size handlers reposition when needed.
     }
 
     public void PositionToCorner()
     {
         try
         {
-            var screen = Screens.Primary;
+            var screen = Screens.Primary ?? Screens.All.FirstOrDefault();
             if (screen == null) return;
             var wa = screen.WorkingArea;
             double scale = Math.Max(1.0, screen.Scaling);

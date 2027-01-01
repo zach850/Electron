@@ -51,9 +51,11 @@ public sealed class CpuSensorService : IDisposable
 
     private static readonly IntPtr InvalidHandle = new(-1);
 
+    private readonly object _lhmLock = new();
     private Computer? _computer;
     private IHardware? _cpuHardware;
-    private bool _lhmReady;
+    private volatile bool _lhmReady;
+    private volatile bool _disposed;
     private DateTime _lastTempPollUtc = DateTime.MinValue;
     private bool _cachedTempAvailable;
     private double _cachedTempC;
@@ -65,7 +67,8 @@ public sealed class CpuSensorService : IDisposable
     public CpuSensorService()
     {
         RefreshPawnIoStatus();
-        TryInitCpuTempSensor();
+        if (IsPawnIoInstalled)
+            _ = Task.Run(TryInitCpuTempSensor);
     }
 
     public void RefreshPawnIoStatus()
@@ -95,20 +98,30 @@ public sealed class CpuSensorService : IDisposable
 
     private void TryInitCpuTempSensor()
     {
-        if (!IsPawnIoInstalled) return;
-        try
+        if (!IsPawnIoInstalled || _disposed) return;
+        lock (_lhmLock)
         {
-            // Enable ONLY CPU sensors (skips GPU/disks/mobo/network so overhead stays <0.02% CPU!)
-            _computer = new Computer { IsCpuEnabled = true };
-            _computer.Open();
-            _cpuHardware = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
-            _lhmReady = _cpuHardware != null;
-            if (_lhmReady)
-                SensorStatus = "PawnIO Signed Driver Active — Live CPU Package Temperature Ready";
-        }
-        catch
-        {
-            _lhmReady = false;
+            if (_disposed || _lhmReady) return;
+            try
+            {
+                // Enable ONLY CPU sensors (skips GPU/disks/mobo/network so overhead stays <0.02% CPU!)
+                var comp = new Computer { IsCpuEnabled = true };
+                comp.Open();
+                if (_disposed)
+                {
+                    try { comp.Close(); } catch { }
+                    return;
+                }
+                _computer = comp;
+                _cpuHardware = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
+                _lhmReady = _cpuHardware != null;
+                if (_lhmReady)
+                    SensorStatus = "PawnIO Signed Driver Active — Live CPU Package Temperature Ready";
+            }
+            catch
+            {
+                _lhmReady = false;
+            }
         }
     }
 
@@ -210,9 +223,13 @@ public sealed class CpuSensorService : IDisposable
 
     public void Dispose()
     {
-        try { _computer?.Close(); } catch { }
-        _computer = null;
-        _cpuHardware = null;
-        _lhmReady = false;
+        _disposed = true;
+        lock (_lhmLock)
+        {
+            try { _computer?.Close(); } catch { }
+            _computer = null;
+            _cpuHardware = null;
+            _lhmReady = false;
+        }
     }
 }

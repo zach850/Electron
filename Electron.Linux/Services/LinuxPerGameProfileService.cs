@@ -26,6 +26,7 @@ public sealed class LinuxPerGameProfileService
     }
 
     private readonly LinuxGpuService _gpu;
+    private readonly object _sessionLock = new();
     private readonly LinuxSettingsStore _store;
     private readonly Action<string>? _onProfileApplied;
     private readonly LinuxLsfgService? _lsfg;
@@ -110,70 +111,62 @@ public sealed class LinuxPerGameProfileService
         _store.Save();
 
         // If this game is currently playing, apply Fan Preset & LSFG multiplier live while keeping saved pre-game values for exit revert
-        if (IsSessionActive && string.Equals(_activeGameKey, key, StringComparison.OrdinalIgnoreCase))
+        lock (_sessionLock)
         {
-            if (LinuxEnvironment.IsRoot())
+            if (IsSessionActive && string.Equals(_activeGameKey, key, StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrWhiteSpace(extras.FanPreset))
+                if (CanControlHardware())
                 {
-                    if (!_appliedFanPreset)
+                    if (!string.IsNullOrWhiteSpace(extras.FanPreset))
                     {
-                        _savedFanCurve = new FanCurveConfig
+                        if (!_appliedFanPreset)
+                            _savedFanCurve = SnapshotGpuFanCurve();
+                        ApplyGpuFanPreset(extras.FanPreset);
+                        _appliedFanPreset = true;
+                    }
+                    else if (_appliedFanPreset && _savedFanCurve != null)
+                    {
+                        RestoreSavedGpuFanCurve();
+                    }
+                }
+
+                if (_lsfg != null)
+                {
+                    int lsMult = LinuxLsfgService.ParseMultiplier(extras.LsfgMode);
+                    if (lsMult >= 1)
+                    {
+                        var lsSt = _lsfg.GetStatus();
+                        if (lsSt.Installed)
                         {
-                            Enabled = _gpu.FanCurve.Enabled,
-                            FanLowPct = _gpu.FanCurve.FanLowPct,
-                            FanMidPct = _gpu.FanCurve.FanMidPct,
-                            FanHighPct = _gpu.FanCurve.FanHighPct,
-                        };
+                            if (!_appliedLsfgOverride) _savedLsfgMultiplier = lsSt.Multiplier;
+                            if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
+                                _appliedLsfgOverride = true;
+                        }
                     }
-                    ApplyGpuFanPreset(extras.FanPreset);
-                    _appliedFanPreset = true;
-                }
-                else if (_appliedFanPreset && _savedFanCurve != null)
-                {
-                    _gpu.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
-                    _gpu.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
-                    _gpu.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
-                    _gpu.FanCurve.Enabled = _savedFanCurve.Enabled;
-                    if (!_savedFanCurve.Enabled) _gpu.RestoreGpuBiosFan();
-                    _appliedFanPreset = false;
-                    _savedFanCurve = null;
-                }
-            }
-
-            if (_lsfg != null)
-            {
-                int lsMult = LinuxLsfgService.ParseMultiplier(extras.LsfgMode);
-                if (lsMult >= 1)
-                {
-                    var lsSt = _lsfg.GetStatus();
-                    if (lsSt.Installed)
+                    else if (_appliedLsfgOverride)
                     {
-                        if (!_appliedLsfgOverride) _savedLsfgMultiplier = lsSt.Multiplier;
-                        if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
-                            _appliedLsfgOverride = true;
+                        _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
+                        _appliedLsfgOverride = false;
+                        _savedLsfgMultiplier = 0;
                     }
                 }
-                else if (_appliedLsfgOverride)
-                {
-                    _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
-                    _appliedLsfgOverride = false;
-                    _savedLsfgMultiplier = 0;
-                }
-            }
 
-            ActiveGameChanged?.Invoke();
+                ActiveGameChanged?.Invoke();
+            }
         }
     }
 
     public void RecordSessionSample(LinuxTelemetrySnapshot snap, double liveFps = 0)
     {
-        if (!IsSessionActive) return;
         if (snap.GpuLoadPercent < 25) return;
-        bool hitch = _sessionSamples.Count >= 5 && snap.CoreClockMhz > 0 &&
-                     snap.CoreClockMhz <= _sessionSamples[^1].ClockMhz - 180;
-        _sessionSamples.Add((liveFps, snap.PowerDrawW, snap.TempC, snap.CoreClockMhz, hitch));
-        if (_sessionSamples.Count > 14400) _sessionSamples.RemoveAt(0);
+        lock (_sessionLock)
+        {
+            if (!IsSessionActive) return;
+            bool hitch = _sessionSamples.Count >= 5 && snap.CoreClockMhz > 0 &&
+                         snap.CoreClockMhz <= _sessionSamples[^1].ClockMhz - 180;
+            _sessionSamples.Add((liveFps, snap.PowerDrawW, snap.TempC, snap.CoreClockMhz, hitch));
+            if (_sessionSamples.Count > 14400) _sessionSamples.RemoveAt(0);
+        }
     }
 
     private static readonly string[] IgnoredCmdlineTokens =
@@ -197,14 +190,18 @@ public sealed class LinuxPerGameProfileService
     /// <summary>
     /// Matches a running process cmdline (native or Proton/Wine) against configured per-game profiles.
     /// </summary>
-    public LinuxGameInfo? MatchCmdlineToCustomizedGame(string cmdline)
+    public LinuxGameInfo? MatchCmdlineToCustomizedGame(string cmdline, string? cwdPath = null)
     {
-        if (string.IsNullOrWhiteSpace(cmdline) || (_store.Settings.PerGameProfiles.Count == 0 && _store.Settings.PerGameExtras.Count == 0))
+        if ((string.IsNullOrWhiteSpace(cmdline) && string.IsNullOrWhiteSpace(cwdPath)) ||
+            (_store.Settings.PerGameProfiles.Count == 0 && _store.Settings.PerGameExtras.Count == 0))
             return null;
+
+        string normCmd = (cmdline ?? "").Replace('\\', '/');
+        string normCwd = (cwdPath ?? "").Replace('\\', '/');
 
         foreach (var tok in IgnoredCmdlineTokens)
         {
-            if (cmdline.Contains(tok, StringComparison.OrdinalIgnoreCase))
+            if (normCmd.Contains(tok, StringComparison.OrdinalIgnoreCase))
                 return null;
         }
 
@@ -214,12 +211,22 @@ public sealed class LinuxPerGameProfileService
             bool hasExtra = GetExtras(g).HasAnyOverride;
             if (assigned.Equals("stock", StringComparison.OrdinalIgnoreCase) && !hasExtra) continue;
 
-            if (!string.IsNullOrWhiteSpace(g.InstallDir) &&
-                cmdline.Contains(g.InstallDir, StringComparison.OrdinalIgnoreCase))
-                return g;
+            string normInstall = (g.InstallDir ?? "").Replace('\\', '/').TrimEnd('/');
+            if (!string.IsNullOrWhiteSpace(normInstall))
+            {
+                if (normCmd.Contains(normInstall, StringComparison.OrdinalIgnoreCase))
+                    return g;
+                if (!string.IsNullOrWhiteSpace(normCwd) &&
+                    normCwd.StartsWith(normInstall, StringComparison.OrdinalIgnoreCase))
+                    return g;
+            }
 
-            string dirName = Path.GetFileName(g.InstallDir.TrimEnd('/', '\\'));
-            if (dirName.Length >= 4 && cmdline.Contains(dirName, StringComparison.OrdinalIgnoreCase))
+            // Require path-separator boundaries so games like "Portal", "Control", "Rust" never false-match
+            // system binaries like xdg-desktop-portal, gnome-control-center, or rust-analyzer.
+            string dirName = Path.GetFileName(normInstall);
+            if (dirName.Length >= 4 &&
+                (normCmd.Contains($"/{dirName}/", StringComparison.OrdinalIgnoreCase) ||
+                 normCmd.EndsWith($"/{dirName}", StringComparison.OrdinalIgnoreCase)))
                 return g;
         }
         return null;
@@ -246,7 +253,14 @@ public sealed class LinuxPerGameProfileService
                     if (!File.Exists(cmdFile)) continue;
                     string raw = File.ReadAllText(cmdFile).Replace('\0', ' ');
                     if (raw.Length < 4) continue;
-                    var hit = MatchCmdlineToCustomizedGame(raw);
+                    string? cwd = null;
+                    try
+                    {
+                        var cwdInfo = new FileInfo(Path.Combine(dir, "cwd"));
+                        cwd = cwdInfo.LinkTarget;
+                    }
+                    catch { }
+                    var hit = MatchCmdlineToCustomizedGame(raw, cwd);
                     if (hit != null)
                     {
                         string statFile = Path.Combine(dir, "stat");
@@ -261,81 +275,81 @@ public sealed class LinuxPerGameProfileService
         }
         catch { }
 
-        if (matched != null)
+        bool notifyChanged = false;
+        lock (_sessionLock)
         {
-            string key = GetGameKey(matched);
-            if (_activeGameKey != key)
+            if (matched != null)
             {
-                if (!IsSessionActive)
-                    _preGameProfileId = _store.Settings.ActiveProfileId;
-
-                string targetProf = GetAssignedProfileId(matched);
-                ApplyProfileById(targetProf);
-
-                var ex = GetExtras(matched);
-                if (!string.IsNullOrWhiteSpace(ex.FanPreset) && LinuxEnvironment.IsRoot())
+                string key = GetGameKey(matched);
+                if (_activeGameKey != key)
                 {
-                    _savedFanCurve = new FanCurveConfig
+                    if (IsSessionActive)
                     {
-                        Enabled = _gpu.FanCurve.Enabled,
-                        FanLowPct = _gpu.FanCurve.FanLowPct,
-                        FanMidPct = _gpu.FanCurve.FanMidPct,
-                        FanHighPct = _gpu.FanCurve.FanHighPct,
-                    };
-                    ApplyGpuFanPreset(ex.FanPreset);
-                    _appliedFanPreset = true;
-                }
-                int lsMult = LinuxLsfgService.ParseMultiplier(ex.LsfgMode);
-                if (lsMult >= 1 && _lsfg != null)
-                {
-                    var lsSt = _lsfg.GetStatus();
-                    if (lsSt.Installed)
-                    {
-                        _savedLsfgMultiplier = lsSt.Multiplier;
-                        if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
-                            _appliedLsfgOverride = true;
+                        // Finalize previous Game A session & revert its overrides before switching directly to Game B
+                        int prevDurSec = Math.Max(1, (int)(DateTime.Now - _sessionStartedAt).TotalSeconds);
+                        string prevName = _activeGameName ?? "";
+                        string prevProf = _activeProfileId ?? "stock";
+                        SaveCompletedSessionLocked();
+                        RecordSessionStability(prevName, prevProf, prevDurSec);
+                        RestoreSavedGpuFanCurve();
+                        RestoreSavedLsfg();
                     }
-                }
+                    else
+                    {
+                        _preGameProfileId = _store.Settings.ActiveProfileId;
+                    }
 
-                _activeGameKey = key;
-                _activeGameName = matched.Name;
-                _activeProfileId = targetProf;
-                _sessionStartedAt = DateTime.Now;
-                _sessionSamples.Clear();
-                CheckQuickRelaunchSilentCrash(matched.Name);
-                ActiveGameChanged?.Invoke();
+                    string targetProf = GetAssignedProfileId(matched);
+                    ApplyProfileById(targetProf);
+
+                    var ex = GetExtras(matched);
+                    if (!string.IsNullOrWhiteSpace(ex.FanPreset) && CanControlHardware())
+                    {
+                        if (!_appliedFanPreset)
+                            _savedFanCurve = SnapshotGpuFanCurve();
+                        ApplyGpuFanPreset(ex.FanPreset);
+                        _appliedFanPreset = true;
+                    }
+                    int lsMult = LinuxLsfgService.ParseMultiplier(ex.LsfgMode);
+                    if (lsMult >= 1 && _lsfg != null)
+                    {
+                        var lsSt = _lsfg.GetStatus();
+                        if (lsSt.Installed)
+                        {
+                            if (!_appliedLsfgOverride) _savedLsfgMultiplier = lsSt.Multiplier;
+                            if (_lsfg.UpdateSettings(multiplier: lsMult).Ok)
+                                _appliedLsfgOverride = true;
+                        }
+                    }
+
+                    _activeGameKey = key;
+                    _activeGameName = matched.Name;
+                    _activeProfileId = targetProf;
+                    _sessionStartedAt = DateTime.Now;
+                    _sessionSamples.Clear();
+                    CheckQuickRelaunchSilentCrash(matched.Name);
+                    notifyChanged = true;
+                }
+            }
+            else if (IsSessionActive)
+            {
+                int endedDurSec = Math.Max(1, (int)(DateTime.Now - _sessionStartedAt).TotalSeconds);
+                string endedName = _activeGameName ?? "";
+                string endedProf = _activeProfileId ?? "stock";
+                SaveCompletedSessionLocked();
+                RecordSessionStability(endedName, endedProf, endedDurSec);
+                // Game exited -> cleanly revert to pre-game profile, fan curve & LSFG
+                ApplyProfileById(_preGameProfileId);
+                RestoreSavedGpuFanCurve();
+                RestoreSavedLsfg();
+                _activeGameKey = null;
+                _activeGameName = null;
+                _activeProfileId = null;
+                notifyChanged = true;
             }
         }
-        else if (IsSessionActive)
-        {
-            int endedDurSec = Math.Max(1, (int)(DateTime.Now - _sessionStartedAt).TotalSeconds);
-            string endedName = _activeGameName ?? "";
-            string endedProf = _activeProfileId ?? "stock";
-            SaveCompletedSession();
-            RecordSessionStability(endedName, endedProf, endedDurSec);
-            // Game exited -> cleanly revert to pre-game profile & fan curve
-            ApplyProfileById(_preGameProfileId);
-            if (_appliedFanPreset && _savedFanCurve != null && LinuxEnvironment.IsRoot())
-            {
-                _gpu.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
-                _gpu.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
-                _gpu.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
-                _gpu.FanCurve.Enabled = _savedFanCurve.Enabled;
-                if (!_savedFanCurve.Enabled) _gpu.RestoreGpuBiosFan();
-                _appliedFanPreset = false;
-                _savedFanCurve = null;
-            }
-            if (_appliedLsfgOverride && _lsfg != null)
-            {
-                _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
-                _appliedLsfgOverride = false;
-                _savedLsfgMultiplier = 0;
-            }
-            _activeGameKey = null;
-            _activeGameName = null;
-            _activeProfileId = null;
+        if (notifyChanged)
             ActiveGameChanged?.Invoke();
-        }
     }
 
     public static string ProvenKey(string gameName, string profileId) =>
@@ -464,7 +478,7 @@ public sealed class LinuxPerGameProfileService
         return (true, note);
     }
 
-    private void SaveCompletedSession()
+    private void SaveCompletedSessionLocked()
     {
         if (_sessionSamples.Count < 10 || string.IsNullOrWhiteSpace(_activeGameName))
         {
@@ -518,32 +532,70 @@ public sealed class LinuxPerGameProfileService
         SessionsChanged?.Invoke();
     }
 
+    private static bool CanControlHardware() => LinuxEnvironment.IsRoot() || LinuxDaemonClient.IsAvailable();
+
+    private FanCurveConfig SnapshotGpuFanCurve() => new()
+    {
+        Enabled = _gpu.FanCurve.Enabled,
+        TempLowC = _gpu.FanCurve.TempLowC,
+        FanLowPct = _gpu.FanCurve.FanLowPct,
+        TempMidC = _gpu.FanCurve.TempMidC,
+        FanMidPct = _gpu.FanCurve.FanMidPct,
+        TempHighC = _gpu.FanCurve.TempHighC,
+        FanHighPct = _gpu.FanCurve.FanHighPct,
+        HysteresisC = _gpu.FanCurve.HysteresisC,
+        RampDelaySeconds = _gpu.FanCurve.RampDelaySeconds,
+    };
+
+    private void RestoreSavedGpuFanCurve()
+    {
+        if (!_appliedFanPreset || _savedFanCurve == null || !CanControlHardware()) return;
+        _gpu.FanCurve.TempLowC = _savedFanCurve.TempLowC;
+        _gpu.FanCurve.FanLowPct = _savedFanCurve.FanLowPct;
+        _gpu.FanCurve.TempMidC = _savedFanCurve.TempMidC;
+        _gpu.FanCurve.FanMidPct = _savedFanCurve.FanMidPct;
+        _gpu.FanCurve.TempHighC = _savedFanCurve.TempHighC;
+        _gpu.FanCurve.FanHighPct = _savedFanCurve.FanHighPct;
+        _gpu.FanCurve.HysteresisC = _savedFanCurve.HysteresisC;
+        _gpu.FanCurve.RampDelaySeconds = _savedFanCurve.RampDelaySeconds;
+        _gpu.SetFanCurveEnabled(_savedFanCurve.Enabled);
+        _appliedFanPreset = false;
+        _savedFanCurve = null;
+    }
+
+    private void RestoreSavedLsfg()
+    {
+        if (!_appliedLsfgOverride || _lsfg == null) return;
+        _lsfg.UpdateSettings(multiplier: Math.Clamp(_savedLsfgMultiplier, 1, 4));
+        _appliedLsfgOverride = false;
+        _savedLsfgMultiplier = 0;
+    }
+
     private void ApplyGpuFanPreset(string preset)
     {
         switch (preset.Trim().ToLowerInvariant())
         {
             case "auto":
-                _gpu.FanCurve.Enabled = false;
-                _gpu.RestoreGpuBiosFan();
+                _gpu.SetFanCurveEnabled(false);
                 break;
             case "silent":
                 _gpu.FanCurve.FanLowPct = 30; _gpu.FanCurve.FanMidPct = 50; _gpu.FanCurve.FanHighPct = 75;
-                _gpu.FanCurve.Enabled = true;
+                _gpu.SetFanCurveEnabled(true);
                 break;
             case "balanced":
                 _gpu.FanCurve.FanLowPct = 35; _gpu.FanCurve.FanMidPct = 60; _gpu.FanCurve.FanHighPct = 85;
-                _gpu.FanCurve.Enabled = true;
+                _gpu.SetFanCurveEnabled(true);
                 break;
             case "cool":
                 _gpu.FanCurve.FanLowPct = 45; _gpu.FanCurve.FanMidPct = 75; _gpu.FanCurve.FanHighPct = 95;
-                _gpu.FanCurve.Enabled = true;
+                _gpu.SetFanCurveEnabled(true);
                 break;
         }
     }
 
     private void ApplyProfileById(string profileId)
     {
-        if (!LinuxEnvironment.IsRoot()) return;
+        if (!CanControlHardware()) return;
         var res = _gpu.ApplyProfile(profileId, _store.Settings.CustomProfiles);
         if (res.Ok)
         {

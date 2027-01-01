@@ -70,6 +70,8 @@ public partial class MainWindow : Window
 
         Closing += (_, _) =>
         {
+            try { _timer?.Stop(); } catch { }
+            try { _toastTimer?.Stop(); } catch { }
             try { _miniHud?.Close(); _miniHud = null; } catch { }
             _app.CleanupHardware();
         };
@@ -83,6 +85,12 @@ public partial class MainWindow : Window
             RenderProfilesGrid();
             SyncCustomSlidersToProfile(profId);
             RefreshGamesFocusBanner();
+            SyncMiniHudStyle();
+        });
+        _app.Lsfg.BrowserLsfgAutoStopped += () => Dispatcher.UIThread.Post(() =>
+        {
+            RefreshLinuxLsfgUi();
+            ShowToast("LSFG auto-reset to Off after closing cloud browser.");
         });
         _app.PerGameProfiles.ActiveGameChanged += () => Dispatcher.UIThread.Post(() =>
         {
@@ -111,7 +119,7 @@ public partial class MainWindow : Window
             });
         };
 
-        RefreshPrivilegeUi();
+        RefreshPrivilegeUi(allowBlockingPing: false);
         TopHandheldBadge.IsVisible = _app.Handheld.IsHandheld;
         SideBackendLabel.Text = _app.Handheld.IsHandheld
             ? $"{_app.Handheld.Backend} + EC"
@@ -128,7 +136,8 @@ public partial class MainWindow : Window
         HighlightChartMode();
         _initializing = false;
 
-        PollTick();
+        // Paint first frame immediately, then poll telemetry & LSFG status
+        Dispatcher.UIThread.Post(() => PollTick(), DispatcherPriority.Loaded);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => PollTick();
@@ -136,6 +145,9 @@ public partial class MainWindow : Window
 
         Task.Run(() =>
         {
+            bool daemonReady = !LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable(forceCheck: true);
+            Dispatcher.UIThread.Post(() => ApplyPrivilegeUi(LinuxEnvironment.IsRoot(), daemonReady));
+
             var games = _app.GameScanner.ScanAll();
             var health = _app.HealthAudit.RunAudit();
             Dispatcher.UIThread.Post(() =>
@@ -144,6 +156,7 @@ public partial class MainWindow : Window
                 _app.PerGameProfiles.UpdateGames(games);
                 RenderGamesList();
                 RenderHealthReport(health);
+                RefreshLinuxLsfgUi();
             });
         });
 
@@ -303,12 +316,6 @@ public partial class MainWindow : Window
         SliderPcRamp.Value = Math.Clamp(pcInit.RampDelaySeconds, 0, 8);
         UpdatePcFanLabels();
         RefreshSilentCrashBanner();
-        RefreshLinuxLsfgUi();
-        _app.Lsfg.BrowserLsfgAutoStopped += () => Dispatcher.UIThread.Post(() =>
-        {
-            RefreshLinuxLsfgUi();
-            ShowToast("LSFG auto-reset to Off after closing cloud browser.");
-        });
 
         var pc = _app.PcFans.Config;
         SliderPcLow.Value = Math.Clamp(pc.FanLowPct, SliderPcLow.Minimum, SliderPcLow.Maximum);
@@ -330,6 +337,7 @@ public partial class MainWindow : Window
         RenderSavedCustomProfiles();
         RefreshPcFansUi();
         InitHandheldUi();
+        if (ChkLinuxAutoStart != null) ChkLinuxAutoStart.IsChecked = LinuxAutoStartService.IsEnabled();
     }
 
     // ==================== LIVE TELEMETRY TICK ====================
@@ -343,7 +351,9 @@ public partial class MainWindow : Window
         if (_app.Handheld.IsHandheld || TabHandheld.IsVisible || _miniHud != null)
         {
             _latestHh = _app.Handheld.Poll();
-            _app.Handheld.TickAutoTdp(t.GpuLoadPercent, _latestHh.ApuPowerW);
+            // When electron-daemon is running, the daemon drives AutoTDP directly — don't overwrite AutoTdpStatus locally.
+            if (LinuxEnvironment.IsRoot() || !LinuxDaemonClient.IsAvailable())
+                _app.Handheld.TickAutoTdp(t.GpuLoadPercent, _latestHh.ApuPowerW);
             _app.Handheld.RecordEfficiencyTick(_latestHh, t.CpuTempC, t.TempC);
             if (TabHandheld.IsVisible)
                 RefreshHandheldTab(_latestHh, t);
@@ -411,11 +421,26 @@ public partial class MainWindow : Window
         if (!_slidersInitialized && t.PowerMaxW > 0)
         {
             _slidersInitialized = true;
-            SliderPowerLimit.Minimum = Math.Max(50, t.PowerMinW);
-            SliderPowerLimit.Maximum = Math.Max(t.PowerDefaultW, t.PowerMaxW);
-            SliderPowerLimit.Value = Math.Clamp(t.PowerLimitW > 0 ? t.PowerLimitW : t.PowerDefaultW, SliderPowerLimit.Minimum, SliderPowerLimit.Maximum);
+            int minW = t.PowerMinW > 0 ? t.PowerMinW : 5;
+            int maxW = Math.Max(minW, Math.Max(t.PowerDefaultW, t.PowerMaxW));
+            SliderPowerLimit.Minimum = 0;
+            SliderPowerLimit.Maximum = maxW;
+            SliderPowerLimit.Minimum = minW;
+            SliderPowerLimit.Value = Math.Clamp(t.PowerLimitW > 0 ? t.PowerLimitW : t.PowerDefaultW, minW, maxW);
+            SliderPowerLimit.IsEnabled = t.SupportsPowerLimit;
+
+            bool isAmd = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+            if (isAmd)
+            {
+                SliderVfOffset.Minimum = -120;
+                SliderVfOffset.Maximum = 0;
+                SliderVfOffset.LargeChange = 5;
+                SliderVfOffset.TickFrequency = 5;
+            }
+            SliderVfOffset.IsEnabled = t.SupportsVfOffset;
             SliderClockCap.Maximum = Math.Max(2400, t.CoreClockMaxMhz + 200);
-            if (LblVfUnit != null) LblVfUnit.Text = _app.Gpu.Vendor == "AMD" ? "mV" : "MHz";
+            SliderClockCap.IsEnabled = t.SupportsVfOffset || _app.Gpu.Vendor == "NVIDIA";
+            if (LblVfUnit != null) LblVfUnit.Text = isAmd ? "mV" : "MHz";
             SyncCustomSlidersToProfile(_app.Store.Settings.ActiveProfileId);
             UpdateAllCustomTuningBoxes();
         }
@@ -445,7 +470,8 @@ public partial class MainWindow : Window
         if (TabTuning.IsVisible)
         {
             string capStr = _app.Gpu.ActiveClockCapMhz > 0 ? $"Cap {_app.Gpu.ActiveClockCapMhz} MHz" : "Uncapped";
-            TxtLiveVfReadout.Text = $"V/F {t.CoreVfOffsetMhz:+#;-#;0} MHz • {capStr} • {t.PowerLimitW}W";
+            string vfUnit = _app.Gpu.Vendor == "AMD" ? "mV" : "MHz";
+            TxtLiveVfReadout.Text = $"V/F {t.CoreVfOffsetMhz:+#;-#;0} {vfUnit} • {capStr} • {t.PowerLimitW}W";
             TxtGpuFanLive.Text = $"{shortGpu} • {(_app.Gpu.FanCurve.Enabled ? "Custom Curve" : "Auto BIOS")} • {t.FanPercent}% • {t.TempC}°C";
             RenderGpuFanCurveGraph(t);
             RenderPcFanCurveGraph(t);
@@ -570,14 +596,27 @@ public partial class MainWindow : Window
             AddRow(HwSystemPanel, "Fan Controllers", string.Join(", ", fans.Select(f => f.ControllerName).Distinct()));
     }
 
+    private void ChkLinuxAutoStart_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        bool want = ChkLinuxAutoStart.IsChecked == true;
+        var res = LinuxAutoStartService.SetEnabled(want);
+        ShowToast(res.Message, !res.Ok);
+    }
+
     private async void BtnCopyLinuxSpecs_Click(object? s, RoutedEventArgs e)
     {
-        var fans = _app.PcFans.GetChannelsSnapshot();
-        string fanStr = string.Join(", ", fans.Select(f => f.ControllerName).Distinct());
-        string text = _app.HardwareSpecs.FormatSpecsForClipboard(_latest, fanStr);
-        if (Clipboard != null)
-            await Clipboard.SetTextAsync(text);
-        ShowToast("Copied full Linux hardware summary to clipboard.");
+        try
+        {
+            var clip = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clip == null) { ShowToast("Clipboard unavailable on this session.", isError: true); return; }
+            var fans = _app.PcFans.GetChannelsSnapshot();
+            string fanStr = string.Join(", ", fans.Select(f => f.ControllerName).Distinct());
+            string text = _app.HardwareSpecs.FormatSpecsForClipboard(_latest, fanStr);
+            await clip.SetTextAsync(text);
+            ShowToast("Copied full Linux hardware summary to clipboard.");
+        }
+        catch (Exception ex) { ShowToast($"Clipboard copy failed: {ex.Message}", isError: true); }
     }
 
     private void RefreshGamesFocusBanner()
@@ -879,12 +918,36 @@ public partial class MainWindow : Window
             if (res.Ok)
             {
                 _initializing = true;
-                _app.Gpu.FanCurve.HysteresisC = _app.Store.Settings.GpuFanCurve.HysteresisC;
-                _app.Gpu.FanCurve.RampDelaySeconds = _app.Store.Settings.GpuFanCurve.RampDelaySeconds;
-                _app.PcFans.Config.HysteresisC = _app.Store.Settings.PcFans.HysteresisC;
-                _app.PcFans.Config.RampDelaySeconds = _app.Store.Settings.PcFans.RampDelaySeconds;
+                var sg = _app.Store.Settings.GpuFanCurve;
+                _app.Gpu.FanCurve.TempLowC = sg.TempLowC;
+                _app.Gpu.FanCurve.FanLowPct = sg.FanLowPct;
+                _app.Gpu.FanCurve.TempMidC = sg.TempMidC;
+                _app.Gpu.FanCurve.FanMidPct = sg.FanMidPct;
+                _app.Gpu.FanCurve.TempHighC = sg.TempHighC;
+                _app.Gpu.FanCurve.FanHighPct = sg.FanHighPct;
+                _app.Gpu.FanCurve.HysteresisC = sg.HysteresisC;
+                _app.Gpu.FanCurve.RampDelaySeconds = sg.RampDelaySeconds;
+
+                var spc = _app.Store.Settings.PcFans;
+                _app.PcFans.Config.TempSource = spc.TempSource;
+                _app.PcFans.Config.TempLowC = spc.TempLowC;
+                _app.PcFans.Config.FanLowPct = spc.FanLowPct;
+                _app.PcFans.Config.TempMidC = spc.TempMidC;
+                _app.PcFans.Config.FanMidPct = spc.FanMidPct;
+                _app.PcFans.Config.TempHighC = spc.TempHighC;
+                _app.PcFans.Config.FanHighPct = spc.FanHighPct;
+                _app.PcFans.Config.HysteresisC = spc.HysteresisC;
+                _app.PcFans.Config.RampDelaySeconds = spc.RampDelaySeconds;
+                _app.PcFans.Config.EnabledChannels.Clear();
+                _app.PcFans.Config.EnabledChannels.AddRange(spc.EnabledChannels);
+                _app.PcFans.Config.ChannelOverrides.Clear();
+                foreach (var kv in spc.ChannelOverrides)
+                    _app.PcFans.Config.ChannelOverrides[kv.Key] = kv.Value;
+
                 LoadSettingsIntoUi();
                 _initializing = false;
+                if (_app.Gpu.FanCurve.Enabled) _app.Gpu.SetFanCurveEnabled(true);
+                if (_app.PcFans.Config.Enabled) _app.PcFans.SyncConfigToDaemonIfActive();
                 RenderProfilesGrid();
                 RenderGamesList();
                 SyncMiniHudStyle();
@@ -918,10 +981,17 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private void RefreshPrivilegeUi()
+    private void RefreshPrivilegeUi(bool allowBlockingPing = true)
     {
         bool isRoot = LinuxEnvironment.IsRoot();
-        bool daemonReady = !isRoot && LinuxDaemonClient.IsAvailable(forceCheck: true);
+        bool daemonReady = !isRoot && (allowBlockingPing
+            ? LinuxDaemonClient.IsAvailable(forceCheck: true)
+            : System.IO.Path.Exists(LinuxDaemonClient.SocketPath));
+        ApplyPrivilegeUi(isRoot, daemonReady);
+    }
+
+    private void ApplyPrivilegeUi(bool isRoot, bool daemonReady)
+    {
         BtnUnlockRoot.IsVisible = !isRoot && !daemonReady;
         SidePrivilegeLabel.Text = isRoot
             ? "Root Tuning Active"
@@ -937,7 +1007,7 @@ public partial class MainWindow : Window
         var res = await Task.Run(LinuxDaemonClient.InstallAndStartDaemon);
         BtnUnlockRoot.IsEnabled = true;
         BtnUnlockRoot.Content = "Enable Tuning";
-        RefreshPrivilegeUi();
+        RefreshPrivilegeUi(allowBlockingPing: false);
         ShowToast(res.Message, !res.Ok);
     }
 
@@ -1139,8 +1209,19 @@ public partial class MainWindow : Window
     private void BtnResetStock_Click(object? s, RoutedEventArgs e)
     {
         var res = _app.Gpu.ResetToStock();
+        if (res.Ok)
+        {
+            _app.Store.Settings.ActiveProfileId = "stock";
+            _app.Store.Settings.GpuFanCurve.Enabled = false;
+            _app.Store.Save();
+            _app.ProfileDiff.NotifyProfileSwitched("stock");
+            SyncCustomSlidersToProfile("stock");
+            UpdateAllCustomTuningBoxes();
+            SyncMiniHudStyle();
+        }
         HighlightGpuFanPreset();
         RenderProfilesGrid();
+        RenderLinuxVfCurveGraph(_latest);
         ShowToast(res.Message, !res.Ok);
     }
 
@@ -1154,11 +1235,10 @@ public partial class MainWindow : Window
         _app.Store.Settings.GpuFanCurve.FanMidPct = _app.Gpu.FanCurve.FanMidPct;
         _app.Store.Settings.GpuFanCurve.FanHighPct = _app.Gpu.FanCurve.FanHighPct;
 
-        if (!_app.Gpu.FanCurve.Enabled)
-        {
-            var en = _app.Gpu.SetFanCurveEnabled(true);
-            if (!en.Ok) ShowToast(en.Message, isError: true);
-        }
+        // Always sync to daemon (whether enabling for the first time or updating an active curve)
+        var en = _app.Gpu.SetFanCurveEnabled(true);
+        if (!en.Ok) ShowToast(en.Message, isError: true);
+        _app.Store.Settings.GpuFanCurve.Enabled = _app.Gpu.FanCurve.Enabled;
         _app.Store.Save();
         UpdateGpuFanLabels();
         HighlightGpuFanPreset();
@@ -1211,6 +1291,7 @@ public partial class MainWindow : Window
         _app.Gpu.FanCurve.RampDelaySeconds = (int)SliderGpuRamp.Value;
         _app.Store.Settings.GpuFanCurve.HysteresisC = _app.Gpu.FanCurve.HysteresisC;
         _app.Store.Settings.GpuFanCurve.RampDelaySeconds = _app.Gpu.FanCurve.RampDelaySeconds;
+        if (_app.Gpu.FanCurve.Enabled) _app.Gpu.SetFanCurveEnabled(true);
         _app.Store.Save();
     }
 
@@ -1223,6 +1304,7 @@ public partial class MainWindow : Window
         _app.PcFans.Config.RampDelaySeconds = (int)SliderPcRamp.Value;
         _app.Store.Settings.PcFans.HysteresisC = _app.PcFans.Config.HysteresisC;
         _app.Store.Settings.PcFans.RampDelaySeconds = _app.PcFans.Config.RampDelaySeconds;
+        if (_app.PcFans.Config.Enabled) _app.PcFans.SyncConfigToDaemonIfActive();
         _app.Store.Save();
     }
 
@@ -1351,11 +1433,8 @@ public partial class MainWindow : Window
         var ov = _app.PcFans.GetOrCreateOverride(_selectedPcFanId);
         ov.Mode = mode;
         _app.PcFans.ToggleChannel(_selectedPcFanId, true);
-        if (!_app.PcFans.Config.Enabled)
-        {
-            var en = _app.PcFans.SetEnabled(true);
-            if (!en.Ok) ShowToast(en.Message, isError: true);
-        }
+        var en = _app.PcFans.SetEnabled(true);
+        if (!en.Ok) ShowToast(en.Message, isError: true);
         _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
         SyncPcFansToStore();
         SelectPcFanTarget(_selectedPcFanId);
@@ -1380,11 +1459,8 @@ public partial class MainWindow : Window
         ov.Mode = "fixed";
         ov.FixedPct = (int)e.NewValue;
         _app.PcFans.ToggleChannel(_selectedPcFanId, true);
-        if (!_app.PcFans.Config.Enabled)
-        {
-            var en = _app.PcFans.SetEnabled(true);
-            if (!en.Ok) ShowToast(en.Message, isError: true);
-        }
+        var en = _app.PcFans.SetEnabled(true);
+        if (!en.Ok) ShowToast(en.Message, isError: true);
         _app.PcFans.InvalidateWriteCache(_selectedPcFanId);
         SyncPcFansToStore();
         _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
@@ -1407,6 +1483,7 @@ public partial class MainWindow : Window
             _app.PcFans.Config.TempSource = src;
             _app.PcFans.InvalidateWriteCache();
         }
+        if (_app.PcFans.Config.Enabled) _app.PcFans.SyncConfigToDaemonIfActive();
         SyncPcFansToStore();
         HighlightPcFanSourceButton(src);
         _app.PcFans.Tick(_latest.TempC, _latest.CpuTempC, _latest.CpuTempAvailable, forceApply: true);
@@ -1443,11 +1520,8 @@ public partial class MainWindow : Window
             pc.FanHighPct = (int)SliderPcHigh.Value;
             _app.PcFans.InvalidateWriteCache();
         }
-        if (!pc.Enabled)
-        {
-            var en = _app.PcFans.SetEnabled(true);
-            if (!en.Ok) ShowToast(en.Message, isError: true);
-        }
+        var en = _app.PcFans.SetEnabled(true);
+        if (!en.Ok) ShowToast(en.Message, isError: true);
         SyncPcFansToStore();
         UpdatePcFanLabels();
         HighlightPcFanPreset();
@@ -1494,7 +1568,7 @@ public partial class MainWindow : Window
             pc.FanLowPct = lo; pc.FanMidPct = mid; pc.FanHighPct = hi;
             _app.PcFans.InvalidateWriteCache();
         }
-        var en = pc.Enabled ? (Ok: true, Message: "") : _app.PcFans.SetEnabled(true);
+        var en = _app.PcFans.SetEnabled(true);
         SyncPcFansToStore();
         UpdatePcFanLabels();
         HighlightPcFanPreset();
@@ -2115,6 +2189,8 @@ public partial class MainWindow : Window
             BtnToggleMiniHud.Content = "Show Mini-HUD";
             HighlightButtonPill(BtnToggleMiniHud, false, "#22D3EE");
         };
+        _miniHud.SetActiveProfileLabel(ResolveLinuxProfileLabel(_app.Store.Settings.ActiveProfileId));
+        _miniHud.SetLsfgState(_cachedLsfgActive, _cachedLsfgMult);
         _miniHud.ApplyStyle(_app.Store.Settings.MangoHud);
         _miniHud.UpdateTelemetry(_latest, _latestHh);
         _miniHud.Show();
@@ -2126,6 +2202,8 @@ public partial class MainWindow : Window
     private void SyncMiniHudStyle()
     {
         if (_miniHud == null) return;
+        _miniHud.SetActiveProfileLabel(ResolveLinuxProfileLabel(_app.Store.Settings.ActiveProfileId));
+        _miniHud.SetLsfgState(_cachedLsfgActive, _cachedLsfgMult);
         _miniHud.SetActiveProfileLabel(ResolveLinuxProfileLabel(_app.Store.Settings.ActiveProfileId));
         _miniHud.SetLsfgState(_cachedLsfgActive, _cachedLsfgMult);
         _miniHud.ApplyStyle(_app.Store.Settings.MangoHud);
@@ -2220,10 +2298,15 @@ public partial class MainWindow : Window
 
     private async void BtnCopyLaunchOpt_Click(object? s, RoutedEventArgs e)
     {
-        string opt = _app.MangoHud.GetRecommendedLaunchOption();
-        if (Clipboard != null)
-            await Clipboard.SetTextAsync(opt);
-        ShowToast($"Copied '{opt}' — paste into Steam Game Properties → Launch Options.");
+        try
+        {
+            var clip = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clip == null) { ShowToast("Clipboard unavailable on this session.", isError: true); return; }
+            string opt = _app.MangoHud.GetRecommendedLaunchOption();
+            await clip.SetTextAsync(opt);
+            ShowToast($"Copied '{opt}' — paste into Steam Game Properties → Launch Options.");
+        }
+        catch (Exception ex) { ShowToast($"Clipboard copy failed: {ex.Message}", isError: true); }
     }
 
     // ==================== GAMES ====================
@@ -2676,13 +2759,14 @@ public partial class MainWindow : Window
         if (!_draggingVfCurve) return;
         _draggingVfCurve = false;
         ApplyLinuxVfCurveDrag(e.GetPosition(VfCurveCanvas));
-        ShowToast($"Curve target set: {(int)SliderVfOffset.Value:+#;-#;0} · {(int)SliderClockCap.Value} MHz Cap.");
+        string vfUnit = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase) ? "mV" : "MHz";
+        ShowToast($"Curve target set: {(int)SliderVfOffset.Value:+#;-#;0} {vfUnit} · {(int)SliderClockCap.Value} MHz Cap.");
     }
 
     private static double LinuxStockCurveClockAtMv(double mv, int stockPeak)
     {
-        double dist = Math.Clamp((1085.0 - mv) / 335.0, 0, 1.1);
-        return stockPeak - (Math.Pow(dist, 1.32) * 620.0);
+        double dist = Math.Clamp((1150.0 - mv) / 450.0, 0, 1.15);
+        return stockPeak - (Math.Pow(dist, 1.32) * 720.0);
     }
 
     private void BtnExpandVfCurve_Click(object? s, RoutedEventArgs e)
@@ -2695,22 +2779,29 @@ public partial class MainWindow : Window
 
     private void ApplyLinuxVfCurveDrag(Point pos)
     {
+        if (!_latest.SupportsVfOffset && _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase))
+            return;
+
         double w = VfCurveCanvas.Bounds.Width > 20 ? VfCurveCanvas.Bounds.Width : 800;
         double h = VfCurveCanvas.Bounds.Height > 20 ? VfCurveCanvas.Bounds.Height : 140;
         int stockPeak = _latest.CoreClockMaxMhz > 0 ? _latest.CoreClockMaxMhz : 2100;
-        double minV = 750, maxV = 1100;
-        double minF = Math.Max(1200, stockPeak - 720);
-        double maxF = stockPeak + 140;
+        double minV = 700, maxV = 1200;
+        double minF = Math.Max(800, stockPeak - 1100);
+        double maxF = stockPeak + 150;
 
-        int targetMv = (int)Math.Clamp(Math.Round(minV + Math.Clamp(pos.X / w, 0, 1) * (maxV - minV)), 780, 1085);
+        int targetMv = (int)Math.Clamp(Math.Round(minV + Math.Clamp(pos.X / w, 0, 1) * (maxV - minV)), 720, 1180);
         int rawClock = (int)(Math.Round((minF + Math.Clamp((h - 14 - pos.Y) / (h - 26), 0, 1) * (maxF - minF)) / 15.0) * 15);
-        int targetClock = (int)Math.Clamp(rawClock, 1500, Math.Min(SliderClockCap.Maximum, stockPeak));
+        int capHi = Math.Max(1000, (int)Math.Min(SliderClockCap.Maximum, stockPeak));
+        int capLo = Math.Min(1200, capHi);
+        int targetClock = Math.Clamp(rawClock, capLo, capHi);
 
         bool isAmd = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
         int targetVf;
         if (isAmd)
         {
-            targetVf = (int)Math.Clamp(Math.Round((targetMv - 1020) / 5.0) * 5, Math.Max(-95, SliderVfOffset.Minimum), 0);
+            double frac = Math.Clamp((targetMv - 750.0) / 400.0, 0, 1);
+            int mapped = (int)(Math.Round((-120.0 * (1.0 - frac)) / 5.0) * 5);
+            targetVf = (int)Math.Clamp(mapped, SliderVfOffset.Minimum, 0);
         }
         else
         {
@@ -2736,9 +2827,9 @@ public partial class MainWindow : Window
         double w = VfCurveCanvas.Bounds.Width > 20 ? VfCurveCanvas.Bounds.Width : 800;
         double h = VfCurveCanvas.Bounds.Height > 20 ? VfCurveCanvas.Bounds.Height : 140;
         int stockPeak = t.CoreClockMaxMhz > 0 ? t.CoreClockMaxMhz : 2100;
-        double minV = 750, maxV = 1100;
-        double minF = Math.Max(1200, stockPeak - 720);
-        double maxF = stockPeak + 140;
+        double minV = 700, maxV = 1200;
+        double minF = Math.Max(800, stockPeak - 1100);
+        double maxF = stockPeak + 150;
 
         double ToX(double mv) => Math.Clamp((mv - minV) / (maxV - minV), 0, 1) * w;
         double ToY(double mhz) => h - 14 - Math.Clamp((mhz - minF) / (maxF - minF), 0, 1) * (h - 26);
@@ -2751,11 +2842,12 @@ public partial class MainWindow : Window
         int cap = (int)Math.Round(SliderClockCap.Value);
         int vf = (int)Math.Round(SliderVfOffset.Value);
         bool isAmd = _app.Gpu.Vendor.Equals("AMD", StringComparison.OrdinalIgnoreCase);
+        string vfUnit = isAmd ? "mV" : "MHz";
         double effectiveShift = isAmd ? Math.Abs(Math.Min(0, vf)) * 1.5 : vf;
 
         var stockPts = new Points();
         var tunedPts = new Points();
-        double elbowMv = 1085;
+        double elbowMv = 1150;
         bool foundElbow = false;
         for (int mv = (int)minV; mv <= (int)maxV; mv += 10)
         {
@@ -2772,12 +2864,17 @@ public partial class MainWindow : Window
         VfStockLine.Points = stockPts;
         VfActiveLine.Points = tunedPts;
 
-        if (cap > 0)
+        if (isAmd && !t.SupportsVfOffset)
+        {
+            VfTargetDot.IsVisible = false;
+            TxtVfDragHint.Text = "AMD OverDrive locked by kernel — add amdgpu.ppfeaturemask=0xfffd7fff to bootloader to unlock V/F tuning (Power Limit still works)";
+        }
+        else if (cap > 0)
         {
             VfTargetDot.IsVisible = true;
             Canvas.SetLeft(VfTargetDot, ToX(elbowMv) - 6.5);
             Canvas.SetTop(VfTargetDot, ToY(cap) - 6.5);
-            TxtVfDragHint.Text = $"Flat-Top Undervolt: {cap} MHz @ ~{elbowMv:F0} mV ({vf:+#;-#;0})  •  Drag to adjust";
+            TxtVfDragHint.Text = $"Flat-Top Undervolt: {cap} MHz @ ~{elbowMv:F0} mV ({vf:+#;-#;0} {vfUnit})  •  Drag to adjust";
         }
         else
         {
@@ -2786,7 +2883,7 @@ public partial class MainWindow : Window
             Canvas.SetTop(VfTargetDot, ToY(LinuxStockCurveClockAtMv(950, stockPeak) + effectiveShift) - 6.5);
             TxtVfDragHint.Text = vf == 0
                 ? "Factory Stock Curve  •  Drag anywhere to set flat undervolt cap & offset"
-                : $"Uncapped {vf:+#;-#;0} Shift  •  Drag to add a flat voltage/clock cap";
+                : $"Uncapped {vf:+#;-#;0} {vfUnit} Shift  •  Drag to add a flat voltage/clock cap";
         }
 
         if (t.VoltageMv >= minV && t.CoreClockMhz >= minF)
@@ -2806,12 +2903,17 @@ public partial class MainWindow : Window
 
     private async void BtnCopyHealthReport_Click(object? s, RoutedEventArgs e)
     {
-        var specs = _app.HardwareSpecs.GetSpecs();
-        var report = _lastHealthReport ?? _app.HealthAudit.RunAudit();
-        string text = LinuxHealthAuditService.FormatPlainTextReport(report, specs);
-        if (Clipboard != null)
-            await Clipboard.SetTextAsync(text);
-        ShowToast("Copied full Linux System Health snapshot to clipboard.");
+        try
+        {
+            var clip = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clip == null) { ShowToast("Clipboard unavailable on this session.", isError: true); return; }
+            var specs = _app.HardwareSpecs.GetSpecs();
+            var report = _lastHealthReport ?? _app.HealthAudit.RunAudit();
+            string text = LinuxHealthAuditService.FormatPlainTextReport(report, specs);
+            await clip.SetTextAsync(text);
+            ShowToast("Copied full Linux System Health snapshot to clipboard.");
+        }
+        catch (Exception ex) { ShowToast($"Clipboard copy failed: {ex.Message}", isError: true); }
     }
 
     private void RenderHealthReport(LinuxHealthReport report)
@@ -3348,10 +3450,10 @@ public partial class MainWindow : Window
 
     private void BtnHhFactoryAuto_Click(object? s, RoutedEventArgs e)
     {
-        var r1 = _app.Handheld.RestoreHardwareFanAuto();
-        var r2 = _app.Handheld.SetGpuClockRange(0, 0);
-        var r3 = _app.Handheld.ApplyPreset("balanced");
-        ShowToast(r3.Ok ? "Restored Balanced TDP, Dynamic GPU Clocks & Factory EC Auto Fans." : r3.Message, !r3.Ok);
+        _app.Handheld.SetGpuClockRange(0, 0);
+        var r1 = _app.Handheld.ApplyPreset("balanced");
+        var r2 = _app.Handheld.ApplyHardwareFanPreset("auto", saveToSettings: true);
+        ShowToast(r1.Ok && r2.Ok ? "Restored Balanced TDP, Dynamic GPU Clocks & Factory EC Auto Fans." : (!r1.Ok ? r1.Message : r2.Message), !(r1.Ok && r2.Ok));
         _latestHh = _app.Handheld.Poll();
         _hhSlidersInitialized = false;
         RefreshHandheldTab(_latestHh, _latest);

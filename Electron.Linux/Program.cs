@@ -168,10 +168,15 @@ internal sealed class Program
             File.WriteAllText(Path.Combine(igpuDev, "vendor"), "0x8086\n");
             File.WriteAllText(Path.Combine(igpuDev, "mem_info_vram_total"), (512L * 1024 * 1024).ToString());
             File.WriteAllText(Path.Combine(amdDev, "vendor"), "0x1002\n");
+            File.WriteAllText(Path.Combine(amdDev, "device"), "0x744c\n");
+            File.WriteAllText(Path.Combine(amdDev, "revision"), "0xcc\n");
+            File.WriteAllText(Path.Combine(amdDev, "current_link_speed"), "16.0 GT/s PCIe\n");
+            File.WriteAllText(Path.Combine(amdDev, "current_link_width"), "16\n");
             File.WriteAllText(Path.Combine(amdDev, "gpu_busy_percent"), "87\n");
             File.WriteAllText(Path.Combine(amdDev, "mem_info_vram_used"), (8192L * 1024 * 1024).ToString());
             File.WriteAllText(Path.Combine(amdDev, "mem_info_vram_total"), (20480L * 1024 * 1024).ToString());
             File.WriteAllText(Path.Combine(amdDev, "pp_dpm_sclk"), "0: 500Mhz\n1: 2450Mhz *\n");
+            File.WriteAllText(Path.Combine(amdDev, "pp_dpm_mclk"), "0: 96Mhz\n1: 1249Mhz *\n");
             File.WriteAllText(Path.Combine(amdDev, "pp_od_clk_voltage"), "OD_SCLK:\n0: 500Mhz\n1: 2600Mhz\n");
             File.WriteAllText(Path.Combine(amdHw, "temp1_input"), "64000\n");
             File.WriteAllText(Path.Combine(amdHw, "temp2_input"), "78000\n");
@@ -185,17 +190,51 @@ internal sealed class Program
             File.WriteAllText(Path.Combine(amdHw, "in0_input"), "1025\n");
 
             var cpu = new LinuxCpuSensorService();
-            using var gpu = new LinuxGpuService(cpu, drmRootOverride: drmRoot);
+            using var gpu = new LinuxGpuService(cpu, drmRootOverride: drmRoot, amdgpuIdsPathOverride: Path.Combine(tmp, "missing-amdgpu.ids"));
             var snap = gpu.Poll();
-            Assert(gpu.Vendor == "AMD", $"Multi-GPU DRM prefers discrete AMD over Intel iGPU (Vendor={gpu.Vendor})");
+            Assert(gpu.Vendor == "AMD" && gpu.GpuName == "AMD Radeon RX 7900 XT",
+                $"Multi-GPU DRM prefers discrete AMD over Intel iGPU & resolves PCI ID (Vendor={gpu.Vendor}, Name={gpu.GpuName})");
             Assert(snap.GpuLoadPercent == 87 && snap.TempC == 64 && Math.Abs(snap.HotspotTempC - 78.0) < 0.1,
                 $"DRM telemetry accurate (Load={snap.GpuLoadPercent}% Temp={snap.TempC}C HS={snap.HotspotTempC}C)");
-            Assert(snap.CoreClockMhz == 2450 && snap.VramUsedMb == 8192 && snap.VramTotalMb == 20480,
-                $"DRM clocks & VRAM accurate ({snap.CoreClockMhz} MHz, {snap.VramUsedMb}/{snap.VramTotalMb} MB)");
+            Assert(snap.CoreClockMhz == 2450 && snap.CoreClockMaxMhz == 2600 && snap.MemClockMhz == 1249 &&
+                   snap.VramUsedMb == 8192 && snap.VramTotalMb == 20480 && snap.PcieLink == "PCIe Gen 4 x16",
+                $"DRM clocks, VRAM & PCIe link accurate (Core={snap.CoreClockMhz}/{snap.CoreClockMaxMhz} MHz, Mem={snap.MemClockMhz} MHz, {snap.PcieLink})");
             Assert(Math.Abs(snap.PowerDrawW - 248.5) < 0.2 && gpu.PowerDefaultW == 300 && gpu.PowerMaxW == 345,
                 $"DRM power limits accurate ({snap.PowerDrawW}W / Def {gpu.PowerDefaultW}W / Max {gpu.PowerMaxW}W)");
             Assert(gpu.IsAmdOverdriveEnabled && snap.FanPercent == 60 && Math.Abs(snap.VoltageMv - 1025) < 0.1,
                 $"DRM overdrive, fan % ({snap.FanPercent}%) & voltage ({snap.VoltageMv}mV) parsed");
+
+            // 1b. RDNA 4 (Navi 48 0x7550) RX 9070 / RX 9070 XT naming, amdgpu.ids parsing, DPM max clock & hwmon freq2 fallback
+            string drm9070 = Path.Combine(tmp, "drm-9070");
+            string rx9070Dev = Path.Combine(drm9070, "card1", "device");
+            string rx9070Hw = Path.Combine(rx9070Dev, "hwmon", "hwmon0");
+            Directory.CreateDirectory(rx9070Hw);
+            File.WriteAllText(Path.Combine(rx9070Dev, "vendor"), "0x1002\n");
+            File.WriteAllText(Path.Combine(rx9070Dev, "device"), "0x7550\n");
+            File.WriteAllText(Path.Combine(rx9070Dev, "revision"), "0xc3\n");
+            File.WriteAllText(Path.Combine(rx9070Dev, "current_link_speed"), "32.0 GT/s PCIe\n");
+            File.WriteAllText(Path.Combine(rx9070Dev, "current_link_width"), "16\n");
+            File.WriteAllText(Path.Combine(rx9070Dev, "mem_info_vram_total"), (16384L * 1024 * 1024).ToString());
+            File.WriteAllText(Path.Combine(rx9070Dev, "pp_dpm_sclk"), "0: 43Mhz *\n1: 2520Mhz\n");
+            File.WriteAllText(Path.Combine(rx9070Hw, "freq2_input"), "1250000000\n");
+            File.WriteAllText(Path.Combine(rx9070Hw, "power1_cap_default"), "230000000\n");
+
+            using var gpu9070 = new LinuxGpuService(cpu, drmRootOverride: drm9070, amdgpuIdsPathOverride: Path.Combine(tmp, "missing-amdgpu.ids"));
+            var snap9070 = gpu9070.Poll();
+            Assert(snap9070.GpuName == "AMD Radeon RX 9070" && !LinuxGpuService.IsGenericPciDeviceName(snap9070.GpuName),
+                $"Navi 48 0x7550 rev C3 resolves to 'AMD Radeon RX 9070' instead of 'AMD Device 7550' (got '{snap9070.GpuName}')");
+            Assert(snap9070.CoreClockMhz == 43 && snap9070.CoreClockMaxMhz == 2520 && snap9070.MemClockMhz == 1250 && snap9070.PcieLink == "PCIe Gen 5 x16",
+                $"RX 9070 without OverDrive reads real DPM max clock ({snap9070.CoreClockMaxMhz} MHz), hwmon MCLK ({snap9070.MemClockMhz} MHz) & {snap9070.PcieLink}");
+
+            string fakeAmdIds = Path.Combine(tmp, "amdgpu.ids");
+            File.WriteAllText(fakeAmdIds, "# comment\n2.0.0\n7550,\tC0,\tAMD Radeon RX 9070 XT\n7550,\tC5,\tAMD Radeon RX 9070 GRE\n");
+            Assert(LinuxGpuService.LookupAmdGpuIds(0x7550, 0xC0, fakeAmdIds) == "AMD Radeon RX 9070 XT" &&
+                   LinuxGpuService.LookupAmdGpuIds(0x7550, 0xC5, fakeAmdIds) == "AMD Radeon RX 9070 GRE" &&
+                   LinuxGpuService.LookupBuiltInPciGpuName("AMD", 0x7550, 0xC0).Exact == "AMD Radeon RX 9070 XT" &&
+                   LinuxGpuService.LookupBuiltInPciGpuName("AMD", 0x7550, 0xC9).Family == "AMD Radeon RX 9070 Series" &&
+                   LinuxGpuService.LookupBuiltInPciGpuName("Intel", 0xE20B, 0x00).Exact == "Intel Arc B580" &&
+                   LinuxGpuService.IsGenericPciDeviceName(LinuxGpuService.CleanLspciGpuName("Advanced Micro Devices, Inc. [AMD/ATI] Device 7550 (rev c3)", "AMD")),
+                "amdgpu.ids parser, RDNA 4 / Intel Arc PCI ID table & generic 'Device XXXX' rejection verified");
 
             // Stress GPU fan curve interpolation monotonically across 20C..100C
             bool monotonic = true;
@@ -876,8 +915,10 @@ internal sealed class Program
                    repToml.Contains("model = \"lsfg-4.0\"") && wrapTxt.Contains("LSFGVK_PROFILE="),
                 "LinuxLsfgService RepairAndVerify migrates v1->v2, enables FP16, writes LSFGVK_PROFILE wrapper & preserves custom model key");
             var lxSync = lxLsfg.SyncPerGameExe(lsGameDir, enable: true, multiplier: 3);
-            Assert(lxSync.Ok && File.ReadAllText(lsConf).Contains("EldenRing.exe") && lxLsfg.GetStatus().Multiplier == 3,
-                "LinuxLsfgService discovers EldenRing.exe and auto-registers active_in cleanly");
+            string syncToml = File.ReadAllText(lsConf);
+            Assert(lxSync.Ok && syncToml.Contains("EldenRing.exe") && syncToml.Contains("electron-game-EldenRing") &&
+                   syncToml.Contains("multiplier = 3") && lxLsfg.GetStatus().Multiplier == 2,
+                "LinuxLsfgService discovers EldenRing.exe and writes dedicated per-game profile without clobbering global multiplier");
             Assert(lxLsfg.ApplyPreset("vrr").Ok && lxLsfg.GetStatus().PresetId == "vrr" &&
                    lxLsfg.UpdateSettings(hdrMode: true).Ok && File.ReadAllText(lxLsfg.WrapperPath).Contains("DXVK_HDR=1") &&
                    !File.ReadAllText(lsConf).Contains("hdr_mode") &&
@@ -1001,6 +1042,163 @@ internal sealed class Program
             lxAutoStop.ApplyPreset("smooth");
             Assert(lxAutoStop.GetStatus().Multiplier == 2 && lxAutoStop.EnsureDefaultOffOnStartup() && lxAutoStop.GetStatus().Multiplier == 1,
                 "LinuxLsfgService.EnsureDefaultOffOnStartup resets idle global lsfg-vk back to Off (1x) on launch");
+
+            // =========================================================================
+            // 10. COMPREHENSIVE LINUX AUDIT REGRESSION TESTS (v2.3.x HARDENING)
+            // =========================================================================
+
+            // 10a. ResolveAdminGroup: Ubuntu user in 'sudo' with empty 'wheel' group must NOT get locked out as 'wheel'
+            string ubuntuEtcGroup = "root:x:0:\nwheel:x:10:\nsudo:x:27:zach\nzach:x:1000:\n";
+            string archEtcGroup = "root:x:0:\nwheel:x:998:zach\nzach:x:1000:\n";
+            Assert(LinuxDaemonClient.ResolveAdminGroup("zach", ubuntuEtcGroup) == "sudo" &&
+                   LinuxDaemonClient.ResolveAdminGroup("zach", archEtcGroup) == "wheel" &&
+                   LinuxDaemonClient.ResolveAdminGroup("guest", ubuntuEtcGroup) == "guest",
+                "ResolveAdminGroup checks actual group membership (Ubuntu sudo vs Arch wheel vs fallback user)");
+
+            // 10b. RDNA 4 OD_SCLK_OFFSET & reset-before-apply (no sticky undervolt when resetting to 0 mV)
+            string rdna4Od = Path.Combine(tmp, "rdna4_pp_od");
+            File.WriteAllText(rdna4Od, "OD_SCLK_OFFSET:\n0Mhz\nOD_VDDGFX_OFFSET:\n0mV\nOD_RANGE:\nSCLK_OFFSET: -500Mhz 500Mhz\nVDDGFX_OFFSET: -150mV 0mV\n");
+            var od4Apply = LinuxGpuService.ApplyAmdOverdrive(rdna4Od, requestedVfMv: -45, requestedMaxClockMhz: 2420, stockMaxClockMhz: 2520);
+            var od4Reset = LinuxGpuService.ApplyAmdOverdrive(rdna4Od, requestedVfMv: 0, requestedMaxClockMhz: 0, stockMaxClockMhz: 2520);
+            Assert(od4Apply.AppliedVfMv == -45 && od4Apply.AppliedClockCapMhz == 2420 && od4Apply.Summary.Contains("SCLK -100 MHz") &&
+                   od4Reset.AppliedVfMv == 0 && od4Reset.AppliedClockCapMhz == 0,
+                "AMD RDNA 4 OD_SCLK_OFFSET (-100 MHz, -45 mV) & clean reset-before-apply verified");
+
+            // 10c. Hwmon GPU label-aware temps (ignore Intel VRAM temp2) & non-255 pwm1_max + fan RPM fallback
+            string intelHwDir = Path.Combine(tmp, "intel_gpu_hwmon");
+            Directory.CreateDirectory(intelHwDir);
+            File.WriteAllText(Path.Combine(intelHwDir, "temp1_input"), "58000\n");
+            File.WriteAllText(Path.Combine(intelHwDir, "temp1_label"), "pkg\n");
+            File.WriteAllText(Path.Combine(intelHwDir, "temp2_input"), "72000\n");
+            File.WriteAllText(Path.Combine(intelHwDir, "temp2_label"), "vram\n");
+            File.WriteAllText(Path.Combine(intelHwDir, "fan1_input"), "1500\n");
+            File.WriteAllText(Path.Combine(intelHwDir, "fan1_max"), "3000\n");
+            var intelTemps = LinuxGpuService.ReadHwmonGpuTemps(intelHwDir);
+            Assert(intelTemps.CoreC == 58 && intelTemps.HotspotC == 0 && LinuxGpuService.ReadHwmonGpuFanPct(intelHwDir) == 50,
+                "Hwmon GPU temp labels ignore VRAM temp as hotspot & fan RPM fallback computes 50%");
+
+            // 10d. CPU temp sensor prefers Tdie over Tctl on AMD k10temp/zenpower
+            string cpuHwRoot = Path.Combine(tmp, "cpu_hwmon");
+            string k10Dir = Path.Combine(cpuHwRoot, "hwmon0");
+            Directory.CreateDirectory(k10Dir);
+            File.WriteAllText(Path.Combine(k10Dir, "name"), "k10temp\n");
+            File.WriteAllText(Path.Combine(k10Dir, "temp1_input"), "75000\n");
+            File.WriteAllText(Path.Combine(k10Dir, "temp1_label"), "Tctl\n");
+            File.WriteAllText(Path.Combine(k10Dir, "temp2_input"), "65000\n");
+            File.WriteAllText(Path.Combine(k10Dir, "temp2_label"), "Tdie\n");
+            string? pickedCpuTemp = LinuxCpuSensorService.FindCpuTempSysfsFile(cpuHwRoot);
+            Assert(pickedCpuTemp != null && pickedCpuTemp.EndsWith("temp2_input"),
+                "LinuxCpuSensorService prefers Tdie over Tctl on AMD k10temp/zenpower");
+
+            // 10e. VRAM Guard: drm-resident-* keys, client-id dedup, compositor exclusion & NVIDIA Sampled=false
+            string vg2Proc = Path.Combine(tmp, "vg2_proc");
+            Directory.CreateDirectory(Path.Combine(vg2Proc, "5100", "fdinfo"));
+            Directory.CreateDirectory(Path.Combine(vg2Proc, "5101", "fdinfo"));
+            Directory.CreateDirectory(Path.Combine(vg2Proc, "5200", "fdinfo"));
+            File.WriteAllText(Path.Combine(vg2Proc, "5100", "comm"), "brave\n");
+            File.WriteAllText(Path.Combine(vg2Proc, "5100", "fdinfo", "5"), "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\ndrm-resident-vram0:\t400 MiB\n");
+            File.WriteAllText(Path.Combine(vg2Proc, "5101", "comm"), "brave\n");
+            File.WriteAllText(Path.Combine(vg2Proc, "5101", "fdinfo", "6"), "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\ndrm-resident-vram0:\t400 MiB\n");
+            File.WriteAllText(Path.Combine(vg2Proc, "5200", "comm"), "kwin_wayland\n");
+            File.WriteAllText(Path.Combine(vg2Proc, "5200", "fdinfo", "7"), "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t99\ndrm-resident-vram0:\t600 MiB\n");
+            var vg2 = new LinuxVramGuardService(envDirOverride: vgEnvDir, procRootOverride: vg2Proc).Sample();
+            var vgEmpty = new LinuxVramGuardService(envDirOverride: vgEnvDir, procRootOverride: emptyProc).Sample();
+            Assert(vg2.Sampled && vg2.TotalBackgroundVramMb == 400 && string.IsNullOrEmpty(vg2.ActiveGameName) && !vgEmpty.Sampled,
+                "LinuxVramGuardService supports drm-resident-*, deduplicates drm-client-id, ignores kwin_wayland & sets Sampled=false on empty proc");
+
+            // 10f. Raw settings.json import (no SettingsBackupEnvelope) must NOT wipe custom profiles
+            string rawImportDir = Path.Combine(tmp, "raw_import_cfg");
+            string rawSettingsPath = Path.Combine(tmp, "raw_settings.json");
+            File.WriteAllText(rawSettingsPath, "{\"ActiveProfileId\":\"custom-rx9070\",\"CustomProfiles\":[{\"Id\":\"custom-rx9070\",\"Name\":\"RX 9070 UV\",\"CoreVfOffsetMhz\":-45,\"MaxClockMhz\":2500,\"PowerLimitW\":230}],\"PerGameProfiles\":{\"steam:123\":\"custom-rx9070\"}}");
+            var rawStore = new LinuxSettingsStore(rawImportDir);
+            var rawImp = rawStore.ImportBackup(rawSettingsPath, "AMD Radeon RX 9070");
+            Assert(rawImp.Ok && rawStore.Settings.CustomProfiles.Count == 1 && rawStore.Settings.CustomProfiles[0].Name == "RX 9070 UV" &&
+                   rawStore.Settings.PerGameProfiles.ContainsKey("STEAM:123"),
+                "LinuxSettingsStore.ImportBackup preserves raw settings.json without wiping profiles");
+
+            // 10g. Proton backslash path matching + no false positive on xdg-desktop-portal / gnome-control-center
+            string pgDir = Path.Combine(tmp, "pg_match_cfg");
+            var pgStore = new LinuxSettingsStore(pgDir);
+            var portalGame = new LinuxGameInfo { Name = "Portal", Launcher = "Steam", AppId = "400", InstallDir = "/home/user/.local/share/Steam/steamapps/common/Portal" };
+            var pgSvc = new LinuxPerGameProfileService(gpu, pgStore);
+            pgSvc.UpdateGames(new List<LinuxGameInfo> { portalGame });
+            pgSvc.SetAssignedProfileId(portalGame, "balanced-uv");
+            Assert(pgSvc.MatchCmdlineToCustomizedGame("Z:\\home\\user\\.local\\share\\Steam\\steamapps\\common\\Portal\\hl2.exe") != null &&
+                   pgSvc.MatchCmdlineToCustomizedGame("/usr/libexec/xdg-desktop-portal --replace") == null &&
+                   pgSvc.MatchCmdlineToCustomizedGame("/usr/bin/gnome-control-center") == null,
+                "LinuxPerGameProfileService matches Proton backslash paths and rejects xdg-desktop-portal false positives");
+
+            // 10h. Multi-line TOML active_in preservation in LinuxLsfgService
+            string mlConf = Path.Combine(tmp, "lsfg_multiline.toml");
+            File.WriteAllText(mlConf, "version = 2\n\n[global]\nallow_fp16 = true\n\n[[profile]]\nname = \"decky-lsfg-vk\"\nactive_in = [\n  \"GameA.exe\",\n  \"GameB.exe\",\n]\nmultiplier = 1\nflow_scale = 0.75\n");
+            var mlLsfg = new LinuxLsfgService(userHomeOverride: tmp, confPathOverride: mlConf, procRootOverride: emptyProc, libDirsOverride: new[] { tmp });
+            var mlSt = mlLsfg.GetStatus();
+            mlLsfg.UpdateSettings(flowScalePct: 80);
+            string mlAfter = File.ReadAllText(mlConf);
+            Assert(mlSt.RegisteredGameCount == 2 && mlAfter.Contains("GameA.exe") && mlAfter.Contains("GameB.exe"),
+                "LinuxLsfgService preserves multi-line TOML active_in arrays across ReadConf/WriteConf");
+
+            // 10i. Heroic installed.json JSON parser handles alphabetical keys (install_path before title)
+            string heroicHome = Path.Combine(tmp, "heroic_home");
+            string heroicJson = Path.Combine(heroicHome, ".config", "heroic", "legendaryConfig", "legendary", "installed.json");
+            string hGame1 = Path.Combine(heroicHome, "Games", "AlanWake2");
+            string hGame2 = Path.Combine(heroicHome, "Games", "Control");
+            Directory.CreateDirectory(Path.GetDirectoryName(heroicJson)!);
+            Directory.CreateDirectory(hGame1);
+            Directory.CreateDirectory(hGame2);
+            File.WriteAllText(heroicJson, $"{{\"aw2\":{{\"install_path\":\"{hGame1.Replace("\\", "\\\\")}\",\"title\":\"Alan Wake 2\"}},\"ctrl\":{{\"install_path\":\"{hGame2.Replace("\\", "\\\\")}\",\"title\":\"Control\"}}}}");
+            var scannedHeroic = new LinuxGameScannerService().ScanAll(heroicHome);
+            Assert(scannedHeroic.Count == 2 &&
+                   scannedHeroic.Any(g => g.Name == "Alan Wake 2" && g.InstallDir.EndsWith("AlanWake2", StringComparison.OrdinalIgnoreCase)) &&
+                   scannedHeroic.Any(g => g.Name == "Control" && g.InstallDir.EndsWith("Control", StringComparison.OrdinalIgnoreCase)),
+                "LinuxGameScannerService parses Heroic installed.json cleanly even when install_path precedes title");
+
+            // 10j. HealthAudit ignores read-only / squashfs / snap mounts, MangoHud respects toggles/frame_timing=0, UpdateCheck strips suffix
+            string mhTogglePath = Path.Combine(tmp, "MangoHud_toggles.conf");
+            var mhToggle = new LinuxMangoHudService(mhTogglePath);
+            mhToggle.ApplyConfig(new MangoHudSettings { HudLayout = "stack", HudFontScale = "lg", ShowGpu = false, ShowFrameGraph = false });
+            string mhToggleTxt = File.ReadAllText(mhTogglePath);
+            Assert(LinuxHealthAuditService.ShouldIgnoreLinuxMount("/snap/firefox/123", "squashfs") &&
+                   LinuxHealthAuditService.ShouldIgnoreLinuxMount("/sysroot", "composefs") &&
+                   !LinuxHealthAuditService.ShouldIgnoreLinuxMount("/home", "ext4") &&
+                   mhToggleTxt.Contains("font_size=24") && mhToggleTxt.Contains("frame_timing=0") &&
+                   !mhToggleTxt.Contains("gpu_stats") && !mhToggleTxt.Contains("horizontal") &&
+                   LinuxUpdateCheckService.StripVersionSuffix("v2.4.0-rc1") == "2.4.0",
+                "HealthAudit mount filter, MangoHud metric/layout/frame_timing=0 & UpdateCheck semver suffix verified");
+
+            // 10k. Handheld Steam Deck charge_now battery telemetry & strictly increasing 8-pt EC fan curve
+            string deckSys = Path.Combine(tmp, "deck_sys");
+            string deckDmi = Path.Combine(deckSys, "devices", "virtual", "dmi", "id");
+            string deckBat = Path.Combine(deckSys, "class", "power_supply", "BAT1");
+            Directory.CreateDirectory(deckDmi);
+            Directory.CreateDirectory(deckBat);
+            File.WriteAllText(Path.Combine(deckDmi, "product_name"), "Jupiter\n");
+            File.WriteAllText(Path.Combine(deckBat, "type"), "Battery\n");
+            File.WriteAllText(Path.Combine(deckBat, "capacity"), "75\n");
+            File.WriteAllText(Path.Combine(deckBat, "status"), "Discharging\n");
+            File.WriteAllText(Path.Combine(deckBat, "voltage_now"), "7700000\n");
+            File.WriteAllText(Path.Combine(deckBat, "voltage_min_design"), "7700000\n");
+            File.WriteAllText(Path.Combine(deckBat, "current_now"), "-2000000\n");
+            File.WriteAllText(Path.Combine(deckBat, "charge_now"), "3900000\n");
+            File.WriteAllText(Path.Combine(deckBat, "charge_full"), "5200000\n");
+            File.WriteAllText(Path.Combine(deckBat, "charge_full_design"), "5313000\n");
+            using var deckHh = new LinuxHandheldService(sysRootOverride: deckSys, configDirOverride: Path.Combine(tmp, "deck_cfg"));
+            var deckSnap = deckHh.Poll();
+            var sanCurve = LinuxHandheldService.Sanitize8PointCurve(new List<HandheldFanPoint> { new() { TempC = 50, Pct = 30 }, new() { TempC = 50, Pct = 40 } });
+            bool strictlyInc = true;
+            for (int ci = 1; ci < sanCurve.Count; ci++)
+                if (sanCurve[ci].TempC <= sanCurve[ci - 1].TempC) strictlyInc = false;
+            Assert(deckSnap.BatteryDrawW > 14.0 && deckSnap.EnergyFullWh > 38.0 && deckSnap.EstimatedMinutesRemaining > 60 && strictlyInc,
+                $"Steam Deck charge_now battery ({deckSnap.BatteryDrawW}W, {deckSnap.EnergyFullWh}Wh, {deckSnap.EstimatedMinutesRemaining}m) & strictly increasing EC fan curve verified");
+
+            // 10l. Linux XDG autostart (~/.config/autostart/electron.desktop) enable/check/disable parity
+            string autoDir = Path.Combine(tmp, "xdg_autostart");
+            var autoOn = LinuxAutoStartService.SetEnabled(true, "/home/user/.local/share/electron/Electron", autoDir);
+            string autoDesktop = File.ReadAllText(LinuxAutoStartService.GetDesktopFilePath(autoDir));
+            var autoOff = LinuxAutoStartService.SetEnabled(false, null, autoDir);
+            Assert(autoOn.Ok && autoDesktop.Contains("X-GNOME-Autostart-enabled=true") && autoDesktop.Contains("StartupWMClass=Electron") &&
+                   autoOff.Ok && !LinuxAutoStartService.IsEnabled(autoDir),
+                "LinuxAutoStartService creates & removes XDG autostart .desktop cleanly");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

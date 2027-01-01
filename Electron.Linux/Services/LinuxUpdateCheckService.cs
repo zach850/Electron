@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
 
@@ -67,7 +68,7 @@ public static class LinuxUpdateCheckService
                 }
             }
 
-            string cleanRemote = tag.TrimStart('v', 'V');
+            string cleanRemote = StripVersionSuffix(tag);
             if (Version.TryParse(cleanRemote, out var remoteVer) &&
                 Version.TryParse(CurrentVersion, out var localVer) &&
                 remoteVer > localVer)
@@ -94,6 +95,12 @@ public static class LinuxUpdateCheckService
         if (!OperatingSystem.IsLinux())
             return (false, "Linux in-app updater can only run on Linux.");
 
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return (false, $"Self-updater only supports Linux x64 releases (current arch: {RuntimeInformation.ProcessArchitecture}).");
+
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("APPIMAGE")))
+            return (false, "AppImage installs cannot self-overwrite their read-only mount — download the new AppImage from GitHub Releases.");
+
         if (string.IsNullOrWhiteSpace(info.LinuxTarGzUrl))
             return (false, $"Release {info.LatestTag} does not include Electron-Linux-x64.tar.gz yet.");
 
@@ -110,6 +117,7 @@ public static class LinuxUpdateCheckService
         string stageRoot = Path.Combine(Path.GetTempPath(), $"electron-update-{Guid.NewGuid():N}");
         string payloadDir = Path.Combine(stageRoot, "payload");
         Directory.CreateDirectory(payloadDir);
+        bool keepStageForScript = false;
 
         try
         {
@@ -150,18 +158,22 @@ public static class LinuxUpdateCheckService
                 return (false, "Downloaded Linux update archive was unexpectedly small or incomplete.");
 
             onStatus?.Invoke($"Extracting {info.LatestTag}...");
-            var tarProc = Process.Start(new ProcessStartInfo
+            using (var tarProc = Process.Start(new ProcessStartInfo
             {
                 FileName = "tar",
                 ArgumentList = { "-xzf", tarPath, "-C", payloadDir },
                 UseShellExecute = false,
                 RedirectStandardError = true,
-            });
-            if (tarProc == null)
-                return (false, "Failed to invoke tar to extract update.");
-            await tarProc.WaitForExitAsync().ConfigureAwait(false);
-            if (tarProc.ExitCode != 0)
-                return (false, $"Archive extraction failed (tar exit {tarProc.ExitCode}).");
+            }))
+            {
+                if (tarProc == null)
+                    return (false, "Failed to invoke tar to extract update.");
+                var errTask = tarProc.StandardError.ReadToEndAsync();
+                await tarProc.WaitForExitAsync().ConfigureAwait(false);
+                _ = await errTask.ConfigureAwait(false);
+                if (tarProc.ExitCode != 0)
+                    return (false, $"Archive extraction failed (tar exit {tarProc.ExitCode}).");
+            }
 
             string newBin = Path.Combine(payloadDir, "Electron");
             if (!File.Exists(newBin))
@@ -178,36 +190,131 @@ public static class LinuxUpdateCheckService
             onStatus?.Invoke($"Installing {info.LatestTag}...");
             bool needsElevation = !CanWriteToDirectory(appDir);
 
+            using (var chmod = Process.Start(new ProcessStartInfo { FileName = "chmod", ArgumentList = { "+x", newBin }, UseShellExecute = false }))
+                chmod?.WaitForExit(3000);
+
+            if (needsElevation)
+            {
+                // Run ONLY the privileged atomic binary install + daemon update under pkexec and wait for it,
+                // then relaunch the desktop GUI as the current non-root user (preserving DISPLAY/WAYLAND_DISPLAY)!
+                string installScript = Path.Combine(stageRoot, "install-elevated.sh");
+                File.WriteAllText(installScript, BuildElevatedInstallScript());
+                using (var chm = Process.Start(new ProcessStartInfo { FileName = "chmod", ArgumentList = { "+x", installScript }, UseShellExecute = false }))
+                    chm?.WaitForExit(3000);
+
+                var pkPsi = new ProcessStartInfo("pkexec")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                };
+                pkPsi.ArgumentList.Add("/bin/sh");
+                pkPsi.ArgumentList.Add(installScript);
+                pkPsi.ArgumentList.Add(payloadDir);
+                pkPsi.ArgumentList.Add(appDir);
+                pkPsi.ArgumentList.Add(exeName);
+
+                using var pk = Process.Start(pkPsi);
+                if (pk == null) return (false, "Failed to start PolicyKit prompt.");
+                var pkErrTask = pk.StandardError.ReadToEndAsync();
+                await pk.WaitForExitAsync().ConfigureAwait(false);
+                string pkErr = (await pkErrTask.ConfigureAwait(false)).Trim();
+                if (pk.ExitCode is 126 or 127)
+                    return (false, "Update authorization cancelled.");
+                if (pk.ExitCode != 0)
+                    return (false, $"Elevated update failed: {(string.IsNullOrEmpty(pkErr) ? $"exit {pk.ExitCode}" : pkErr)}");
+
+                // Now relaunch as the current desktop user after this process exits
+                string relaunchScript = Path.Combine(stageRoot, "relaunch-user.sh");
+                File.WriteAllText(relaunchScript, BuildUserRelaunchScript());
+                using (var chm2 = Process.Start(new ProcessStartInfo { FileName = "chmod", ArgumentList = { "+x", relaunchScript }, UseShellExecute = false }))
+                    chm2?.WaitForExit(3000);
+
+                keepStageForScript = true;
+                Process.Start(new ProcessStartInfo("/bin/sh")
+                {
+                    ArgumentList = { relaunchScript, Environment.ProcessId.ToString(), stageRoot, Path.Combine(appDir, exeName) },
+                    WorkingDirectory = Path.GetTempPath(),
+                    UseShellExecute = false,
+                });
+                return (true, $"Installed {info.LatestTag} — restarting Electron...");
+            }
+
             string scriptPath = Path.Combine(stageRoot, "apply-update.sh");
             File.WriteAllText(scriptPath, BuildUpdaterScript());
+            using (var chmod2 = Process.Start(new ProcessStartInfo { FileName = "chmod", ArgumentList = { "+x", scriptPath }, UseShellExecute = false }))
+                chmod2?.WaitForExit(3000);
 
-            var chmod = Process.Start(new ProcessStartInfo { FileName = "chmod", ArgumentList = { "+x", scriptPath, newBin }, UseShellExecute = false });
-            chmod?.WaitForExit(3000);
-
-            var psi = new ProcessStartInfo
+            keepStageForScript = true;
+            Process.Start(new ProcessStartInfo("/bin/sh")
             {
-                FileName = needsElevation ? "pkexec" : "/bin/sh",
+                ArgumentList = { scriptPath, Environment.ProcessId.ToString(), stageRoot, payloadDir, appDir, exeName },
                 WorkingDirectory = Path.GetTempPath(),
                 UseShellExecute = false,
-            };
-            if (needsElevation)
-                psi.ArgumentList.Add("/bin/sh");
-            psi.ArgumentList.Add(scriptPath);
-            psi.ArgumentList.Add(Environment.ProcessId.ToString());
-            psi.ArgumentList.Add(stageRoot);
-            psi.ArgumentList.Add(payloadDir);
-            psi.ArgumentList.Add(appDir);
-            psi.ArgumentList.Add(exeName);
-
-            Process.Start(psi);
+            });
             return (true, $"Updating to {info.LatestTag} — Electron will restart in a moment...");
         }
         catch (Exception ex)
         {
-            try { Directory.Delete(stageRoot, recursive: true); } catch { }
             return (false, $"Update failed: {ex.Message}");
         }
+        finally
+        {
+            if (!keepStageForScript)
+            {
+                try { Directory.Delete(stageRoot, recursive: true); } catch { }
+            }
+        }
     }
+
+    internal static string StripVersionSuffix(string tag)
+    {
+        string s = (tag ?? "").Trim().TrimStart('v', 'V');
+        int dash = s.IndexOfAny(new[] { '-', '+' });
+        return dash > 0 ? s[..dash] : s;
+    }
+
+    private static string BuildElevatedInstallScript() =>
+        """
+        #!/bin/sh
+        set -e
+        PAYLOAD_DIR="$1"
+        APP_DIR="$2"
+        EXE_NAME="$3"
+
+        TMP_TARGET="$APP_DIR/.${EXE_NAME}.new"
+        cp -f "$PAYLOAD_DIR/Electron" "$TMP_TARGET"
+        chmod +x "$TMP_TARGET"
+        mv -f "$TMP_TARGET" "$APP_DIR/$EXE_NAME"
+
+        if [ -f "$PAYLOAD_DIR/electron.png" ]; then
+            cp -f "$PAYLOAD_DIR/electron.png" "$APP_DIR/electron.png" 2>/dev/null || true
+        fi
+
+        if [ -f /usr/local/bin/electron-daemon ] && [ -f /etc/systemd/system/electron-daemon.service ]; then
+            install -m 755 "$PAYLOAD_DIR/Electron" /usr/local/bin/electron-daemon
+            (chcon -t bin_t /usr/local/bin/electron-daemon 2>/dev/null || true)
+            systemctl restart electron-daemon.service 2>/dev/null || true
+        fi
+        """;
+
+    private static string BuildUserRelaunchScript() =>
+        """
+        #!/bin/sh
+        TARGET_PID="$1"
+        STAGE_ROOT="$2"
+        TARGET_BIN="$3"
+
+        i=0
+        while [ "$i" -lt 40 ]; do
+            kill -0 "$TARGET_PID" 2>/dev/null || break
+            sleep 0.25
+            i=$((i + 1))
+        done
+
+        nohup "$TARGET_BIN" >/dev/null 2>&1 &
+        sleep 1
+        rm -rf "$STAGE_ROOT" 2>/dev/null || true
+        """;
 
     private static bool CanWriteToDirectory(string dir)
     {

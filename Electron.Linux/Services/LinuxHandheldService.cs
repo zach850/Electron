@@ -444,6 +444,12 @@ public sealed class LinuxHandheldService : IDisposable
                 spl = sppt = fppt = (int)Math.Round(capUw / 1_000_000.0);
             }
         }
+        else if (Backend == "RyzenAdj" && _expectedSplW.HasValue)
+        {
+            spl = _expectedSplW.Value;
+            sppt = _expectedSpptW ?? spl;
+            fppt = _expectedFpptW ?? sppt;
+        }
 
         string thermalProf = !string.IsNullOrEmpty(_platformProfileFile)
             ? ReadTrim(_platformProfileFile)
@@ -465,7 +471,18 @@ public sealed class LinuxHandheldService : IDisposable
             batPct = ReadInt(Path.Combine(_batteryDir, "capacity"), 0);
             batStatus = ReadTrim(Path.Combine(_batteryDir, "status"));
             long pNowUw = ReadLong(Path.Combine(_batteryDir, "power_now"));
-            if (pNowUw > 0) batDrawW = Math.Round(pNowUw / 1_000_000.0, 1);
+            long vNowUv = ReadLong(Path.Combine(_batteryDir, "voltage_now"));
+            long vDesUv = ReadLong(Path.Combine(_batteryDir, "voltage_min_design"));
+            if (pNowUw != 0)
+            {
+                batDrawW = Math.Round(Math.Abs(pNowUw) / 1_000_000.0, 1);
+            }
+            else if (vNowUv > 0)
+            {
+                long iNowUa = ReadLong(Path.Combine(_batteryDir, "current_now"));
+                if (iNowUa != 0)
+                    batDrawW = Math.Round(Math.Abs(iNowUa) * (double)vNowUv / 1_000_000_000_000.0, 1);
+            }
 
             long eNowUwh = ReadLong(Path.Combine(_batteryDir, "energy_now"));
             long eFullUwh = ReadLong(Path.Combine(_batteryDir, "energy_full"));
@@ -473,6 +490,27 @@ public sealed class LinuxHandheldService : IDisposable
             if (eNowUwh > 0) energyNowWh = Math.Round(eNowUwh / 1_000_000.0, 2);
             if (eFullUwh > 0) energyFullWh = Math.Round(eFullUwh / 1_000_000.0, 2);
             if (eDesUwh > 0) energyDesignWh = Math.Round(eDesUwh / 1_000_000.0, 2);
+
+            // Steam Deck (Jupiter/Galileo) and charge_now-based batteries expose uAh + uV instead of uWh
+            double nomV = vDesUv > 0 ? vDesUv : vNowUv;
+            if (nomV > 0)
+            {
+                if (energyNowWh <= 0)
+                {
+                    long cNowUah = ReadLong(Path.Combine(_batteryDir, "charge_now"));
+                    if (cNowUah > 0) energyNowWh = Math.Round(cNowUah * nomV / 1_000_000_000_000.0, 2);
+                }
+                if (energyFullWh <= 0)
+                {
+                    long cFullUah = ReadLong(Path.Combine(_batteryDir, "charge_full"));
+                    if (cFullUah > 0) energyFullWh = Math.Round(cFullUah * nomV / 1_000_000_000_000.0, 2);
+                }
+                if (energyDesignWh <= 0)
+                {
+                    long cDesUah = ReadLong(Path.Combine(_batteryDir, "charge_full_design"));
+                    if (cDesUah > 0) energyDesignWh = Math.Round(cDesUah * nomV / 1_000_000_000_000.0, 2);
+                }
+            }
             if (energyFullWh > 0 && energyDesignWh > 0)
                 batHealthPct = Math.Round(Math.Clamp(energyFullWh * 100.0 / energyDesignWh, 0, 100), 1);
 
@@ -700,9 +738,17 @@ public sealed class LinuxHandheldService : IDisposable
         // 4. Apply GPU clock pin (or reset to auto if 0)
         SetGpuClockRange(profile.GpuClockMinMhz, profile.GpuClockMaxMhz);
 
-        // 5. Apply Fan curve preset if supported
+        // 5. Apply Fan curve preset if supported & sync settings state so UI stays consistent
         if (SupportsHardwareFanCurve && !string.IsNullOrWhiteSpace(profile.FanPreset))
-            ApplyHardwareFanPreset(profile.FanPreset, saveToSettings: false);
+        {
+            var fanRes = ApplyHardwareFanPreset(profile.FanPreset, saveToSettings: false);
+            if (fanRes.Ok)
+            {
+                string fk = profile.FanPreset.Trim().ToLowerInvariant();
+                Settings.FanCurve.Enabled = fk != "auto";
+                Settings.FanCurve.Preset = fk;
+            }
+        }
 
         if (saveToSettings)
         {
@@ -729,6 +775,8 @@ public sealed class LinuxHandheldService : IDisposable
             long capUw = ReadLong(Path.Combine(_drmHwmonDir, "power1_cap"));
             if (capUw > 0) return (int)Math.Round(capUw / 1_000_000.0);
         }
+        if (Backend == "RyzenAdj" && _expectedSplW.HasValue)
+            return _expectedSplW.Value;
         return SplMaxW;
     }
 
@@ -800,6 +848,7 @@ public sealed class LinuxHandheldService : IDisposable
             if (!string.IsNullOrEmpty(_drmHwmonDir) && File.Exists(Path.Combine(_drmHwmonDir, "power1_cap")))
             {
                 WriteText(Path.Combine(_drmHwmonDir, "power1_cap"), ((long)clampedSpl * 1_000_000L).ToString(CultureInfo.InvariantCulture));
+                RecordExpectedTdp(clampedSpl, clampedSpl, clampedSpl);
                 return (true, $"APU power cap set: {clampedSpl}W");
             }
 
@@ -810,9 +859,11 @@ public sealed class LinuxHandheldService : IDisposable
                 psi.ArgumentList.Add($"--slow-limit={clampedSppt * 1000}");
                 psi.ArgumentList.Add($"--fast-limit={clampedFppt * 1000}");
                 using var p = Process.Start(psi);
-                p?.WaitForExit(3000);
-                if (p != null && p.ExitCode == 0)
+                if (p != null && p.WaitForExit(3000) && p.ExitCode == 0)
+                {
+                    RecordExpectedTdp(clampedSpl, clampedSppt, clampedFppt);
                     return (true, $"RyzenAdj TDP set: {clampedSpl}W / {clampedSppt}W / {clampedFppt}W");
+                }
                 return (false, "ryzenadj exited with an error.");
             }
 
@@ -880,13 +931,26 @@ public sealed class LinuxHandheldService : IDisposable
         string presetName = "custom",
         bool saveToSettings = true)
     {
+        var safe1 = Sanitize8PointCurve(fan1Points);
+        var safe2 = Sanitize8PointCurve(fan2Points ?? fan1Points);
+
+        if (ShouldUseDaemon())
+        {
+            var r = LinuxDaemonClient.Call("hh_set_fan_curve", new { fan1 = safe1, fan2 = safe2, presetName });
+            if (r.Ok && saveToSettings)
+            {
+                Settings.FanCurve.Enabled = true;
+                Settings.FanCurve.Preset = presetName;
+                Settings.FanCurve.Fan1Points = safe1;
+                Settings.FanCurve.Fan2Points = safe2;
+                SaveSettings();
+            }
+            return r;
+        }
         if (!SupportsHardwareFanCurve || string.IsNullOrEmpty(_asusCurveHwmonDir))
             return (false, "Hardware 8-point fan curve interface not available.");
         if (!HasWritePrivilege())
             return (false, "Root privileges required to apply hardware fan curves.");
-
-        var safe1 = Sanitize8PointCurve(fan1Points);
-        var safe2 = Sanitize8PointCurve(fan2Points ?? fan1Points);
 
         try
         {
@@ -949,11 +1013,13 @@ public sealed class LinuxHandheldService : IDisposable
             pts.Add(p);
         }
 
-        int prevTemp = 30;
+        int prevTemp = 29;
         int prevPct = 0;
         for (int i = 0; i < 8; i++)
         {
-            int t = Math.Clamp(pts[i].TempC, Math.Max(30, prevTemp), 95);
+            int minT = Math.Max(30, prevTemp + 1);
+            int maxT = 95 - (7 - i);
+            int t = Math.Clamp(pts[i].TempC, minT, Math.Max(minT, maxT));
             int pct = Math.Clamp(pts[i].Pct, prevPct, 100);
             if (t >= 90 && pct < 70) pct = 70;
             else if (t >= 80 && pct < 45) pct = 45;
@@ -1015,8 +1081,13 @@ public sealed class LinuxHandheldService : IDisposable
                 {
                     string bn = Path.GetFileName(cpuDir);
                     if (bn.Length <= 3 || !bn[3..].All(char.IsDigit)) continue;
+                    string onFile = Path.Combine(cpuDir, "online");
+                    if (File.Exists(onFile) && ReadInt(onFile, 1) == 0) continue;
                     string bf = Path.Combine(cpuDir, "cpufreq", "boost");
-                    if (File.Exists(bf)) { WriteText(bf, val); updated++; }
+                    if (File.Exists(bf))
+                    {
+                        try { WriteText(bf, val); updated++; } catch { }
+                    }
                 }
             }
             return updated > 0
@@ -1081,6 +1152,7 @@ public sealed class LinuxHandheldService : IDisposable
         if (!HasWritePrivilege()) return (false, "Click 'Enable Tuning' to change AMD EPP.");
         string cpuRoot = Path.Combine(_sysRoot, "devices", "system", "cpu");
         if (!Directory.Exists(cpuRoot)) return (false, "CPU sysfs unavailable.");
+        string cleanEpp = epp.Trim();
         int updated = 0;
         try
         {
@@ -1088,14 +1160,26 @@ public sealed class LinuxHandheldService : IDisposable
             {
                 string bn = Path.GetFileName(cpuDir);
                 if (bn.Length <= 3 || !bn[3..].All(char.IsDigit)) continue;
-                string eppFile = Path.Combine(cpuDir, "cpufreq", "energy_performance_preference");
-                if (File.Exists(eppFile))
+                string onFile = Path.Combine(cpuDir, "online");
+                if (File.Exists(onFile) && ReadInt(onFile, 1) == 0) continue;
+                string cf = Path.Combine(cpuDir, "cpufreq");
+                string eppFile = Path.Combine(cf, "energy_performance_preference");
+                if (!File.Exists(eppFile)) continue;
+                try
                 {
-                    WriteText(eppFile, epp.Trim());
+                    // On amd-pstate-epp / intel_pstate, writing any non-performance EPP while governor is 'performance' fails with EBUSY/EINVAL.
+                    if (!cleanEpp.Equals("performance", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string govFile = Path.Combine(cf, "scaling_governor");
+                        if (File.Exists(govFile) && ReadTrim(govFile).Equals("performance", StringComparison.OrdinalIgnoreCase))
+                            WriteText(govFile, "powersave");
+                    }
+                    WriteText(eppFile, cleanEpp);
                     updated++;
                 }
+                catch { }
             }
-            return updated > 0 ? (true, $"AMD EPP → {epp} ({updated} threads)") : (false, "No EPP-capable CPU threads found.");
+            return updated > 0 ? (true, $"AMD EPP → {cleanEpp} ({updated} threads)") : (false, "No EPP-capable CPU threads found.");
         }
         catch (Exception ex) { return (false, ex.Message); }
     }

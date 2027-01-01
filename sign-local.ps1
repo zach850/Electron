@@ -9,19 +9,22 @@ param(
     [string[]]$Files = @(
         (Join-Path $PSScriptRoot 'bin\Release\net9.0-windows\Electron.exe'),
         (Join-Path $PSScriptRoot 'bin\Release\net9.0-windows\Electron.dll')
-    )
+    ),
+    [switch]$SkipIfNoCert,
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
 
 # 1. Reuse or create local CodeSigning certificate in CurrentUser\My
-$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
     Where-Object { $_.Subject -eq 'CN=Electron' -and $_.NotAfter -gt (Get-Date) } |
     Sort-Object NotAfter -Descending |
     Select-Object -First 1
 
 if (-not $cert) {
-    Write-Host "Creating local Code Signing certificate (CN=Electron)..." -ForegroundColor Cyan
+    if ($SkipIfNoCert) { return }
+    if (-not $Quiet) { Write-Host "Creating local Code Signing certificate (CN=Electron)..." -ForegroundColor Cyan }
     $cert = New-SelfSignedCertificate `
         -Type CodeSigningCert `
         -Subject 'CN=Electron' `
@@ -33,11 +36,11 @@ if (-not $cert) {
         -CertStoreLocation 'Cert:\CurrentUser\My'
 }
 
-# 2. Ensure LocalMachine\Root & LocalMachine\TrustedPublisher trust the public cert (needed for Windows UAC!)
+# 2. Ensure LocalMachine\Root & LocalMachine\TrustedPublisher trust the public cert (needed for Windows UAC blue banner + logo!)
 $inRoot = Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $cert.Thumbprint }
 $inPub  = Get-ChildItem Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $cert.Thumbprint }
 
-if (-not $inRoot -or -not $inPub) {
+if ((-not $inRoot -or -not $inPub) -and -not $SkipIfNoCert) {
     $cerPath = Join-Path $env:TEMP 'electron-local-signing.cer'
     Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
 
@@ -53,10 +56,17 @@ if (-not $inRoot -or -not $inPub) {
     Remove-Item $cerPath -Force -ErrorAction SilentlyContinue
 }
 
-# 3. Sign each target binary with SHA256 Authenticode
-foreach ($f in $Files) {
+# 3. Sign each target binary with SHA256 Authenticode (split comma-joined strings passed via powershell -File)
+$expandedFiles = $Files | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }
+foreach ($f in $expandedFiles) {
     if (Test-Path $f) {
-        $sig = Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256
-        Write-Host "Signed $(Split-Path -Leaf $f) -> $($sig.Status) ($($sig.SignerCertificate.Subject))" -ForegroundColor Green
+        try {
+            $sig = Set-AuthenticodeSignature -FilePath $f -Certificate $cert -HashAlgorithm SHA256
+            if (-not $Quiet) {
+                Write-Host "Signed $(Split-Path -Leaf $f) -> $($sig.Status) ($($sig.SignerCertificate.Subject))" -ForegroundColor Green
+            }
+        } catch {
+            if (-not $SkipIfNoCert) { throw }
+        }
     }
 }

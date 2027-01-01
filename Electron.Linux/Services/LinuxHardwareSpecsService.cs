@@ -46,18 +46,46 @@ public sealed class LinuxHardwareSpecsService
             try
             {
                 int procCount = 0;
+                int firstCpuCores = 0;
+                string? curPhys = null;
+                string? curCore = null;
+                var uniqueCores = new System.Collections.Generic.HashSet<string>();
+
+                void CommitCorePair()
+                {
+                    if (curPhys != null && curCore != null)
+                        uniqueCores.Add($"{curPhys}:{curCore}");
+                    curPhys = null;
+                    curCore = null;
+                }
+
                 foreach (var line in File.ReadLines(cpuInfoPath))
                 {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        CommitCorePair();
+                        continue;
+                    }
                     if (line.StartsWith("processor", StringComparison.OrdinalIgnoreCase)) procCount++;
                     else if (cpuModel == "Linux CPU" && line.StartsWith("model name", StringComparison.OrdinalIgnoreCase))
                     {
                         int idx = line.IndexOf(':');
                         if (idx >= 0) cpuModel = line[(idx + 1)..].Trim();
                     }
-                    else if (cores == 0 && line.StartsWith("cpu cores", StringComparison.OrdinalIgnoreCase))
+                    else if (firstCpuCores == 0 && line.StartsWith("cpu cores", StringComparison.OrdinalIgnoreCase))
                     {
                         int idx = line.IndexOf(':');
-                        if (idx >= 0 && int.TryParse(line[(idx + 1)..].Trim(), out int c)) cores = c;
+                        if (idx >= 0 && int.TryParse(line[(idx + 1)..].Trim(), out int c)) firstCpuCores = c;
+                    }
+                    else if (line.StartsWith("physical id", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int idx = line.IndexOf(':');
+                        if (idx >= 0) curPhys = line[(idx + 1)..].Trim();
+                    }
+                    else if (line.StartsWith("core id", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int idx = line.IndexOf(':');
+                        if (idx >= 0) curCore = line[(idx + 1)..].Trim();
                     }
                     else if (cache == "—" && line.StartsWith("cache size", StringComparison.OrdinalIgnoreCase))
                     {
@@ -65,11 +93,13 @@ public sealed class LinuxHardwareSpecsService
                         if (idx >= 0) cache = line[(idx + 1)..].Trim();
                     }
                 }
+                CommitCorePair();
                 if (procCount > 0) logical = procCount;
+                cores = uniqueCores.Count > 0 ? uniqueCores.Count : firstCpuCores;
             }
             catch { }
         }
-        if (cores <= 0) cores = Math.Max(1, logical / 2);
+        if (cores <= 0) cores = Math.Max(1, logical);
 
         double ramGb = 0;
         string memInfoPath = Path.Combine(_procRoot, "meminfo");
@@ -100,7 +130,7 @@ public sealed class LinuxHardwareSpecsService
                 {
                     if (line.StartsWith("PRETTY_NAME=", StringComparison.OrdinalIgnoreCase))
                     {
-                        osDistro = line["PRETTY_NAME=".Length..].Trim().Trim('"');
+                        osDistro = line["PRETTY_NAME=".Length..].Trim().Trim('"', '\'');
                         break;
                     }
                 }

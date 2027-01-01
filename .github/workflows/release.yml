@@ -35,15 +35,38 @@ jobs:
         run: dotnet run --project Tests/Electron.Windows.Tests/Electron.Windows.Tests.csproj -c Release
 
       - name: Publish Portable ZIP (win-x64)
+        env:
+          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
         run: |
-          dotnet publish Electron.Windows.csproj -c Release -r win-x64 --self-contained false -o dist/portable
+          dotnet publish Electron.Windows.csproj -c Release -r win-x64 --self-contained false -p:SkipLocalSign=true -o dist/portable
+          if ($env:WINDOWS_CODESIGN_PFX_BASE64) {
+            $pfxPath = Join-Path $env:TEMP 'electron-ci-sign.pfx'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_BASE64))
+            $secPwd = ConvertTo-SecureString $env:WINDOWS_CODESIGN_PASSWORD -AsPlainText -Force
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $secPwd)
+            Set-AuthenticodeSignature -FilePath dist/portable/Electron.exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+            Set-AuthenticodeSignature -FilePath dist/portable/Electron.dll -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
           Compress-Archive -Path dist/portable/* -DestinationPath dist/Electron-Portable-win-x64.zip -Force
 
       - name: Publish Standalone Single-File EXE (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
         run: |
-          dotnet publish Electron.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/standalone
+          dotnet publish Electron.Windows.csproj -c Release -r win-x64 --self-contained true -p:SkipLocalSign=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist/standalone
           Copy-Item dist/standalone/Electron.exe dist/Electron-Standalone-win-x64.exe -Force
+          if ($env:WINDOWS_CODESIGN_PFX_BASE64) {
+            $pfxPath = Join-Path $env:TEMP 'electron-ci-sign.pfx'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_BASE64))
+            $secPwd = ConvertTo-SecureString $env:WINDOWS_CODESIGN_PASSWORD -AsPlainText -Force
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $secPwd)
+            Set-AuthenticodeSignature -FilePath dist/Electron-Standalone-win-x64.exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com' | Out-Null
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -72,6 +95,7 @@ jobs:
           dotnet publish Electron.Linux/Electron.Linux.csproj \
             -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:PublishReadyToRun=true \
             -o dist/linux
           chmod +x dist/linux/Electron
           timeout 90 ./dist/linux/Electron --selftest

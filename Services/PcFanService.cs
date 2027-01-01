@@ -48,10 +48,20 @@ public sealed class PcFanService : IDisposable
     public int LastEffectiveTempC { get; private set; }
     public int LastTargetPct { get; private set; }
 
-    public PcFanService(CpuSensorService cpuSensors)
+    public PcFanService(CpuSensorService cpuSensors, bool deferInit = false)
     {
         _cpuSensors = cpuSensors;
-        TryInitialize();
+        if (!deferInit)
+            TryInitialize();
+    }
+
+    public void EnsureInitialized()
+    {
+        lock (_lock)
+        {
+            if (!_initialized)
+                TryInitializeInternal();
+        }
     }
 
     public void Rescan()

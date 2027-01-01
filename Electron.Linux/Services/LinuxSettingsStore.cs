@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using ElectronLinux.Models;
 
@@ -23,6 +24,7 @@ public sealed class LinuxSettingsStore
         PropertyNameCaseInsensitive = true,
     };
 
+    private readonly object _saveLock = new();
     public string ConfigDirectory { get; }
     public string SettingsPath { get; }
     public LinuxAppSettings Settings { get; private set; }
@@ -37,7 +39,10 @@ public sealed class LinuxSettingsStore
         {
             string home = LinuxEnvironment.GetUserHome();
             string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") ?? "";
-            ConfigDirectory = !string.IsNullOrWhiteSpace(xdg) && Directory.Exists(xdg)
+            bool xdgBelongsToUser = !string.IsNullOrWhiteSpace(xdg) &&
+                                    xdg.StartsWith(home, StringComparison.Ordinal) &&
+                                    Directory.Exists(xdg);
+            ConfigDirectory = xdgBelongsToUser
                 ? Path.Combine(xdg, "electron")
                 : Path.Combine(home, ".config", "electron");
         }
@@ -72,6 +77,7 @@ public sealed class LinuxSettingsStore
                     loaded.AdaptiveGuard.PerGameProvenMinutes = loaded.AdaptiveGuard.PerGameProvenMinutes != null
                         ? new Dictionary<string, int>(loaded.AdaptiveGuard.PerGameProvenMinutes, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    loaded.MangoHud ??= new MangoHudSettings();
                     loaded.GpuFanCurve ??= new FanCurveConfig();
                     loaded.GpuFanCurve.HysteresisC = Math.Clamp(loaded.GpuFanCurve.HysteresisC, 0, 6);
                     loaded.GpuFanCurve.RampDelaySeconds = Math.Clamp(loaded.GpuFanCurve.RampDelaySeconds, 0, 8);
@@ -89,15 +95,18 @@ public sealed class LinuxSettingsStore
 
     public void Save()
     {
-        try
+        lock (_saveLock)
         {
-            Directory.CreateDirectory(ConfigDirectory);
-            string json = JsonSerializer.Serialize(Settings, JsonOpts);
-            string tmp = SettingsPath + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, SettingsPath, overwrite: true);
+            try
+            {
+                Directory.CreateDirectory(ConfigDirectory);
+                string json = JsonSerializer.Serialize(Settings, JsonOpts);
+                string tmp = SettingsPath + $".{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, SettingsPath, overwrite: true);
+            }
+            catch { }
         }
-        catch { }
     }
 
     public (bool Ok, string Message) ExportBackup(string filePath, string gpuName)
@@ -130,12 +139,24 @@ public sealed class LinuxSettingsStore
             if (!File.Exists(filePath))
                 return (false, false, "Backup file not found.");
             string json = File.ReadAllText(filePath);
-            var env = JsonSerializer.Deserialize<LinuxSettingsBackupEnvelope>(json, JsonOpts);
-            LinuxAppSettings? incoming = env?.Settings;
-            string sourceGpu = env?.SourceGpuName ?? "";
+            LinuxAppSettings? incoming = null;
+            string sourceGpu = "";
 
-            if (incoming == null || (env?.FormatVersion == 0 && !json.Contains("\"Settings\"", StringComparison.OrdinalIgnoreCase)))
-                incoming = JsonSerializer.Deserialize<LinuxAppSettings>(json, JsonOpts);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                bool hasEnvelopeSettings = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.EnumerateObject().Any(p => p.Name.Equals("Settings", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object);
+                if (hasEnvelopeSettings)
+                {
+                    var env = JsonSerializer.Deserialize<LinuxSettingsBackupEnvelope>(json, JsonOpts);
+                    incoming = env?.Settings;
+                    sourceGpu = env?.SourceGpuName ?? "";
+                }
+                else
+                {
+                    incoming = JsonSerializer.Deserialize<LinuxAppSettings>(json, JsonOpts);
+                }
+            }
             if (incoming == null)
                 return (false, false, "Backup file is empty or unreadable.");
 
@@ -192,8 +213,12 @@ public sealed class LinuxSettingsStore
             }
             if (incoming.AdaptiveGuard != null)
             {
-                incoming.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                incoming.AdaptiveGuard.PerGameProvenMinutes ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                incoming.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz = incoming.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz != null
+                    ? new Dictionary<string, int>(incoming.AdaptiveGuard.PerGameSafeMaxVfOffsetMhz, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                incoming.AdaptiveGuard.PerGameProvenMinutes = incoming.AdaptiveGuard.PerGameProvenMinutes != null
+                    ? new Dictionary<string, int>(incoming.AdaptiveGuard.PerGameProvenMinutes, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 Settings.AdaptiveGuard = incoming.AdaptiveGuard;
             }
             if (incoming.SiliconCalibration != null)
@@ -205,6 +230,68 @@ public sealed class LinuxSettingsStore
         catch (Exception ex)
         {
             return (false, false, $"Import failed: {ex.Message}");
+        }
+    }
+}
+
+/// <summary>
+/// Manages standard XDG autostart (~/.config/autostart/electron.desktop) so Electron opens automatically on Linux login.
+/// </summary>
+public static class LinuxAutoStartService
+{
+    public static string GetDesktopFilePath(string? autostartDirOverride = null)
+    {
+        if (!string.IsNullOrWhiteSpace(autostartDirOverride))
+            return Path.Combine(autostartDirOverride, "electron.desktop");
+
+        string home = LinuxEnvironment.GetUserHome();
+        string? xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        string cfgRoot = !string.IsNullOrWhiteSpace(xdg) && xdg.StartsWith(home, StringComparison.Ordinal) && Directory.Exists(xdg)
+            ? xdg
+            : Path.Combine(home, ".config");
+        return Path.Combine(cfgRoot, "autostart", "electron.desktop");
+    }
+
+    public static bool IsEnabled(string? autostartDirOverride = null) =>
+        File.Exists(GetDesktopFilePath(autostartDirOverride));
+
+    public static (bool Ok, string Message) SetEnabled(bool enable, string? exePathOverride = null, string? autostartDirOverride = null)
+    {
+        try
+        {
+            string desktopPath = GetDesktopFilePath(autostartDirOverride);
+            if (!enable)
+            {
+                if (File.Exists(desktopPath)) File.Delete(desktopPath);
+                return (true, "Disabled Electron Linux autostart.");
+            }
+
+            string? exe = exePathOverride ?? Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe))
+                return (false, "Could not locate Electron binary path.");
+
+            string dir = Path.GetDirectoryName(desktopPath)!;
+            Directory.CreateDirectory(dir);
+            string iconPath = Path.Combine(Path.GetDirectoryName(exe) ?? "", "electron.png");
+            string iconLine = File.Exists(iconPath) ? iconPath : "electron";
+
+            string content =
+                "[Desktop Entry]\n" +
+                "Name=Electron\n" +
+                "Comment=Ultra-Lightweight Native PC Gaming & GPU Control Center\n" +
+                $"Exec=\"{exe}\"\n" +
+                $"Icon={iconLine}\n" +
+                "Terminal=false\n" +
+                "Type=Application\n" +
+                "Categories=Utility;System;Game;\n" +
+                "StartupWMClass=Electron\n" +
+                "X-GNOME-Autostart-enabled=true\n";
+            File.WriteAllText(desktopPath, content);
+            return (true, "Enabled Linux autostart — Electron will open automatically on login.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Autostart update failed: {ex.Message}");
         }
     }
 }

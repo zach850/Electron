@@ -303,7 +303,9 @@ public partial class MainWindow : Window
         }
 
         var sp = _app.Store.Settings.StartupProfile;
-        ChkLaunchWithWindows.IsChecked = _app.Watchdog.IsWindowsStartupEnabled();
+        ChkLaunchWithWindows.IsChecked = sp.LaunchWithWindows;
+        ChkStartMinimized.IsChecked = sp.StartMinimized;
+        ChkStartMinimized.IsEnabled = sp.LaunchWithWindows;
         ChkApplyStartupProfile.IsChecked = sp.ApplyOnStartup;
         ChkAdaptiveGuard.IsChecked = _app.Store.Settings.AdaptiveGuard.Enabled;
         RefreshWatchdogStatusLabel();
@@ -314,13 +316,34 @@ public partial class MainWindow : Window
         RefreshFocusLiveStatus();
         RefreshOverlayUi();
         RefreshPawnIoUi();
-        RefreshNvidiaDrsUi();
-        RefreshWinLsfgUi();
+
+        // Offload slow NVAPI DRS (240ms), LSFG XML (35ms), and schtasks query (30ms) off the UI constructor
+        Task.Run(() =>
+        {
+            bool winStartup = _app.Watchdog.IsWindowsStartupEnabled();
+            var drsStatus = _app.NvidiaDrs.ReadStatus();
+            Dispatcher.BeginInvoke(() =>
+            {
+                bool prev = _initializing;
+                _initializing = true;
+                ChkLaunchWithWindows.IsChecked = winStartup;
+                ChkStartMinimized.IsEnabled = winStartup;
+                _initializing = prev;
+                ApplyNvidiaDrsStatusToUi(drsStatus);
+                RefreshWinLsfgUi();
+            });
+        });
     }
 
-    private void RefreshNvidiaDrsUi()
+    public void RefreshPcFansFromBackground()
     {
-        var st = _app.NvidiaDrs.ReadStatus();
+        RefreshPcFansUi();
+    }
+
+    private void RefreshNvidiaDrsUi() => ApplyNvidiaDrsStatusToUi(_app.NvidiaDrs.ReadStatus());
+
+    private void ApplyNvidiaDrsStatusToUi(NvidiaDrsStatus st)
+    {
         NvidiaDrsCard.Visibility = st.Available ? Visibility.Visible : Visibility.Collapsed;
         if (!st.Available) return;
 
@@ -2839,11 +2862,14 @@ public partial class MainWindow : Window
         if (_initializing) return;
         var sp = _app.Store.Settings.StartupProfile;
 
-        if (ReferenceEquals(sender, ChkLaunchWithWindows))
+        if (ReferenceEquals(sender, ChkLaunchWithWindows) || ReferenceEquals(sender, ChkStartMinimized))
         {
             bool wantWin = ChkLaunchWithWindows.IsChecked == true;
-            var winRes = _app.Watchdog.SetWindowsStartup(wantWin);
+            bool startMin = ChkStartMinimized.IsChecked == true;
+            ChkStartMinimized.IsEnabled = wantWin;
+            var winRes = _app.Watchdog.SetWindowsStartup(wantWin, startMin);
             sp.LaunchWithWindows = wantWin;
+            sp.StartMinimized = startMin;
             _app.Store.Save();
             ShowToast(winRes.Message, !winRes.Ok);
             return;

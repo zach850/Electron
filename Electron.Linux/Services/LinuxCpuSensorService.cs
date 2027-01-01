@@ -360,21 +360,47 @@ public sealed class LinuxCpuSensorService
     {
         try
         {
-            string scaling = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq";
-            if (File.Exists(scaling) && long.TryParse(File.ReadAllText(scaling).Trim(), out long khz) && khz > 0)
-                return (int)(khz / 1000);
+            const string cpuRoot = "/sys/devices/system/cpu";
+            if (Directory.Exists(cpuRoot))
+            {
+                long sumKhz = 0;
+                int count = 0;
+                foreach (string cpuDir in Directory.GetDirectories(cpuRoot, "cpu*"))
+                {
+                    string name = Path.GetFileName(cpuDir);
+                    if (name.Length <= 3 || !name[3..].All(char.IsDigit)) continue;
+                    string scaling = Path.Combine(cpuDir, "cpufreq", "scaling_cur_freq");
+                    try
+                    {
+                        if (File.Exists(scaling) && long.TryParse(File.ReadAllText(scaling).Trim(), out long khz) && khz > 0)
+                        {
+                            sumKhz += khz;
+                            count++;
+                        }
+                    }
+                    catch { }
+                }
+                if (count > 0)
+                    return (int)Math.Round(sumKhz / (count * 1000.0));
+            }
 
             if (File.Exists("/proc/cpuinfo"))
             {
+                double sumMhz = 0;
+                int count = 0;
                 foreach (string line in File.ReadLines("/proc/cpuinfo"))
                 {
                     if (line.StartsWith("cpu MHz", StringComparison.OrdinalIgnoreCase))
                     {
                         int idx = line.IndexOf(':');
-                        if (idx > 0 && double.TryParse(line[(idx + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double m))
-                            return (int)Math.Round(m);
+                        if (idx > 0 && double.TryParse(line[(idx + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double m) && m > 0)
+                        {
+                            sumMhz += m;
+                            count++;
+                        }
                     }
                 }
+                if (count > 0) return (int)Math.Round(sumMhz / count);
             }
         }
         catch { }
@@ -401,34 +427,47 @@ public sealed class LinuxCpuSensorService
         catch { return (0, 0); }
     }
 
-    private static string? FindCpuTempSysfsFile()
+    internal static string? FindCpuTempSysfsFile(string hwmonRoot = "/sys/class/hwmon")
     {
         try
         {
-            if (!Directory.Exists("/sys/class/hwmon")) return null;
+            if (!Directory.Exists(hwmonRoot)) return null;
             string[] preferred = { "coretemp", "k10temp", "zenpower", "fam15h_power", "cpu_thermal", "acpitz" };
+            var dirs = Directory.GetDirectories(hwmonRoot).OrderBy(d => d).ToList();
             foreach (string driver in preferred)
             {
-                foreach (string dir in Directory.GetDirectories("/sys/class/hwmon"))
+                foreach (string dir in dirs)
                 {
-                    string nameFile = Path.Combine(dir, "name");
-                    if (!File.Exists(nameFile)) continue;
-                    string name = File.ReadAllText(nameFile).Trim();
-                    if (!name.Equals(driver, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    // Prefer Package / Tctl / Tdie label if present
-                    var inputs = Directory.GetFiles(dir, "temp*_input").OrderBy(f => f).ToList();
-                    foreach (string inp in inputs)
+                    try
                     {
-                        string lblFile = inp.Replace("_input", "_label");
-                        if (File.Exists(lblFile))
+                        string nameFile = Path.Combine(dir, "name");
+                        if (!File.Exists(nameFile)) continue;
+                        string name = File.ReadAllText(nameFile).Trim();
+                        if (!name.Equals(driver, StringComparison.OrdinalIgnoreCase)) continue;
+
+                        var inputs = Directory.GetFiles(dir, "temp*_input").OrderBy(f => f).ToList();
+                        string? bestTdie = null, bestPkg = null, bestTctl = null, firstValid = null;
+                        foreach (string inp in inputs)
                         {
-                            string lbl = File.ReadAllText(lblFile).Trim().ToLowerInvariant();
-                            if (lbl.Contains("package") || lbl.Contains("tctl") || lbl.Contains("tdie"))
-                                return inp;
+                            try
+                            {
+                                if (!long.TryParse(File.ReadAllText(inp).Trim(), out long milli) || milli <= 0) continue;
+                                firstValid ??= inp;
+                                string lblFile = inp.Replace("_input", "_label");
+                                if (File.Exists(lblFile))
+                                {
+                                    string lbl = File.ReadAllText(lblFile).Trim().ToLowerInvariant();
+                                    if (lbl.Contains("tdie")) bestTdie ??= inp;
+                                    else if (lbl.Contains("package")) bestPkg ??= inp;
+                                    else if (lbl.Contains("tctl")) bestTctl ??= inp;
+                                }
+                            }
+                            catch { }
                         }
+                        string? chosen = bestTdie ?? bestPkg ?? bestTctl ?? firstValid;
+                        if (chosen != null) return chosen;
                     }
-                    if (inputs.Count > 0) return inputs[0];
+                    catch { }
                 }
             }
         }
@@ -447,8 +486,12 @@ public sealed class LinuxCpuSensorService
             string raw = File.ReadAllText(_cpuTempFile).Trim();
             if (long.TryParse(raw, out long milli) && milli > 0)
                 return (true, Math.Round(milli / 1000.0, 1));
+            _cpuTempFile = null;
         }
-        catch { }
+        catch
+        {
+            _cpuTempFile = null;
+        }
         return (false, 0);
     }
 

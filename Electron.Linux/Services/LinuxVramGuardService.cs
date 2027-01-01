@@ -28,13 +28,29 @@ public sealed class LinuxVramGuardService
 {
     private static readonly HashSet<string> DesktopBgComms = new(StringComparer.OrdinalIgnoreCase)
     {
-        "brave", "chrome", "chromium", "firefox", "msedge", "opera", "vivaldi-bin", "zen-bin",
+        "brave", "chrome", "chromium", "chromium-browse", "firefox", "firefox-bin", "firefox-esr",
+        "msedge", "opera", "vivaldi-bin", "zen-bin",
         "Discord", "discord", "WebCord", "vesktop", "spotify", "slack", "code", "cursor",
         "steamwebhelper", "obsidian", "electron",
     };
 
+    private static readonly HashSet<string> SystemCompositorComms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "kwin_wayland", "kwin_x11", "gnome-shell", "Xwayland", "Xorg", "Hyprland", "sway",
+        "plasmashell", "mutter", "gamescope", "weston", "niri", "cosmic-comp", "wayfire",
+        "river", "labwc", "cinnamon", "xfwm4", "picom", "compton",
+    };
+
     private static readonly Regex FdMemRx = new(
-        @"^drm-memory-(vram|gtt):\s*(\d+)\s*(KiB|MiB|GiB|B)?",
+        @"^drm-(?:memory|resident)-(vram\d*|local\d*|gtt|system):\s*(\d+)\s*(KiB|MiB|GiB|B)?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    private static readonly Regex FdClientIdRx = new(
+        @"^drm-client-id:\s*(\S+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    private static readonly Regex FdPdevRx = new(
+        @"^drm-pdev:\s*(\S+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
     private readonly string _envDir;
@@ -66,7 +82,8 @@ public sealed class LinuxVramGuardService
                 "gib" => raw * 1024L * 1024L * 1024L,
                 _ => raw,
             };
-            if (m.Groups[1].Value.Equals("vram", StringComparison.OrdinalIgnoreCase))
+            string region = m.Groups[1].Value.ToLowerInvariant();
+            if (region.StartsWith("vram", StringComparison.Ordinal) || region.StartsWith("local", StringComparison.Ordinal))
                 vram = Math.Max(vram, bytes);
             else
                 gtt = Math.Max(gtt, bytes);
@@ -108,6 +125,9 @@ public sealed class LinuxVramGuardService
     public LinuxVramGuardSnapshot Sample()
     {
         var bgByComm = new Dictionary<string, (int VramMb, int GttMb)>(StringComparer.OrdinalIgnoreCase);
+        var seenClients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string selfPid = Environment.ProcessId.ToString();
+        bool observedDrmFd = false;
         int bgTotal = 0;
         string gameName = "";
         int gameVram = 0, gameGtt = 0;
@@ -119,7 +139,7 @@ public sealed class LinuxVramGuardService
                 foreach (var pidDir in Directory.EnumerateDirectories(_procRoot))
                 {
                     string pidName = Path.GetFileName(pidDir);
-                    if (pidName.Length == 0 || !char.IsDigit(pidName[0])) continue;
+                    if (pidName.Length == 0 || !char.IsDigit(pidName[0]) || pidName == selfPid) continue;
                     string fdDir = Path.Combine(pidDir, "fdinfo");
                     if (!Directory.Exists(fdDir)) continue;
 
@@ -130,7 +150,18 @@ public sealed class LinuxVramGuardService
                         {
                             string txt;
                             try { txt = File.ReadAllText(fd); } catch { continue; }
-                            if (!txt.Contains("drm-memory-", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!txt.Contains("drm-memory-", StringComparison.OrdinalIgnoreCase) &&
+                                !txt.Contains("drm-resident-", StringComparison.OrdinalIgnoreCase)) continue;
+                            observedDrmFd = true;
+
+                            var cm = FdClientIdRx.Match(txt);
+                            if (cm.Success)
+                            {
+                                var pm = FdPdevRx.Match(txt);
+                                string clientKey = $"{(pm.Success ? pm.Groups[1].Value : "")}:{cm.Groups[1].Value}";
+                                if (!seenClients.Add(clientKey)) continue;
+                            }
+
                             var (v, g) = ParseFdinfoBytes(txt);
                             if (v > maxVram) maxVram = v;
                             if (g > maxGtt) maxGtt = g;
@@ -143,8 +174,11 @@ public sealed class LinuxVramGuardService
                     if (vMb < 12 && gMb < 64) continue;
 
                     string commPath = Path.Combine(pidDir, "comm");
-                    string comm = File.Exists(commPath) ? File.ReadAllText(commPath).Trim() : $"pid-{pidName}";
-                    if (comm.Equals("Electron", StringComparison.OrdinalIgnoreCase)) continue;
+                    string comm;
+                    try { comm = File.Exists(commPath) ? File.ReadAllText(commPath).Trim() : $"pid-{pidName}"; }
+                    catch { continue; }
+
+                    if (SystemCompositorComms.Contains(comm)) continue;
 
                     if (DesktopBgComms.Contains(comm))
                     {
@@ -172,7 +206,7 @@ public sealed class LinuxVramGuardService
 
         return new LinuxVramGuardSnapshot
         {
-            Sampled = true,
+            Sampled = observedDrmFd,
             TotalBackgroundVramMb = bgTotal,
             TopBackgroundHogs = topHogs,
             ActiveGameName = gameName,

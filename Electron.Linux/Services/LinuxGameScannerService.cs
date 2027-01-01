@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using ElectronLinux.Models;
 
@@ -56,6 +57,9 @@ public sealed class LinuxGameScannerService
         {
             Path.Combine(home, ".local", "share", "Steam"),
             Path.Combine(home, ".steam", "steam"),
+            Path.Combine(home, ".steam", "root"),
+            Path.Combine(home, ".steam", "debian-installation"),
+            Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", "data", "Steam"),
             Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
         }
         .Where(Directory.Exists)
@@ -124,18 +128,25 @@ public sealed class LinuxGameScannerService
             catch { }
         }
 
-        // Also scan Heroic / Lutris game folders if present
-        string heroicInstalled = Path.Combine(home, ".config", "heroic", "legendaryConfig", "legendary", "installed.json");
-        if (File.Exists(heroicInstalled))
+        // Also scan Heroic (native + Flatpak) Legendary installed.json using real JSON parsing
+        string[] heroicInstalledPaths =
         {
+            Path.Combine(home, ".config", "heroic", "legendaryConfig", "legendary", "installed.json"),
+            Path.Combine(home, ".var", "app", "com.heroicgameslauncher.hgl", "config", "heroic", "legendaryConfig", "legendary", "installed.json"),
+        };
+        foreach (string heroicInstalled in heroicInstalledPaths)
+        {
+            if (!File.Exists(heroicInstalled)) continue;
             try
             {
-                string json = File.ReadAllText(heroicInstalled);
-                foreach (Match m in Regex.Matches(json, "\"title\"\\s*:\\s*\"([^\"]+)\"[\\s\\S]*?\"install_path\"\\s*:\\s*\"([^\"]+)\""))
+                using var doc = JsonDocument.Parse(File.ReadAllText(heroicInstalled));
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+                foreach (var entry in doc.RootElement.EnumerateObject())
                 {
-                    string title = m.Groups[1].Value;
-                    string path = m.Groups[2].Value;
-                    if (!Directory.Exists(path)) continue;
+                    if (entry.Value.ValueKind != JsonValueKind.Object) continue;
+                    string title = entry.Value.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "") : "";
+                    string path = entry.Value.TryGetProperty("install_path", out var pEl) ? (pEl.GetString() ?? "") : "";
+                    if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) continue;
                     string canonPath = CanonicalPath(path);
                     if (seenDirs.Add(canonPath))
                     {
@@ -169,29 +180,43 @@ public sealed class LinuxGameScannerService
             {
                 var (cur, depth) = stack.Pop();
                 if (depth > 4) continue;
-                foreach (string file in Directory.GetFiles(cur))
+                try
                 {
-                    string fn = Path.GetFileName(file);
-                    if (AntiCheatMarkers.Any(m => fn.Contains(m, StringComparison.OrdinalIgnoreCase)))
-                        modSafe = false;
-                    if (fn.Equals("nvngx_dlss.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("DLSS"))
-                        upscalers.Add("DLSS");
-                    else if (fn.Equals("nvngx_dlssg.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("DLSS Frame Gen"))
-                        upscalers.Add("DLSS Frame Gen");
-                    else if (fn.Contains("ffx_fsr", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("AMD FSR"))
-                        upscalers.Add("AMD FSR");
-                    else if (fn.Equals("libxess.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("Intel XeSS"))
-                        upscalers.Add("Intel XeSS");
+                    foreach (string file in Directory.GetFiles(cur))
+                    {
+                        string fn = Path.GetFileName(file);
+                        if (AntiCheatMarkers.Any(m => fn.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                            modSafe = false;
+                        if (fn.Equals("nvngx_dlss.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("DLSS"))
+                            upscalers.Add("DLSS");
+                        else if (fn.Equals("nvngx_dlssg.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("DLSS Frame Gen"))
+                            upscalers.Add("DLSS Frame Gen");
+                        else if (fn.Contains("ffx_fsr", StringComparison.OrdinalIgnoreCase) && fn.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("AMD FSR"))
+                            upscalers.Add("AMD FSR");
+                        else if (fn.Equals("libxess.dll", StringComparison.OrdinalIgnoreCase) && !upscalers.Contains("Intel XeSS"))
+                            upscalers.Add("Intel XeSS");
+                    }
                 }
+                catch { }
                 if (depth < 4)
                 {
-                    foreach (string sub in Directory.GetDirectories(cur))
+                    try
                     {
-                        string dn = Path.GetFileName(sub);
-                        if (AntiCheatMarkers.Any(m => dn.Contains(m, StringComparison.OrdinalIgnoreCase)))
-                            modSafe = false;
-                        stack.Push((sub, depth + 1));
+                        foreach (string sub in Directory.GetDirectories(cur))
+                        {
+                            try
+                            {
+                                if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0)
+                                    continue;
+                            }
+                            catch { continue; }
+                            string dn = Path.GetFileName(sub);
+                            if (AntiCheatMarkers.Any(m => dn.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                                modSafe = false;
+                            stack.Push((sub, depth + 1));
+                        }
                     }
+                    catch { }
                 }
             }
         }

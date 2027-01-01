@@ -138,24 +138,25 @@ public sealed class LinuxHealthAuditService
             CanAutoFix = !mapOk,
         });
 
-        // 2. CPU Frequency Governor / AMD P-State EPP
+        // 2. CPU Frequency Governor / AMD & Intel P-State EPP
         string drv = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver");
         string gov = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
         string epp = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference");
-        bool isAmdEpp = drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase);
-        bool govOk = isAmdEpp
+        bool isEppDriver = drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase) ||
+                           (drv.Equals("intel_pstate", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(epp));
+        bool govOk = isEppDriver
             ? (string.IsNullOrEmpty(epp) || epp is "performance" or "balance_performance" or "balance_power" or "default")
             : (string.IsNullOrEmpty(gov) || gov is "performance" or "schedutil" or "ondemand");
         if (!govOk) score -= 15;
         items.Add(new LinuxHealthItem
         {
             Id = "cpu-governor",
-            Title = isAmdEpp ? "AMD P-State EPP (CPU Energy Preference)" : "CPU Frequency Governor",
+            Title = isEppDriver ? $"{(drv.StartsWith("intel", StringComparison.OrdinalIgnoreCase) ? "Intel" : "AMD")} P-State EPP (CPU Energy Preference)" : "CPU Frequency Governor",
             Status = govOk ? "optimal" : "warn",
-            CurrentValue = isAmdEpp ? $"{drv} • {epp}" : (string.IsNullOrEmpty(gov) ? "Kernel Default" : gov),
-            RecommendedValue = isAmdEpp ? "balance_performance / performance" : "performance / schedutil",
-            Impact = isAmdEpp
-                ? "Under amd-pstate-epp, powersave governor is normal — EPP controls boost responsiveness vs handheld battery life."
+            CurrentValue = isEppDriver ? $"{drv} • {epp}" : (string.IsNullOrEmpty(gov) ? "Kernel Default" : gov),
+            RecommendedValue = isEppDriver ? "balance_performance / performance" : "performance / schedutil",
+            Impact = isEppDriver
+                ? $"Under {drv}, powersave governor is normal — EPP controls boost responsiveness vs efficiency."
                 : "Avoids powersave clock down-stepping that causes 1% low frametime stutters in CPU-bound games.",
             CanAutoFix = !govOk,
         });
@@ -191,8 +192,8 @@ public sealed class LinuxHealthAuditService
             CanAutoFix = false,
         });
 
-        // 5. AMD Overdrive ppfeaturemask (only shown on AMD GPUs!)
-        if (_gpu.Vendor == "AMD")
+        // 5. AMD Overdrive ppfeaturemask (only shown on desktop AMD GPUs — handheld APUs lock OD in SMU firmware)
+        if (_gpu.Vendor == "AMD" && !isHandheld)
         {
             bool odOk = _gpu.IsAmdOverdriveEnabled;
             if (!odOk) score -= 10;
@@ -202,14 +203,15 @@ public sealed class LinuxHealthAuditService
                 Title = "AMD Kernel OverDrive (amdgpu.ppfeaturemask)",
                 Status = odOk ? "optimal" : "warn",
                 CurrentValue = odOk ? "Enabled (pp_od_clk_voltage ready)" : "Locked by kernel default",
-                RecommendedValue = "amdgpu.ppfeaturemask=0xffffffff",
-                Impact = "Add amdgpu.ppfeaturemask=0xffffffff to your bootloader kernel parameters to unlock AMD voltage & clock curve tuning.",
+                RecommendedValue = "amdgpu.ppfeaturemask=0xfffd7fff",
+                Impact = "Add amdgpu.ppfeaturemask=0xfffd7fff (or 0xffffffff) to your bootloader kernel parameters to unlock AMD voltage & clock curve tuning.",
                 CanAutoFix = false,
             });
         }
 
         // 6. 10 GB Mesa / NVIDIA Shader Disk Cache + Live VRAM Spillover & Background Hogs (Windows parity)
         var vramSnap = _vramGuard.Sample();
+        if (!vramSnap.LargeShaderCacheEnabled) score -= 4;
         items.Add(new LinuxHealthItem
         {
             Id = "shader-cache-10gb",
@@ -231,6 +233,7 @@ public sealed class LinuxHealthAuditService
                 : "None";
 
             string vramStatus = (spillWarn || bgWarn) ? "warn" : "optimal";
+            if (vramStatus == "warn") score -= 5;
             items.Add(new LinuxHealthItem
             {
                 Id = "vram-guard",
@@ -319,10 +322,10 @@ public sealed class LinuxHealthAuditService
             return "optimal";
         }
 
-        var hwGrp = items.Where(i => i.Id is "thermal-health" or "ram-pressure" or "amd-overdrive" or "handheld-kernel" or "battery-care");
+        var hwGrp = items.Where(i => i.Id is "thermal-health" or "ram-pressure" or "amd-overdrive" or "vram-guard" or "handheld-kernel" or "battery-care");
         var storGrp = items.Where(i => i.Id == "storage-health");
         var stabGrp = items.Where(i => i.Id == "stability-14d");
-        var osGrp = items.Where(i => i.Id is "max-map-count" or "cpu-governor" or "gamemode" or "mangohud");
+        var osGrp = items.Where(i => i.Id is "max-map-count" or "cpu-governor" or "gamemode" or "mangohud" or "shader-cache-10gb" or "decky-integration" or "tdp-daemon-coordination");
 
         string hwVal = liveGpu.TempC > 0
             ? (liveGpu.HotspotTempC > liveGpu.TempC ? $"{liveGpu.TempC}°C · Δ{liveGpu.HotspotTempC - liveGpu.TempC:F0}°C" : $"{liveGpu.TempC}°C GPU")
@@ -363,7 +366,7 @@ public sealed class LinuxHealthAuditService
     private (bool Available, int HwErrors, int GpuResets) ReadLinuxStability14d()
     {
         if (!OperatingSystem.IsLinux()) return (false, 0, 0);
-        if ((DateTime.UtcNow - _lastJournalCheckUtc).TotalMinutes < 5.0)
+        if ((DateTime.UtcNow - _lastJournalCheckUtc).TotalMinutes < (_cachedJournalAvailable ? 5.0 : 0.5))
             return (_cachedJournalAvailable, _cachedKernelHwErrors, _cachedGpuResets);
         _lastJournalCheckUtc = DateTime.UtcNow;
         int mce = 0, resets = 0;
@@ -397,10 +400,26 @@ public sealed class LinuxHealthAuditService
                 {
                     _ = errTask.Wait(200);
                     avail = true;
+                    string lastResetStamp = "";
                     foreach (var line in outTask.Result.Split('\n'))
                     {
                         if (line.Contains("mce:", StringComparison.OrdinalIgnoreCase) || line.Contains("Hardware Error", StringComparison.OrdinalIgnoreCase)) mce++;
-                        if (line.Contains("GPU reset", StringComparison.OrdinalIgnoreCase) || line.Contains("NVRM: Xid", StringComparison.OrdinalIgnoreCase)) resets++;
+                        bool isGpuReset =
+                            line.Contains("GPU reset begin", StringComparison.OrdinalIgnoreCase) ||
+                            (line.Contains("GPU reset", StringComparison.OrdinalIgnoreCase) && !line.Contains("GPU reset succeeded", StringComparison.OrdinalIgnoreCase)) ||
+                            line.Contains("NVRM: Xid", StringComparison.OrdinalIgnoreCase) ||
+                            line.Contains("GPU HANG", StringComparison.OrdinalIgnoreCase) ||
+                            (line.Contains("amdgpu", StringComparison.OrdinalIgnoreCase) && line.Contains("timeout", StringComparison.OrdinalIgnoreCase));
+                        if (isGpuReset)
+                        {
+                            // Deduplicate multi-line reset bursts sharing the same second-level syslog timestamp prefix
+                            string stamp = line.Length >= 15 ? line[..15] : line;
+                            if (!stamp.Equals(lastResetStamp, StringComparison.Ordinal))
+                            {
+                                resets++;
+                                lastResetStamp = stamp;
+                            }
+                        }
                     }
                 }
             }
@@ -440,10 +459,31 @@ public sealed class LinuxHealthAuditService
         string worst = "/";
         try
         {
+            var readOnlyOrVirtualMounts = new HashSet<string>(StringComparer.Ordinal);
+            if (OperatingSystem.IsLinux() && File.Exists("/proc/mounts"))
+            {
+                try
+                {
+                    foreach (string line in File.ReadLines("/proc/mounts"))
+                    {
+                        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length < 4) continue;
+                        string mp = parts[1].Replace("\\040", " ");
+                        string fsType = parts[2].ToLowerInvariant();
+                        string opts = parts[3];
+                        bool isRo = opts.Split(',').Any(o => o == "ro");
+                        if (isRo || fsType is "squashfs" or "composefs" or "overlay" or "tmpfs" or "devtmpfs" or "iso9660" or "erofs" or "ramfs")
+                            readOnlyOrVirtualMounts.Add(mp);
+                    }
+                }
+                catch { }
+            }
+
             foreach (var d in DriveInfo.GetDrives())
             {
                 if (!d.IsReady || d.TotalSize < 10L * 1024 * 1024 * 1024) continue;
                 if (d.DriveType != DriveType.Fixed) continue;
+                if (ShouldIgnoreLinuxMount(d.Name, d.DriveFormat, readOnlyOrVirtualMounts)) continue;
                 double pct = (d.AvailableFreeSpace * 100.0) / d.TotalSize;
                 if (pct < lowPct)
                 {
@@ -455,6 +495,22 @@ public sealed class LinuxHealthAuditService
         }
         catch { }
         return (maxTemp, worst, Math.Round(lowPct, 1), Math.Round(lowGb, 0));
+    }
+
+    internal static bool ShouldIgnoreLinuxMount(string mountPath, string? driveFormat, IReadOnlySet<string>? roOrVirtualMounts = null)
+    {
+        string mp = (mountPath ?? "").Trim();
+        if (roOrVirtualMounts != null && roOrVirtualMounts.Contains(mp)) return true;
+        string fmt = (driveFormat ?? "").Trim().ToLowerInvariant();
+        if (fmt is "squashfs" or "composefs" or "overlay" or "tmpfs" or "iso9660" or "erofs") return true;
+        if (mp.StartsWith("/snap/", StringComparison.Ordinal) ||
+            mp.StartsWith("/run/", StringComparison.Ordinal) ||
+            mp.StartsWith("/sysroot", StringComparison.Ordinal) ||
+            mp.Equals("/usr", StringComparison.Ordinal) ||
+            mp.StartsWith("/usr/", StringComparison.Ordinal) ||
+            mp.StartsWith("/boot", StringComparison.Ordinal))
+            return true;
+        return false;
     }
 
     public (bool Ok, string Message) ApplyFix(string id)
@@ -474,14 +530,17 @@ public sealed class LinuxHealthAuditService
         if (id == "cpu-governor")
         {
             string drv = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver");
-            if (drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase))
+            string epp = ReadTrim("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference");
+            if (drv.Equals("amd-pstate-epp", StringComparison.OrdinalIgnoreCase) ||
+                (drv.Equals("intel_pstate", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(epp)))
             {
                 return RunRootShell(
-                    "for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do echo balance_performance > \"$f\"; done",
-                    "Switched AMD P-State EPP on all threads to 'balance_performance'.");
+                    "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w \"$f\" ] && echo powersave > \"$f\" 2>/dev/null || true; done; " +
+                    "for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do [ -w \"$f\" ] && echo balance_performance > \"$f\" 2>/dev/null || true; done",
+                    $"Switched {drv} EPP on all threads to 'balance_performance'.");
             }
             return RunRootShell(
-                "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > \"$f\"; done",
+                "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w \"$f\" ] && echo performance > \"$f\" 2>/dev/null || true; done",
                 "Switched all CPU cores to the 'performance' governor.");
         }
         if (id == "shader-cache-10gb")
@@ -493,7 +552,7 @@ public sealed class LinuxHealthAuditService
             if (_handheld != null && LinuxEnvironment.IsRoot())
                 return _handheld.SetChargeLimit(80);
             return RunRootShell(
-                "echo 80 > /sys/class/power_supply/BAT0/charge_control_end_threshold",
+                "applied=0; for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do if [ -e \"$f\" ]; then echo 80 > \"$f\" && applied=1; fi; done; [ \"$applied\" -eq 1 ]",
                 "Enabled 80% Battery Care charge threshold.");
         }
         if (id == "shader-cache")
@@ -532,8 +591,14 @@ public sealed class LinuxHealthAuditService
                 psi.ArgumentList.Add(shCmd);
             }
             using var p = Process.Start(psi);
-            p?.WaitForExit(15000);
-            return p != null && p.ExitCode == 0
+            if (p == null)
+                return (false, "Could not launch elevated helper.");
+            if (!p.WaitForExit(60000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (false, "Timed out waiting for elevation authorization.");
+            }
+            return p.ExitCode == 0
                 ? (true, successMsg)
                 : (false, "Action cancelled or elevated permissions required.");
         }

@@ -24,10 +24,11 @@ public sealed class StartupWatchdogService : IDisposable
     public bool IsElevatedTaskInstalled { get; private set; }
     public string StatusMessage { get; private set; } = "Watchdog idle";
 
-    public StartupWatchdogService(string dataDir)
+    public StartupWatchdogService(string dataDir, bool deferTaskCheck = false)
     {
         _watchdogPath = Path.Combine(dataDir, "watchdog-pending.flag");
-        IsElevatedTaskInstalled = CheckScheduledTaskExists();
+        if (!deferTaskCheck)
+            IsElevatedTaskInstalled = CheckScheduledTaskExists();
     }
 
     private static bool CheckScheduledTaskExists()
@@ -59,7 +60,7 @@ public sealed class StartupWatchdogService : IDisposable
         catch { return false; }
     }
 
-    public (bool Ok, string Message) SetWindowsStartup(bool enable)
+    public (bool Ok, string Message) SetWindowsStartup(bool enable, bool startMinimized = false)
     {
         try
         {
@@ -78,30 +79,115 @@ public sealed class StartupWatchdogService : IDisposable
             if (!enable)
                 return (true, "Removed Electron from Windows Startup.");
 
+            string args = startMinimized ? "--minimized" : "";
+            string runCmd = startMinimized ? $"\"{exe}\" --minimized" : $"\"{exe}\"";
+
             // Best method (same as MSI Afterburner / FanControl):
-            // If running as Admin, register an ONLOGON Scheduled Task with /RL HIGHEST
-            // so Electron starts silently in tray WITH Admin rights (zero UAC popup!)
-            // and can automatically apply your saved Smart Undervolt on every boot!
+            // Register an ONLOGON Scheduled Task via XML with HighestAvailable, unlimited runtime (PT0S),
+            // and battery-safe settings so Electron starts cleanly WITH Admin rights (zero UAC popup!)
+            // and never gets killed after 72 hours or skipped on laptops running on battery!
             if (NvmlService.IsAdministrator())
             {
-                string tr = $"\\\"{exe}\\\" --minimized";
-                int rc = RunSchTasks($"/Create /TN \"{TaskName}\" /SC ONLOGON /RL HIGHEST /TR \"{tr}\" /F");
-                if (rc == 0)
+                string workDir = Path.GetDirectoryName(exe!) ?? "";
+                string xml = BuildScheduledTaskXml(exe!, workDir, startMinimized);
+                string tmpXml = Path.Combine(Path.GetTempPath(), $"electron-task-{Guid.NewGuid():N}.xml");
+                try
                 {
-                    IsElevatedTaskInstalled = true;
-                    return (true, "Enabled silent Admin Windows Startup (Task Scheduler — zero UAC prompt, auto-undervolt ready!).");
+                    File.WriteAllText(tmpXml, xml, System.Text.Encoding.Unicode);
+                    int rc = RunSchTasks($"/Create /TN \"{TaskName}\" /XML \"{tmpXml}\" /F");
+                    if (rc == 0)
+                    {
+                        IsElevatedTaskInstalled = true;
+                        return (true, startMinimized
+                            ? "Enabled Windows Startup (Admin, starts minimized in tray — zero UAC prompt)."
+                            : "Enabled Windows Startup (Admin, opens automatically on boot — zero UAC prompt).");
+                    }
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpXml)) File.Delete(tmpXml); } catch { }
                 }
             }
 
             // Standard non-admin fallback via HKCU Run key
             using (var key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
-                key.SetValue(RunValueName, $"\"{exe}\" --minimized", RegistryValueKind.String);
-            return (true, "Enabled Windows Startup (standard mode). Tip: Click 'Unlock Tuning (Admin)' and re-toggle for silent Admin auto-undervolt on boot.");
+                key.SetValue(RunValueName, runCmd, RegistryValueKind.String);
+            return (true, startMinimized
+                ? "Enabled Windows Startup (starts minimized in tray)."
+                : "Enabled Windows Startup (opens automatically on boot).");
         }
         catch (Exception ex)
         {
             return (false, $"Startup update failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Builds a Task Scheduler 1.2 XML definition for ONLOGON Admin startup with:
+    /// - RunLevel=HighestAvailable (zero UAC prompt on boot)
+    /// - DisallowStartIfOnBatteries=false &amp; StopIfGoingOnBatteries=false (laptop-safe)
+    /// - ExecutionTimeLimit=PT0S (never killed after 72h default timeout)
+    /// - Explicit WorkingDirectory so relative assets/DLLs always resolve cleanly.
+    /// </summary>
+    public static string BuildScheduledTaskXml(string exePath, string workingDir, bool startMinimized)
+    {
+        static string Esc(string s) => System.Security.SecurityElement.Escape(s) ?? "";
+        string argsXml = startMinimized ? "\r\n      <Arguments>--minimized</Arguments>" : "";
+        string wdXml = !string.IsNullOrWhiteSpace(workingDir) ? $"\r\n      <WorkingDirectory>{Esc(workingDir)}</WorkingDirectory>" : "";
+        return $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <RegistrationInfo>
+                <Description>Electron PC Gaming &amp; GPU Control Center (Admin auto-start)</Description>
+              </RegistrationInfo>
+              <Triggers>
+                <LogonTrigger>
+                  <Enabled>true</Enabled>
+                </LogonTrigger>
+              </Triggers>
+              <Principals>
+                <Principal id="Author">
+                  <LogonType>InteractiveToken</LogonType>
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <AllowHardTerminate>false</AllowHardTerminate>
+                <StartWhenAvailable>true</StartWhenAvailable>
+                <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+                <IdleSettings>
+                  <StopOnIdleEnd>false</StopOnIdleEnd>
+                  <RestartOnIdle>false</RestartOnIdle>
+                </IdleSettings>
+                <AllowStartOnDemand>true</AllowStartOnDemand>
+                <Enabled>true</Enabled>
+                <Hidden>false</Hidden>
+                <RunOnlyIfIdle>false</RunOnlyIfIdle>
+                <WakeToRun>false</WakeToRun>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>7</Priority>
+              </Settings>
+              <Actions Context="Author">
+                <Exec>
+                  <Command>{Esc(exePath)}</Command>{argsXml}{wdXml}
+                </Exec>
+              </Actions>
+            </Task>
+            """;
+    }
+
+    /// <summary>
+    /// Ensures an already-enabled startup task stays pointed at the current Electron.exe path
+    /// with updated XML settings (unlimited uptime, battery-safe, correct minimized flag).
+    /// </summary>
+    public void EnsureStartupTaskSynced(bool wantLaunchWithWindows, bool startMinimized)
+    {
+        if (!wantLaunchWithWindows && !IsWindowsStartupEnabled()) return;
+        if (NvmlService.IsAdministrator())
+            SetWindowsStartup(true, startMinimized);
     }
 
     private static int RunSchTasks(string args)

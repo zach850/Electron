@@ -68,68 +68,84 @@ public sealed class LinuxHwmonFanService : IDisposable
             }
 
             var controllerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var driverCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             int fanCounter = 0;
 
-            foreach (string dir in Directory.GetDirectories(_hwmonRoot).OrderBy(x => x))
+            string[] hwDirs;
+            try { hwDirs = Directory.GetDirectories(_hwmonRoot).OrderBy(x => x).ToArray(); }
+            catch { hwDirs = Array.Empty<string>(); }
+
+            foreach (string dir in hwDirs)
             {
-                string nameFile = Path.Combine(dir, "name");
-                if (!File.Exists(nameFile)) continue;
-                string drv = File.ReadAllText(nameFile).Trim();
-                if (ExcludedGpuDrivers.Contains(drv)) continue;
-
-                var pwmFiles = Directory.GetFiles(dir, "pwm*")
-                    .Where(f =>
-                    {
-                        string fn = Path.GetFileName(f);
-                        return fn.Length > 3 && fn.Skip(3).All(char.IsDigit);
-                    })
-                    .OrderBy(f => f)
-                    .ToList();
-
-                if (pwmFiles.Count == 0) continue;
-                controllerNames.Add(drv);
-
-                foreach (string pwmFile in pwmFiles)
+                try
                 {
-                    string idxStr = Path.GetFileName(pwmFile)[3..];
-                    string enableFile = Path.Combine(dir, $"pwm{idxStr}_enable");
-                    string rpmFile = Path.Combine(dir, $"fan{idxStr}_input");
-                    string labelFile = Path.Combine(dir, $"fan{idxStr}_label");
+                    string nameFile = Path.Combine(dir, "name");
+                    string? drv = SafeReadTrim(nameFile);
+                    if (string.IsNullOrWhiteSpace(drv) || ExcludedGpuDrivers.Contains(drv)) continue;
 
-                    // Skip unconnected/empty motherboard fan headers (0 RPM tach + 0 PWM) unless it's a pump
-                    bool hasRpm = File.Exists(rpmFile);
-                    int initRpm = hasRpm && int.TryParse(File.ReadAllText(rpmFile).Trim(), out int r0) ? r0 : -1;
-                    int initPwm = File.Exists(pwmFile) && int.TryParse(File.ReadAllText(pwmFile).Trim(), out int p0) ? p0 : 0;
-
-                    string? hwLabel = File.Exists(labelFile) ? File.ReadAllText(labelFile).Trim() : null;
-                    bool pump = (hwLabel ?? "").Contains("pump", StringComparison.OrdinalIgnoreCase) ||
-                                drv.Contains("kraken", StringComparison.OrdinalIgnoreCase);
-
-                    if (hasRpm && initRpm == 0 && initPwm == 0 && !pump)
-                        continue;
-
-                    fanCounter++;
-                    string defName = !string.IsNullOrWhiteSpace(hwLabel)
-                        ? hwLabel
-                        : (drv.Contains("kraken", StringComparison.OrdinalIgnoreCase) && idxStr == "1"
-                            ? "AIO Pump"
-                            : $"PC Fan #{fanCounter}");
-
-                    string origEn = "2";
-                    try { if (File.Exists(enableFile)) origEn = File.ReadAllText(enableFile).Trim(); } catch { }
-
-                    _channels.Add(new HwmonChannel
+                    List<string> pwmFiles;
+                    try
                     {
-                        Id = $"{drv}:pwm{idxStr}",
-                        DefaultName = defName,
-                        ControllerName = drv,
-                        PwmFile = pwmFile,
-                        PwmEnableFile = enableFile,
-                        RpmFile = hasRpm ? rpmFile : null,
-                        PossiblePump = pump,
-                        OriginalEnableValue = string.IsNullOrEmpty(origEn) ? "2" : origEn,
-                    });
+                        pwmFiles = Directory.GetFiles(dir, "pwm*")
+                            .Where(f =>
+                            {
+                                string fn = Path.GetFileName(f);
+                                return fn.Length > 3 && fn.Skip(3).All(char.IsDigit);
+                            })
+                            .OrderBy(f => f)
+                            .ToList();
+                    }
+                    catch { continue; }
+
+                    if (pwmFiles.Count == 0) continue;
+                    controllerNames.Add(drv);
+                    driverCounts.TryGetValue(drv, out int dupIdx);
+                    dupIdx++;
+                    driverCounts[drv] = dupIdx;
+                    string idPrefix = dupIdx == 1 ? drv : $"{drv}#{dupIdx}";
+
+                    foreach (string pwmFile in pwmFiles)
+                    {
+                        string idxStr = Path.GetFileName(pwmFile)[3..];
+                        string enableFile = Path.Combine(dir, $"pwm{idxStr}_enable");
+                        string rpmFile = Path.Combine(dir, $"fan{idxStr}_input");
+                        string labelFile = Path.Combine(dir, $"fan{idxStr}_label");
+
+                        // Skip unconnected/empty motherboard fan headers (0 RPM tach + 0 PWM) unless it's a pump
+                        bool hasRpm = File.Exists(rpmFile);
+                        int initRpm = hasRpm && int.TryParse(SafeReadTrim(rpmFile), out int r0) ? r0 : -1;
+                        int initPwm = int.TryParse(SafeReadTrim(pwmFile), out int p0) ? p0 : 0;
+
+                        string? hwLabel = SafeReadTrim(labelFile);
+                        bool pump = (hwLabel ?? "").Contains("pump", StringComparison.OrdinalIgnoreCase) ||
+                                    drv.Contains("kraken", StringComparison.OrdinalIgnoreCase);
+
+                        if (hasRpm && initRpm == 0 && initPwm == 0 && !pump)
+                            continue;
+
+                        fanCounter++;
+                        string defName = !string.IsNullOrWhiteSpace(hwLabel)
+                            ? hwLabel
+                            : (drv.Contains("kraken", StringComparison.OrdinalIgnoreCase) && idxStr == "1"
+                                ? "AIO Pump"
+                                : $"PC Fan #{fanCounter}");
+
+                        string origEn = SafeReadTrim(enableFile) ?? "2";
+
+                        _channels.Add(new HwmonChannel
+                        {
+                            Id = $"{idPrefix}:pwm{idxStr}",
+                            DefaultName = defName,
+                            ControllerName = drv,
+                            PwmFile = pwmFile,
+                            PwmEnableFile = enableFile,
+                            RpmFile = hasRpm ? rpmFile : null,
+                            PossiblePump = pump,
+                            OriginalEnableValue = string.IsNullOrEmpty(origEn) ? "2" : origEn,
+                        });
+                    }
                 }
+                catch { }
             }
 
             ControllerLabel = controllerNames.Count > 0
@@ -173,6 +189,13 @@ public sealed class LinuxHwmonFanService : IDisposable
             Config.EnabledChannels.RemoveAll(c => c.Equals(channelId, StringComparison.OrdinalIgnoreCase));
             RestoreChannelBios(channelId);
         }
+        SyncConfigToDaemonIfActive();
+    }
+
+    public void SyncConfigToDaemonIfActive()
+    {
+        if (!_bypassRootCheck && !LinuxEnvironment.IsRoot() && LinuxDaemonClient.IsAvailable())
+            LinuxDaemonClient.Call("pc_fans_sync_config", Config);
     }
 
     public void InvalidateWriteCache(string? channelId = null)
@@ -230,11 +253,11 @@ public sealed class LinuxHwmonFanService : IDisposable
             foreach (var ch in _channels)
             {
                 int rpm = 0;
-                if (!string.IsNullOrEmpty(ch.RpmFile) && File.Exists(ch.RpmFile))
-                    int.TryParse(File.ReadAllText(ch.RpmFile).Trim(), out rpm);
+                if (!string.IsNullOrEmpty(ch.RpmFile) && int.TryParse(SafeReadTrim(ch.RpmFile), out int rVal))
+                    rpm = rVal;
 
                 int pwmPct = 0;
-                if (File.Exists(ch.PwmFile) && int.TryParse(File.ReadAllText(ch.PwmFile).Trim(), out int rawPwm))
+                if (int.TryParse(SafeReadTrim(ch.PwmFile), out int rawPwm))
                     pwmPct = (int)Math.Clamp(Math.Round(rawPwm * 100.0 / 255.0), 0, 100);
 
                 Config.ChannelOverrides.TryGetValue(ch.Id, out var ov);
@@ -346,7 +369,7 @@ public sealed class LinuxHwmonFanService : IDisposable
         catch { }
     }
 
-    private void RestoreChannelBios(string channelId)
+    internal void RestoreChannelBios(string channelId)
     {
         lock (_lock)
         {
@@ -396,6 +419,12 @@ public sealed class LinuxHwmonFanService : IDisposable
         if (tempC <= tMid)
             return (int)Math.Round(fLo + (tempC - tLo) / (double)Math.Max(1, tMid - tLo) * (fMid - fLo));
         return (int)Math.Round(fMid + (tempC - tMid) / (double)Math.Max(1, tHi - tMid) * (fHi - fMid));
+    }
+
+    private static string? SafeReadTrim(string path)
+    {
+        try { return File.Exists(path) ? File.ReadAllText(path).Trim() : null; }
+        catch { return null; }
     }
 
     public void Dispose() => RestoreAllBiosDefaults();

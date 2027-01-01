@@ -930,6 +930,9 @@
                   <StackPanel Spacing="8">
                     <TextBlock Text="Motherboard, OS &amp; Memory" FontSize="15" FontWeight="SemiBold" Foreground="#F8FAFC"/>
                     <StackPanel x:Name="HwSystemPanel" Spacing="5"/>
+                    <Border BorderBrush="#1C2639" BorderThickness="0,1,0,0" Padding="0,8,0,0" Margin="0,4,0,0">
+                      <CheckBox x:Name="ChkLinuxAutoStart" Content="Open Electron automatically on Linux login (~/.config/autostart)" FontSize="12" Foreground="#CBD5E1" IsCheckedChanged="ChkLinuxAutoStart_Changed"/>
+                    </Border>
                   </StackPanel>
                 </Border>
               </StackPanel>

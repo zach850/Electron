@@ -499,12 +499,35 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
         catch { return false; }
     }
 
+    public static (string? Name, string? Driver, int VramMb) SelectBestRegistryCandidate(
+        IEnumerable<(string Name, string? Driver, int VramMb)> candidates)
+    {
+        (string? Name, string? Driver, int VramMb) best = (null, null, 0);
+        long bestScore = -1;
+        foreach (var c in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(c.Name)) continue;
+            bool isGenericIgpu = c.Name.Equals("AMD Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase) ||
+                                 c.Name.Equals("AMD Radeon Graphics", StringComparison.OrdinalIgnoreCase) ||
+                                 c.Name.Contains("UHD Graphics", StringComparison.OrdinalIgnoreCase) ||
+                                 c.Name.Contains("Iris", StringComparison.OrdinalIgnoreCase);
+            long score = (c.VramMb >= 2048 ? 100_000L : 0L) + c.VramMb + (isGenericIgpu ? 0L : 5_000L);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = (c.Name.Trim(), c.Driver, c.VramMb);
+            }
+        }
+        return best;
+    }
+
     internal static (string? Name, string? Driver, int VramMb) ReadVendorGpuInfoFromRegistry(string keyword1, string keyword2)
     {
         try
         {
             using var root = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
             if (root == null) return (null, null, 0);
+            var candidates = new List<(string Name, string? Driver, int VramMb)>();
             foreach (var subName in root.GetSubKeyNames())
             {
                 if (subName.Length != 4) continue;
@@ -517,9 +540,15 @@ public sealed class AmdRadeonBackend : IGpuVendorBackend
                     int vramMb = 0;
                     var qw = sub?.GetValue("HardwareInformation.qwMemorySize");
                     if (qw is long l && l > 0) vramMb = (int)(l / (1024L * 1024L));
-                    return (desc.Trim(), drv, vramMb);
+                    else if (qw is byte[] bytes && bytes.Length >= 8)
+                    {
+                        ulong ul = BitConverter.ToUInt64(bytes, 0);
+                        if (ul > 0) vramMb = (int)(ul / (1024UL * 1024UL));
+                    }
+                    candidates.Add((desc.Trim(), drv, vramMb));
                 }
             }
+            return SelectBestRegistryCandidate(candidates);
         }
         catch { }
         return (null, null, 0);

@@ -65,11 +65,23 @@ public partial class App : Application
         foreach (var kv in savedPc.ChannelOverrides)
             PcFans.Config.ChannelOverrides[kv.Key] = kv.Value;
 
-        if (savedPc.Enabled && LinuxEnvironment.IsRoot())
-            PcFans.SetEnabled(true);
-
-        // Always start with global lsfg-vk Off unless already actively hooked into a running game
-        try { Lsfg?.EnsureDefaultOffOnStartup(); } catch { }
+        // Defer daemon socket ping, saved fan-curve push, and global lsfg-vk Off check to background
+        // so the Linux Avalonia window paints immediately (never stalls on daemon socket startup at login!)
+        bool restoreGpuFan = savedGpuFan.Enabled;
+        bool restorePcFan = savedPc.Enabled;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                bool canControlHw = LinuxEnvironment.IsRoot() || LinuxDaemonClient.IsAvailable();
+                if (restoreGpuFan && canControlHw)
+                    Gpu.SetFanCurveEnabled(true);
+                if (restorePcFan && canControlHw)
+                    PcFans.SetEnabled(true);
+            }
+            catch { }
+            try { Lsfg?.EnsureDefaultOffOnStartup(); } catch { }
+        });
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

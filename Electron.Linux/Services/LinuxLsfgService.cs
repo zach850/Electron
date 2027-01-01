@@ -81,6 +81,8 @@ public sealed class LinuxLsfgService
             : new List<string>
             {
                 Path.Combine(_userHome, ".local", "lib"),
+                "/usr/local/lib64",
+                "/usr/local/lib",
                 "/usr/lib64",
                 "/usr/lib",
                 "/usr/lib/x86_64-linux-gnu",
@@ -122,6 +124,7 @@ public sealed class LinuxLsfgService
         string[] layerDirs =
         {
             "/usr/share/vulkan/implicit_layer.d",
+            "/usr/local/share/vulkan/implicit_layer.d",
             Path.Combine(_userHome, ".local", "share", "vulkan", "implicit_layer.d"),
             "/etc/vulkan/implicit_layer.d",
         };
@@ -195,6 +198,9 @@ public sealed class LinuxLsfgService
         {
             Path.Combine(_userHome, ".local", "share", "Steam"),
             Path.Combine(_userHome, ".steam", "steam"),
+            Path.Combine(_userHome, ".steam", "root"),
+            Path.Combine(_userHome, ".steam", "debian-installation"),
+            Path.Combine(_userHome, ".var", "app", "com.valvesoftware.Steam", "data", "Steam"),
             Path.Combine(_userHome, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
         };
         foreach (var r in roots)
@@ -258,10 +264,26 @@ public sealed class LinuxLsfgService
         {
             string txt = File.ReadAllText(WrapperPath);
             bool managed = txt.Contains("# Managed by Electron", StringComparison.Ordinal);
-            var m2 = Regex.Match(txt, "LSFGVK_PROFILE=[\"']?(?:\\$\\{LSFGVK_PROFILE:-)?([^\"'\\s}]+)");
-            var m1 = Regex.Match(txt, "LSFG_PROCESS=[\"']?(?:\\$\\{LSFG_PROCESS:-)?([^\"'\\s}]+)");
-            if (m2.Success) return (true, managed, true, m2.Groups[1].Value.Trim());
-            if (m1.Success) return (true, managed, true, m1.Groups[1].Value.Trim());
+            static string UnwrapShellDefault(string v)
+            {
+                string s = v.Trim();
+                var dm = Regex.Match(s, @"^\$\{[A-Za-z0-9_]+:-([^}]+)\}$");
+                return dm.Success ? dm.Groups[1].Value.Trim() : s;
+            }
+            var m2 = Regex.Match(txt, "LSFGVK_PROFILE=(?:\"([^\"]+)\"|'([^']+)'|([^\\s]+))");
+            var m1 = Regex.Match(txt, "LSFG_PROCESS=(?:\"([^\"]+)\"|'([^']+)'|([^\\s]+))");
+            if (m2.Success)
+            {
+                string val = !string.IsNullOrEmpty(m2.Groups[1].Value) ? m2.Groups[1].Value
+                           : !string.IsNullOrEmpty(m2.Groups[2].Value) ? m2.Groups[2].Value : m2.Groups[3].Value;
+                return (true, managed, true, UnwrapShellDefault(val));
+            }
+            if (m1.Success)
+            {
+                string val = !string.IsNullOrEmpty(m1.Groups[1].Value) ? m1.Groups[1].Value
+                           : !string.IsNullOrEmpty(m1.Groups[2].Value) ? m1.Groups[2].Value : m1.Groups[3].Value;
+                return (true, managed, true, UnwrapShellDefault(val));
+            }
             return (true, managed, false, "");
         }
         catch
@@ -279,8 +301,8 @@ public sealed class LinuxLsfgService
 
     private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chrome", "chromium", "chromium-browser", "google-chrome", "msedge", "microsoft-edge",
-        "brave", "brave-browser", "firefox", "firefox-bin", "opera", "vivaldi-bin", "zen-bin", "waterfox",
+        "chrome", "chromium", "chromium-browser", "chromium-browse", "google-chrome", "msedge", "microsoft-edge",
+        "brave", "brave-browser", "firefox", "firefox-bin", "firefox-esr", "opera", "vivaldi-bin", "zen-bin", "waterfox",
     };
 
     public static bool IsBrowserProcess(string? commOrName)
@@ -455,9 +477,22 @@ public sealed class LinuxLsfgService
                 try
                 {
                     proc.EnableRaisingEvents = true;
-                    proc.Exited += (_, _) => HandleTrackedBrowserExited();
+                    proc.Exited += (_, _) =>
+                    {
+                        try { proc.Dispose(); } catch { }
+                        HandleTrackedBrowserExited();
+                    };
+                    if (proc.HasExited)
+                    {
+                        try { proc.Dispose(); } catch { }
+                        HandleTrackedBrowserExited();
+                    }
                 }
                 catch { }
+            }
+            else if (proc != null)
+            {
+                try { proc.Dispose(); } catch { }
             }
             return (true, $"Launched {Path.GetFileName(browser)} via ~/lsfg (2× Vulkan Frame Gen — auto-resets Off on close).");
         }
@@ -504,7 +539,7 @@ public sealed class LinuxLsfgService
             void Scan(string dir, int depth)
             {
                 if (depth > 3) return;
-                foreach (var f in Directory.EnumerateFiles(dir, "*.exe"))
+                foreach (var f in Directory.EnumerateFiles(dir, "*.exe", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive }))
                 {
                     string fn = Path.GetFileName(f);
                     if (IgnoredExeNames.Contains(fn)) continue;
@@ -593,7 +628,7 @@ public sealed class LinuxLsfgService
             OverridePresentMode = prof.OverridePresentMode,
             PreserveSwapchain = prof.PreserveSwapchain,
             PresetId = preset,
-            RegisteredGameCount = prof.ActiveIn.Count,
+            RegisteredGameCount = data.Profiles.Values.Sum(p => p.ActiveIn.Count),
             Issues = issues,
         };
     }
@@ -633,7 +668,16 @@ public sealed class LinuxLsfgService
             if (flowScalePct.HasValue) prof.FlowScale = Math.Round(Math.Clamp(flowScalePct.Value, 25, 100) / 100.0, 2);
             if (performanceMode.HasValue) prof.PerformanceMode = performanceMode.Value;
             if (allowFp16.HasValue) data.AllowFp16 = allowFp16.Value;
-            if (model != null) prof.Model = NormalizeModel(model);
+            if (model != null)
+            {
+                string normModel = NormalizeModel(model);
+                prof.Model = normModel;
+                foreach (var kv in data.Profiles)
+                {
+                    if (kv.Key.StartsWith("electron-game-", StringComparison.OrdinalIgnoreCase))
+                        kv.Value.Model = normModel;
+                }
+            }
             if (!string.IsNullOrWhiteSpace(pacingMode))
             {
                 string pm = pacingMode.Trim().ToLowerInvariant() == "none" ? "none" : "vsync";
@@ -701,19 +745,49 @@ public sealed class LinuxLsfgService
 
             if (data.Version == 2 && !string.IsNullOrWhiteSpace(exe) && !exe.All(char.IsDigit))
             {
+                string gameProfileName = $"electron-game-{Path.GetFileNameWithoutExtension(exe)}";
+                // Clean up any legacy shared active_in entry on the global profile so global LSFG stays Off!
+                prof.ActiveIn.RemoveAll(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase));
+
                 if (enable)
                 {
-                    if (!prof.ActiveIn.Any(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase)))
-                        prof.ActiveIn.Add(exe);
+                    int gameMult = Math.Clamp(multiplier ?? 2, 2, 4);
+                    if (!data.Profiles.TryGetValue(gameProfileName, out var gameProf))
+                    {
+                        gameProf = new LsfgProfileEntry
+                        {
+                            Name = gameProfileName,
+                            Model = prof.Model,
+                            FlowScale = prof.FlowScale,
+                            PerformanceMode = prof.PerformanceMode,
+                            PacingMode = prof.PacingMode,
+                            HdrMode = prof.HdrMode,
+                            ColorSpace = prof.ColorSpace,
+                            TransferFunction = prof.TransferFunction,
+                            OverridePresentMode = prof.OverridePresentMode,
+                            PreserveSwapchain = prof.PreserveSwapchain,
+                        };
+                        data.Profiles[gameProfileName] = gameProf;
+                    }
+                    gameProf.Multiplier = gameMult;
+                    gameProf.ActiveIn.Clear();
+                    gameProf.ActiveIn.Add(exe);
                 }
                 else
                 {
-                    prof.ActiveIn.RemoveAll(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase));
+                    data.Profiles.Remove(gameProfileName);
+                    foreach (var kv in data.Profiles.Where(kv => kv.Key != pname).ToList())
+                    {
+                        kv.Value.ActiveIn.RemoveAll(x => x.Equals(exe, StringComparison.OrdinalIgnoreCase));
+                        if (kv.Key.StartsWith("electron-game-", StringComparison.OrdinalIgnoreCase) && kv.Value.ActiveIn.Count == 0)
+                            data.Profiles.Remove(kv.Key);
+                    }
                 }
             }
-
-            if (enable && multiplier.HasValue && multiplier.Value >= 2)
+            else if (enable && multiplier.HasValue && multiplier.Value >= 2 && data.Version == 1)
+            {
                 prof.Multiplier = Math.Clamp(multiplier.Value, 2, 4);
+            }
 
             if (string.IsNullOrEmpty(data.Dll))
                 data.Dll = FindLosslessDll(data.Version);
@@ -721,7 +795,7 @@ public sealed class LinuxLsfgService
             EnsureWrapper(data.Version, pname, prof.HdrMode);
             WriteConf(data);
             return (true, enable
-                ? (exe != null ? $"LSFG auto-registered {exe} (zero launch opts needed)" : "LSFG profile updated (use ~/lsfg %command%)")
+                ? (exe != null ? $"LSFG auto-registered {exe} (dedicated per-game profile, global stays Off)" : "LSFG profile updated (use ~/lsfg %command%)")
                 : "LSFG per-game registration removed");
         }
         catch (Exception ex)
@@ -884,9 +958,10 @@ public sealed class LinuxLsfgService
             var pendingList = new List<LsfgProfileEntry>();
             int fileVer = 0;
 
-            foreach (string rawLine in File.ReadAllLines(_confPath))
+            string[] rawLines = File.ReadAllLines(_confPath);
+            for (int li = 0; li < rawLines.Length; li++)
             {
-                string line = StripTomlComment(rawLine).Trim();
+                string line = StripTomlComment(rawLines[li]).Trim();
                 if (string.IsNullOrEmpty(line)) continue;
 
                 if (line.Equals("[global]", StringComparison.OrdinalIgnoreCase))
@@ -908,6 +983,21 @@ public sealed class LinuxLsfgService
                 if (eq <= 0) continue;
                 string key = line[..eq].Trim();
                 string val = line[(eq + 1)..].Trim();
+
+                // Buffer multi-line TOML arrays (e.g. active_in = [\n "game.exe",\n])
+                if (val.StartsWith('[') && !val.Contains(']'))
+                {
+                    var arrayBuf = new StringBuilder(val);
+                    while (li + 1 < rawLines.Length)
+                    {
+                        li++;
+                        string nextPart = StripTomlComment(rawLines[li]).Trim();
+                        if (nextPart.Length == 0) continue;
+                        arrayBuf.Append(' ').Append(nextPart);
+                        if (nextPart.Contains(']')) break;
+                    }
+                    val = arrayBuf.ToString();
+                }
 
                 if (section == "root")
                 {

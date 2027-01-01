@@ -18,6 +18,8 @@ $shortcutPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\El
 if ($Uninstall) {
     Write-Host "Uninstalling Electron..." -ForegroundColor Yellow
     Get-Process -Name Electron,PresentMon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    schtasks /Delete /TN "ElectronGamingAutoStart" /F 2>$null | Out-Null
+    Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ElectronGaming" -ErrorAction SilentlyContinue
     if (Test-Path $shortcutPath) { Remove-Item $shortcutPath -Force }
     if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
     Write-Host "Electron removed. (Settings remain in $env:LOCALAPPDATA\ElectronNative if you reinstall later.)" -ForegroundColor Green
@@ -74,7 +76,35 @@ $sc.IconLocation = "$exePath,0"
 $sc.Description = 'Electron — Ultra-Lightweight Native PC Gaming & GPU Control Center'
 $sc.Save()
 
+# 5. Ensure Electron opens automatically on Windows startup (Admin Task Scheduler when elevated, else HKCU Run)
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($isAdmin) {
+    Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ElectronGaming" -ErrorAction SilentlyContinue
+    $taskXml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>$exePath</Command><WorkingDirectory>$installDir</WorkingDirectory></Exec></Actions>
+</Task>
+"@
+    $tmpXml = Join-Path $env:TEMP 'electron-autostart.xml'
+    Set-Content -Path $tmpXml -Value $taskXml -Encoding Unicode
+    schtasks /Create /TN "ElectronGamingAutoStart" /XML "$tmpXml" /F 2>$null | Out-Null
+    Remove-Item $tmpXml -Force -ErrorAction SilentlyContinue
+} else {
+    Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ElectronGaming" -Value "`"$exePath`"" -ErrorAction SilentlyContinue
+}
+
 Write-Host "`nElectron $($release.tag_name) installed to: $installDir" -ForegroundColor Green
+Write-Host "Auto-start enabled — Electron will open automatically when Windows starts." -ForegroundColor Green
 Write-Host "Start Menu shortcut created — press Win and search 'Electron' (right-click to Pin to Taskbar)." -ForegroundColor Green
 Write-Host "Launching Electron..." -ForegroundColor Cyan
 Start-Process -FilePath 'explorer.exe' -ArgumentList $shortcutPath

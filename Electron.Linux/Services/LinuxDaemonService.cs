@@ -108,11 +108,17 @@ public static class LinuxDaemonClient
         if (string.IsNullOrWhiteSpace(exe))
             return (false, "Could not locate Electron executable path.");
 
-        if (!LinuxEnvironment.CommandInPath("pkexec"))
+        if (!LinuxEnvironment.IsRoot() && !LinuxEnvironment.CommandInPath("pkexec"))
             return (false, "PolicyKit (pkexec) not found. Install via terminal: sudo electron --install-daemon");
 
         string home = LinuxEnvironment.GetUserHome();
-        string user = Environment.GetEnvironmentVariable("USER") ?? Path.GetFileName(home.TrimEnd('/'));
+        string? sudoUser = Environment.GetEnvironmentVariable("SUDO_USER");
+        string? envUser = Environment.GetEnvironmentVariable("USER");
+        string user = !string.IsNullOrWhiteSpace(sudoUser) && !sudoUser.Equals("root", StringComparison.OrdinalIgnoreCase)
+            ? sudoUser
+            : (!string.IsNullOrWhiteSpace(envUser) && !envUser.Equals("root", StringComparison.OrdinalIgnoreCase)
+                ? envUser
+                : Path.GetFileName(home.TrimEnd('/')));
         string adminGroup = ResolveAdminGroup(user);
         string? managedDll = Environment.GetCommandLineArgs().FirstOrDefault();
         string? dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
@@ -146,20 +152,35 @@ public static class LinuxDaemonClient
                 "systemctl enable electron-daemon.service && " +
                 "systemctl restart electron-daemon.service";
 
-            var psi = new ProcessStartInfo("pkexec")
-            {
-                UseShellExecute = false,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true,
-            };
-            psi.ArgumentList.Add("/bin/sh");
+            var psi = LinuxEnvironment.IsRoot()
+                ? new ProcessStartInfo("/bin/sh")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                }
+                : new ProcessStartInfo("pkexec")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                };
+            if (!LinuxEnvironment.IsRoot())
+                psi.ArgumentList.Add("/bin/sh");
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add(installCmd);
 
             using var p = Process.Start(psi);
             if (p == null) return (false, "Failed to start PolicyKit prompt.");
-            string stderr = p.StandardError.ReadToEnd().Trim();
-            p.WaitForExit(60000);
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(60000))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (false, "Daemon installation timed out waiting for authorization.");
+            }
+            _ = stdoutTask.Wait(1000);
+            string stderr = stderrTask.Wait(1000) ? stderrTask.Result.Trim() : "";
 
             if (p.ExitCode is 126 or 127)
                 return (false, "Authorization cancelled. Staying in Read-Only mode.");
@@ -211,6 +232,8 @@ public static class LinuxDaemonClient
         sb.AppendLine();
         sb.AppendLine("[Service]");
         sb.AppendLine("Type=simple");
+        sb.AppendLine("RuntimeDirectory=electron");
+        sb.AppendLine("RuntimeDirectoryMode=0755");
         sb.AppendLine($"Environment=ELECTRON_USER_HOME={userHome}");
         sb.AppendLine("Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/electron-net-daemon");
         if (!string.IsNullOrWhiteSpace(dotnetRoot))
@@ -230,19 +253,55 @@ public static class LinuxDaemonClient
         $"ACTION==\"add|change\", SUBSYSTEM==\"hwmon\", ATTR{{name}}==\"asus_custom_fan_curve\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/pwm* 2>/dev/null; chgrp {group} /sys%p/pwm* 2>/dev/null || true'\"\n" +
         $"ACTION==\"add|change\", SUBSYSTEM==\"power_supply\", KERNEL==\"BAT*\", RUN+=\"/bin/sh -c 'chmod 664 /sys%p/charge_control_end_threshold 2>/dev/null; chgrp {group} /sys%p/charge_control_end_threshold 2>/dev/null || true'\"\n";
 
-    private static string ResolveAdminGroup(string fallbackUser)
+    internal static string ResolveAdminGroup(string user, string? etcGroupOverride = null)
     {
         try
         {
-            if (File.Exists("/etc/group"))
+            string? groupContent = etcGroupOverride;
+            if (groupContent == null && File.Exists("/etc/group"))
+                groupContent = File.ReadAllText("/etc/group");
+
+            if (!string.IsNullOrWhiteSpace(groupContent) && !string.IsNullOrWhiteSpace(user))
             {
-                string g = File.ReadAllText("/etc/group");
-                if (g.Contains("\nwheel:") || g.StartsWith("wheel:")) return "wheel";
-                if (g.Contains("\nsudo:") || g.StartsWith("sudo:")) return "sudo";
+                var userGroups = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string rawLine in groupContent.Split('\n'))
+                {
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line[0] == '#') continue;
+                    string[] parts = line.Split(':');
+                    if (parts.Length < 4) continue;
+                    string gName = parts[0].Trim();
+                    if (string.IsNullOrEmpty(gName)) continue;
+                    foreach (string member in parts[3].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (member.Trim().Equals(user, StringComparison.Ordinal))
+                            userGroups.Add(gName);
+                    }
+                }
+                if (userGroups.Contains("wheel")) return "wheel";
+                if (userGroups.Contains("sudo")) return "sudo";
+            }
+
+            if (etcGroupOverride == null && OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(user))
+            {
+                using var idProc = Process.Start(new ProcessStartInfo("id")
+                {
+                    ArgumentList = { "-Gn", user },
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                });
+                if (idProc != null && idProc.WaitForExit(1000) && idProc.ExitCode == 0)
+                {
+                    var groups = idProc.StandardOutput.ReadToEnd()
+                        .Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (groups.Contains("wheel", StringComparer.Ordinal)) return "wheel";
+                    if (groups.Contains("sudo", StringComparer.Ordinal)) return "sudo";
+                    if (groups.Length > 0) return groups[0];
+                }
             }
         }
         catch { }
-        return fallbackUser;
+        return string.IsNullOrWhiteSpace(user) ? "wheel" : user;
     }
 
     internal sealed class DaemonRequest
@@ -288,14 +347,62 @@ public sealed class LinuxDaemonServer : IDisposable
         _gpu = new LinuxGpuService(_cpu, drmRootOverride, _handheld);
         _pcFans = new LinuxHwmonFanService(hwmonRootOverride);
         _health = new LinuxHealthAuditService(_gpu, _handheld);
+
+        // Restore persisted fan curves on daemon start so reboot preserves user curves
+        try
+        {
+            var savedGpu = _store.Settings.GpuFanCurve;
+            _gpu.FanCurve.TempLowC = savedGpu.TempLowC;
+            _gpu.FanCurve.FanLowPct = savedGpu.FanLowPct;
+            _gpu.FanCurve.TempMidC = savedGpu.TempMidC;
+            _gpu.FanCurve.FanMidPct = savedGpu.FanMidPct;
+            _gpu.FanCurve.TempHighC = savedGpu.TempHighC;
+            _gpu.FanCurve.FanHighPct = savedGpu.FanHighPct;
+            _gpu.FanCurve.HysteresisC = savedGpu.HysteresisC;
+            _gpu.FanCurve.RampDelaySeconds = savedGpu.RampDelaySeconds;
+            if (savedGpu.Enabled) _gpu.SetFanCurveEnabled(true);
+
+            var savedPc = _store.Settings.PcFans;
+            _pcFans.Config.TempSource = savedPc.TempSource;
+            _pcFans.Config.TempLowC = savedPc.TempLowC;
+            _pcFans.Config.FanLowPct = savedPc.FanLowPct;
+            _pcFans.Config.TempMidC = savedPc.TempMidC;
+            _pcFans.Config.FanMidPct = savedPc.FanMidPct;
+            _pcFans.Config.TempHighC = savedPc.TempHighC;
+            _pcFans.Config.FanHighPct = savedPc.FanHighPct;
+            _pcFans.Config.HysteresisC = savedPc.HysteresisC;
+            _pcFans.Config.RampDelaySeconds = savedPc.RampDelaySeconds;
+            _pcFans.Config.EnabledChannels.Clear();
+            _pcFans.Config.EnabledChannels.AddRange(savedPc.EnabledChannels);
+            _pcFans.Config.ChannelOverrides.Clear();
+            foreach (var kv in savedPc.ChannelOverrides)
+                _pcFans.Config.ChannelOverrides[kv.Key] = kv.Value;
+            if (savedPc.Enabled && _pcFans.IsSupported) _pcFans.SetEnabled(true);
+        }
+        catch { }
     }
 
     public async Task RunAsync(CancellationToken ct)
     {
         string? dir = Path.GetDirectoryName(_socketPath);
         if (!string.IsNullOrEmpty(dir))
+        {
             Directory.CreateDirectory(dir);
-        if (File.Exists(_socketPath))
+            if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    File.SetUnixFileMode(dir,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                        UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                }
+                catch { }
+            }
+        }
+        // NOTE: In .NET on Linux, File.Exists() returns FALSE for Unix domain sockets (S_IFSOCK)!
+        // Always use Path.Exists() + direct File.Delete() so daemon restarts never hit EADDRINUSE.
+        if (Path.Exists(_socketPath))
             File.Delete(_socketPath);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -396,7 +503,7 @@ public sealed class LinuxDaemonServer : IDisposable
 
                 using var ms = new MemoryStream();
                 var buf = new byte[4096];
-                while (ms.Length < 16384)
+                while (ms.Length < 262144)
                 {
                     int n = client.Receive(buf);
                     if (n <= 0) break;
@@ -408,7 +515,13 @@ public sealed class LinuxDaemonServer : IDisposable
                 var resp = DispatchJson(line);
                 var wire = new LinuxDaemonClient.DaemonResponse { Ok = resp.Ok, Message = resp.Message };
                 byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(wire) + "\n");
-                client.Send(outBytes);
+                int sent = 0;
+                while (sent < outBytes.Length)
+                {
+                    int chunk = client.Send(outBytes, sent, outBytes.Length - sent, SocketFlags.None);
+                    if (chunk <= 0) break;
+                    sent += chunk;
+                }
             }
             catch { }
         }
@@ -427,6 +540,11 @@ public sealed class LinuxDaemonServer : IDisposable
 
             if (cmd == "ping")
                 return (true, $"electron-daemon v{LinuxUpdateCheckService.CurrentVersion} ready");
+
+            // pc_fans_identify sleeps for 4-6s; execute outside _hwLock (LinuxHwmonFanService has its own lock)
+            // so concurrent ping/telemetry/tuning calls never time out.
+            if (cmd == "pc_fans_identify")
+                return _pcFans.IdentifyChannelAsync(GetStr(args, "channelId"), Math.Clamp(GetInt(args, "durationMs", 4000), 100, 6000)).GetAwaiter().GetResult();
 
             lock (_hwLock)
             {
@@ -448,12 +566,12 @@ public sealed class LinuxDaemonServer : IDisposable
 
         "pc_fans_set_enabled" => _pcFans.SetEnabled(GetBool(a, "enabled")),
         "pc_fans_sync_config" => HandlePcFansSync(a),
-        "pc_fans_identify" => _pcFans.IdentifyChannelAsync(GetStr(a, "channelId"), Math.Clamp(GetInt(a, "durationMs", 4000), 100, 6000)).GetAwaiter().GetResult(),
 
         "hh_apply_preset" => _handheld.ApplyPreset(GetStr(a, "presetId")),
         "hh_set_tdp" => _handheld.SetTdp(GetInt(a, "splW"), GetNullableInt(a, "spptW"), GetNullableInt(a, "fpptW")),
         "hh_set_thermal" => _handheld.SetThermalProfile(GetStr(a, "profile")),
         "hh_set_fan_preset" => _handheld.ApplyHardwareFanPreset(GetStr(a, "preset")),
+        "hh_set_fan_curve" => HandleHhFanCurve(a),
         "hh_set_cpu_boost" => _handheld.SetCpuBoost(GetBool(a, "enabled")),
         "hh_set_smt" => _handheld.SetCpuSmt(GetBool(a, "enabled")),
         "hh_set_cpu_max_clock" => _handheld.SetCpuMaxClock(GetInt(a, "maxMhz")),
@@ -488,6 +606,8 @@ public sealed class LinuxDaemonServer : IDisposable
         _gpu.FanCurve.FanMidPct = GetInt(a, "fanMidPct", _gpu.FanCurve.FanMidPct);
         _gpu.FanCurve.TempHighC = GetInt(a, "tempHighC", _gpu.FanCurve.TempHighC);
         _gpu.FanCurve.FanHighPct = GetInt(a, "fanHighPct", _gpu.FanCurve.FanHighPct);
+        _gpu.FanCurve.HysteresisC = GetInt(a, "hysteresisC", _gpu.FanCurve.HysteresisC);
+        _gpu.FanCurve.RampDelaySeconds = GetInt(a, "rampDelaySeconds", _gpu.FanCurve.RampDelaySeconds);
         return _gpu.SetFanCurveEnabled(GetBool(a, "enabled"));
     }
 
@@ -496,6 +616,10 @@ public sealed class LinuxDaemonServer : IDisposable
         var cfg = JsonSerializer.Deserialize<PcFanConfig>(a.GetRawText(),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         if (cfg == null) return (false, "Invalid PcFanConfig payload.");
+
+        var prevEnabled = new HashSet<string>(_pcFans.Config.EnabledChannels, StringComparer.OrdinalIgnoreCase);
+        var nextEnabled = new HashSet<string>(cfg.EnabledChannels, StringComparer.OrdinalIgnoreCase);
+
         _pcFans.Config.TempSource = cfg.TempSource;
         _pcFans.Config.TempLowC = cfg.TempLowC;
         _pcFans.Config.FanLowPct = cfg.FanLowPct;
@@ -503,19 +627,40 @@ public sealed class LinuxDaemonServer : IDisposable
         _pcFans.Config.FanMidPct = cfg.FanMidPct;
         _pcFans.Config.TempHighC = cfg.TempHighC;
         _pcFans.Config.FanHighPct = cfg.FanHighPct;
+        _pcFans.Config.HysteresisC = cfg.HysteresisC;
+        _pcFans.Config.RampDelaySeconds = cfg.RampDelaySeconds;
         _pcFans.Config.EnabledChannels.Clear();
         _pcFans.Config.EnabledChannels.AddRange(cfg.EnabledChannels);
         _pcFans.Config.ChannelOverrides.Clear();
         foreach (var kv in cfg.ChannelOverrides)
             _pcFans.Config.ChannelOverrides[kv.Key] = kv.Value;
+
+        foreach (string removed in prevEnabled)
+        {
+            if (!nextEnabled.Contains(removed))
+                _pcFans.RestoreChannelBios(removed);
+        }
+
         return _pcFans.SetEnabled(cfg.Enabled);
+    }
+
+    private (bool Ok, string Message) HandleHhFanCurve(JsonElement a)
+    {
+        var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var fan1 = a.ValueKind == JsonValueKind.Object && a.TryGetProperty("fan1", out var f1)
+            ? JsonSerializer.Deserialize<List<HandheldFanPoint>>(f1.GetRawText(), opts) : null;
+        var fan2 = a.ValueKind == JsonValueKind.Object && a.TryGetProperty("fan2", out var f2)
+            ? JsonSerializer.Deserialize<List<HandheldFanPoint>>(f2.GetRawText(), opts) : null;
+        string presetName = GetStr(a, "presetName", "custom");
+        return _handheld.ApplyHardwareFanCurve(fan1 ?? new(), fan2 ?? new(), presetName);
     }
 
     private (bool Ok, string Message) HandleHhFactoryAuto()
     {
-        _handheld.RestoreHardwareFanAuto();
         _handheld.SetGpuClockRange(0, 0);
-        return _handheld.ApplyPreset("balanced");
+        var res = _handheld.ApplyPreset("balanced");
+        _handheld.ApplyHardwareFanPreset("auto", saveToSettings: true);
+        return res;
     }
 
     private (bool Ok, string Message) HandleHealthFix(string id)
@@ -545,7 +690,7 @@ public sealed class LinuxDaemonServer : IDisposable
         try { _pcFans.RestoreAllBiosDefaults(); } catch { }
         try { _gpu.RestoreGpuBiosFan(); } catch { }
         try { _listener?.Close(); } catch { }
-        try { if (File.Exists(_socketPath)) File.Delete(_socketPath); } catch { }
+        try { if (Path.Exists(_socketPath)) File.Delete(_socketPath); } catch { }
     }
 
     public void Dispose()

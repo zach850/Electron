@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using ElectronNative.Models;
 
@@ -149,13 +150,25 @@ public sealed class SettingsStore
             if (!File.Exists(filePath))
                 return (false, false, "Backup file not found.");
             string json = File.ReadAllText(filePath);
-            var env = JsonSerializer.Deserialize<SettingsBackupEnvelope>(json);
-            PersistedSettings? incoming = env?.Settings;
-            string sourceGpu = env?.SourceGpuName ?? "";
+            PersistedSettings? incoming = null;
+            string sourceGpu = "";
 
-            // Also accept raw settings.json files seamlessly
-            if (incoming == null || (env?.FormatVersion == 0 && !json.Contains("\"Settings\"", StringComparison.OrdinalIgnoreCase)))
-                incoming = JsonSerializer.Deserialize<PersistedSettings>(json);
+            // Distinguish SettingsBackupEnvelope vs raw settings.json accurately via JSON root property inspection
+            using (var doc = JsonDocument.Parse(json))
+            {
+                bool hasEnvelopeSettings = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.EnumerateObject().Any(p => p.Name.Equals("Settings", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.Object);
+                if (hasEnvelopeSettings)
+                {
+                    var env = JsonSerializer.Deserialize<SettingsBackupEnvelope>(json, JsonOpts);
+                    incoming = env?.Settings;
+                    sourceGpu = env?.SourceGpuName ?? "";
+                }
+                else
+                {
+                    incoming = JsonSerializer.Deserialize<PersistedSettings>(json, JsonOpts);
+                }
+            }
             if (incoming == null)
                 return (false, false, "Backup file is empty or unreadable.");
 

@@ -13,10 +13,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>Electron</AssemblyName>
     <AssemblyTitle>Electron</AssemblyTitle>
-    <Company>Electron Open Source</Company>
+    <FileDescription>Electron</FileDescription>
+    <Company>Electron</Company>
     <RootNamespace>ElectronNative</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>2.3.0</Version>
+    <Version>2.3.1</Version>
     <Product>Electron — PC Gaming &amp; GPU Control Center</Product>
     <Description>Ultra-light native open-source PC Gaming &amp; GPU Control Center (Afterburner/RTSS alternative).</Description>
     <Optimize>true</Optimize>
@@ -35,5 +36,10 @@
     <Resource Include="Assets\electron.ico" />
     <Resource Include="Assets\electron.png" />
   </ItemGroup>
+
+  <!-- Automatically sign local Windows builds when CN=Electron cert is installed (zero UAC prompt, blue Verified Publisher banner + Electron logo) -->
+  <Target Name="SignLocalWindowsBuild" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT' and '$(SkipLocalSign)' != 'true' and Exists('$(MSBuildProjectDirectory)\sign-local.ps1')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\sign-local.ps1&quot; -SkipIfNoCert -Quiet -Files &quot;$(TargetDir)Electron.exe&quot;,&quot;$(TargetDir)Electron.dll&quot;" IgnoreExitCode="true" />
+  </Target>
 
 </Project>

@@ -158,26 +158,19 @@ public partial class App : System.Windows.Application
             LearnedSafeMaxVfOffsetMhz = Store.Settings.AdaptiveGuard.LearnedSafeMaxVfOffsetMhz
         };
         CopyFanCurve(Store.Settings.FanCurve, Nvml.FanCurve);
-        PcFans = new PcFanService(Nvml.CpuSensors);
+        PcFans = new PcFanService(Nvml.CpuSensors, deferInit: true);
         CopyPcFanConfig(Store.Settings.PcFans, PcFans.Config);
-        if (PcFans.Config.Enabled) PcFans.SetEnabled(true);
 
         FpsMonitor = new FpsMonitorService(Store.DataDirectory);
-        // Start PresentMon ETW immediately on launch (0.02% CPU / ~7 MB RAM idle) so the ETW session
-        // is already established BEFORE kernel anti-cheats (EA Javelin / Vanguard / EAC) lock StartTraceW!
-        if (FpsMonitor.IsInstalled)
-            FpsMonitor.Start();
         GameScanner = new GameScannerService();
         HealthAudit = new HealthAuditService(Store.DataDirectory);
         Hotkeys = new HotkeyManager();
-        Watchdog = new StartupWatchdogService(Store.DataDirectory);
+        Watchdog = new StartupWatchdogService(Store.DataDirectory, deferTaskCheck: true);
         SessionLogger = new SessionLoggerService(Store.DataDirectory);
         SessionLogger.SessionsChanged += () => Dispatcher.BeginInvoke(SyncPresentMonDemand);
         GameOptimizer = new GameOptimizerService();
         NvidiaDrs = new NvidiaDrsService();
         LosslessScaling = new LosslessScalingService();
-        // Always start with global Default LSFG Off (per-game AutoScale profiles stay intact)
-        try { LosslessScaling.EnsureDefaultOffOnStartup(); } catch { }
         UpscalerVault = new UpscalerVaultService(Store.DataDirectory);
         HardwareSpecs = new HardwareSpecsService();
         ProfileDiff = new ProfileDiffService(Store.DataDirectory);
@@ -251,8 +244,8 @@ public partial class App : System.Windows.Application
             TrimWorkingSetForTray();
         }
 
-        // Initial fast telemetry sample
-        PollTelemetryTick();
+        // Paint first frame immediately, then take initial telemetry sample on Loaded priority
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => PollTelemetryTick()));
 
         // 1-second ultra-low-overhead timer (auto-sleeps when hidden in tray!)
         _telemetryTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -261,6 +254,34 @@ public partial class App : System.Windows.Application
         };
         _telemetryTimer.Tick += (_, _) => PollTelemetryTick();
         _telemetryTimer.Start();
+
+        // Offload heavy hardware/OS probes (LHM Super I/O fans, PresentMon ETW, LSFG XML, schtasks sync)
+        // to background thread immediately after MainWindow shows so startup feels instantaneous!
+        Task.Run(() =>
+        {
+            try
+            {
+                if (FpsMonitor.IsInstalled)
+                    FpsMonitor.Start();
+            }
+            catch { }
+
+            try { LosslessScaling.EnsureDefaultOffOnStartup(); } catch { }
+
+            try
+            {
+                PcFans.EnsureInitialized();
+                if (PcFans.Config.Enabled) PcFans.SetEnabled(true);
+                Dispatcher.BeginInvoke(() => MainWin.RefreshPcFansFromBackground());
+            }
+            catch { }
+
+            try
+            {
+                Watchdog.EnsureStartupTaskSynced(Store.Settings.StartupProfile.LaunchWithWindows, Store.Settings.StartupProfile.StartMinimized);
+            }
+            catch { }
+        });
 
         // Background scan for installed games so everything is ready immediately
         Task.Run(() =>

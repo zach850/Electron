@@ -1,10 +1,34 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using ElectronNative.Models;
 using ElectronNative.Services;
 using ElectronNative.Windows;
+
+if (args.Any(a => a.Equals("--bench", StringComparison.OrdinalIgnoreCase)))
+{
+    Console.WriteLine("=== Electron Windows Startup Micro-Benchmark (Optimized UI-Thread Path) ===");
+    var total = Stopwatch.StartNew();
+    var sw = Stopwatch.StartNew();
+    void Mark(string label) { Console.WriteLine($"  {label,-44} {sw.ElapsedMilliseconds,5} ms"); sw.Restart(); }
+
+    var bStore = new SettingsStore(); Mark("SettingsStore()");
+    using var bNvml = new NvmlService(); Mark("NvmlService() [async CpuSensor]");
+    using var bPcFans = new PcFanService(bNvml.CpuSensors, deferInit: true); Mark("PcFanService(deferInit: true)");
+    var bFps = new FpsMonitorService(bStore.DataDirectory); Mark("FpsMonitorService()");
+    var bHealth = new HealthAuditService(bStore.DataDirectory); Mark("HealthAuditService()");
+    using var bWd = new StartupWatchdogService(bStore.DataDirectory, deferTaskCheck: true); Mark("StartupWatchdogService(deferTaskCheck)");
+    var bSess = new SessionLoggerService(bStore.DataDirectory); Mark("SessionLoggerService()");
+    var bOpt = new GameOptimizerService(); Mark("GameOptimizerService()");
+    var bDrs = new NvidiaDrsService(); Mark("NvidiaDrsService() [ReadStatus deferred]");
+    var bLs = new LosslessScalingService(); Mark("LosslessScalingService() [XML deferred]");
+    var bHw = new HardwareSpecsService(); _ = bHw.GetSpecs(); Mark("HardwareSpecsService + GetSpecs()");
+    var bDiff = new ProfileDiffService(bStore.DataDirectory); Mark("ProfileDiffService()");
+    Console.WriteLine($"  {"TOTAL (pre-MainWindow.Show UI work)",-44} {total.ElapsedMilliseconds,5} ms");
+    return 0;
+}
 
 int passed = 0;
 int failed = 0;
@@ -1145,6 +1169,34 @@ try
     lsSvc.ApplyPreset("smooth", monitorHz: 144);
     Assert(lsSvc.GetStatus().Enabled && lsSvc.EnsureDefaultOffOnStartup() && !lsSvc.GetStatus().Enabled && !lsSvc.EnsureDefaultOffOnStartup(),
         "EnsureDefaultOffOnStartup resets stale global LSFG back to Off on launch while preserving per-game profiles");
+
+    // 19. MULTI-GPU REGISTRY DISCRETE SCORING (AMD RADEON iGPU + DISCRETE RX 9070) & RAW SETTINGS IMPORT
+    var bestAmd = AmdRadeonBackend.SelectBestRegistryCandidate(new[]
+    {
+        ("AMD Radeon(TM) Graphics", (string?)"32.0.1", 512),
+        ("AMD Radeon RX 9070", (string?)"32.0.1", 16384),
+    });
+    Assert(bestAmd.Name == "AMD Radeon RX 9070" && bestAmd.VramMb == 16384,
+        $"SelectBestRegistryCandidate prefers discrete AMD GPU over integrated Radeon Graphics (got '{bestAmd.Name}', {bestAmd.VramMb} MB)");
+
+    string rawWinSettings = Path.Combine(tmpRoot, "raw-win-settings.json");
+    File.WriteAllText(rawWinSettings, "{\"CustomProfiles\":[{\"Id\":\"custom-raw\",\"Name\":\"Raw UV\",\"CoreVfOffsetMhz\":105,\"MaxClockMhz\":1950,\"PowerLimitW\":220}],\"PerGameProfiles\":{\"Overwatch\":\"custom-raw\"}}");
+    var rawWinStore = new SettingsStore(Path.Combine(tmpRoot, "raw-win-cfg"));
+    var rawWinImp = rawWinStore.ImportBackup(rawWinSettings, "NVIDIA GeForce RTX 3070");
+    Assert(rawWinImp.Ok && rawWinStore.Settings.CustomProfiles.Count == 1 && rawWinStore.Settings.CustomProfiles[0].Name == "Raw UV",
+        "SettingsStore.ImportBackup preserves raw settings.json without wiping custom profiles");
+
+    // 20. WINDOWS STARTUP TASK XML (UNLIMITED UPTIME, BATTERY-SAFE, OPENS VISIBLY BY DEFAULT)
+    string xmlOpen = StartupWatchdogService.BuildScheduledTaskXml(@"C:\Apps\Electron\Electron.exe", @"C:\Apps\Electron", startMinimized: false);
+    string xmlMin = StartupWatchdogService.BuildScheduledTaskXml(@"C:\Apps\Electron\Electron.exe", @"C:\Apps\Electron", startMinimized: true);
+    Assert(xmlOpen.Contains("<RunLevel>HighestAvailable</RunLevel>") &&
+           xmlOpen.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>") &&
+           xmlOpen.Contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>") &&
+           xmlOpen.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>") &&
+           xmlOpen.Contains("<WorkingDirectory>C:\\Apps\\Electron</WorkingDirectory>") &&
+           !xmlOpen.Contains("--minimized") &&
+           xmlMin.Contains("<Arguments>--minimized</Arguments>"),
+        "StartupWatchdogService XML configures HighestAvailable Admin logon, battery-safe, unlimited PT0S uptime & visible-on-start default");
 
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
