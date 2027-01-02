@@ -17,7 +17,7 @@
     <Company>Electron</Company>
     <RootNamespace>ElectronNative</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>2.3.2</Version>
+    <Version>2.3.3</Version>
     <Product>Electron — PC Gaming &amp; GPU Control Center</Product>
     <Description>Ultra-light native open-source PC Gaming &amp; GPU Control Center (Afterburner/RTSS alternative).</Description>
     <Optimize>true</Optimize>
