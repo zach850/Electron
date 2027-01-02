@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-# Replace InstallerSha256 with the value from SHA256SUMS.txt published on the GitHub Release before submitting to microsoft/winget-pkgs.
 
 PackageIdentifier: zach850.Electron
 PackageVersion: 2.3.3
 InstallerType: portable
 Commands:
   - electron
+ReleaseDate: 2027-01-02
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/zach850/Electron/releases/download/v2.3.3/Electron-Standalone-win-x64.exe
