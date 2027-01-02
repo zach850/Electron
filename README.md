@@ -30,8 +30,10 @@
 
   <br />
   <p align="center">
-    <img src="Assets/screenshot-overview.png" alt="Electron Overview: live GPU telemetry, case & AIO fan monitoring, and undervolting controls" width="49%" />
-    <img src="Assets/screenshot-tuning.png" alt="Electron Tuning & Fan: side-by-side GPU and motherboard/AIO fan curve editors with hysteresis and ramp delay" width="49%" />
+    <img src="Assets/screenshot-overview.png" alt="Electron Overview: live GPU telemetry, case & AIO fan monitoring, and undervolting controls" width="840" />
+  </p>
+  <p align="center">
+    <img src="Assets/screenshot-tuning.png" alt="Electron Tuning & Fan: side-by-side GPU and motherboard/AIO fan curve editors with hysteresis and ramp delay" width="840" />
   </p>
 </div>
 
