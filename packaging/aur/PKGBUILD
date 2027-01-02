@@ -1,6 +1,6 @@
 # Maintainer: zach850 <https://github.com/zach850/Electron>
 pkgname=electron-bin
-pkgver=2.1.2
+pkgver=2.3.3
 pkgrel=1
 pkgdesc="Ultra-lightweight GPU control, fan curves, handheld TDP & FPS overlay for Linux"
 arch=('x86_64')
@@ -15,7 +15,7 @@ provides=('electron-gpu')
 conflicts=('electron-gpu')
 source=("Electron-Linux-x64-${pkgver}.tar.gz::https://github.com/zach850/Electron/releases/download/v${pkgver}/Electron-Linux-x64.tar.gz")
 # Replace SKIP with the SHA-256 checksum from SHA256SUMS.txt published on the GitHub Release
-sha256sums=('SKIP')
+sha256sums=('f1573500f0e5f0203470e14ec0ac3d633b44ce6e3efb11982b52d3b343a9ca74')
 options=('!strip')
 
 package() {
