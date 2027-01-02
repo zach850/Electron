@@ -29,7 +29,10 @@
   </p>
 
   <br />
-  <img src="Assets/screenshot-overview.png" alt="Electron Overview: live GPU telemetry, case & AIO fan monitoring, and undervolting controls" width="860" />
+  <p align="center">
+    <img src="Assets/screenshot-overview.png" alt="Electron Overview: live GPU telemetry, case & AIO fan monitoring, and undervolting controls" width="49%" />
+    <img src="Assets/screenshot-tuning.png" alt="Electron Tuning & Fan: side-by-side GPU and motherboard/AIO fan curve editors with hysteresis and ramp delay" width="49%" />
+  </p>
 </div>
 
 ---
@@ -108,10 +111,6 @@ Installs to `%LocalAppData%\Electron`, creates a Start Menu shortcut, enables st
 - **Per-Game Automation & Lossless Scaling (LSFG 4.0 / 3.1):** Auto-detects Steam, Epic, Xbox, Riot & Heroic games (defaults to Stock) and switches GPU profile, fan preset, FPS cap & LSFG on launch/exit. Includes **Fixed `2×/3×/4×` + Adaptive Target FPS**, **Cloud / Browser Tuning** *(Amazon Luna, GeForce NOW, Xbox Cloud Gaming with auto Windows Display HDR matching & `Scale (5s)`)*, and **measured side-by-side Profile Comparison** (real FPS, `1%/0.1%` lows, watts & temps).
 - **Handheld Engine & Decky QAM:** Native **ROG Ally / Ally X / Steam Deck / Legion Go** TDP (`SPL/SPPT/FPPT`), 0%-CPU EC fan curves, sub-second AutoTDP, automatic **Docked / AC / Battery** switching, and a 3-tab Decky QAM with 1-tap FPS overlay, `lsfg-vk`, Pause Games & Screen-Off Downloads.
 - **4-Pillar System Health & Instant Startup:** Audits 14-day crash/TDR/WHEA logs, NVMe SMART wear & temps, GPU `Hotspot - Core Δ`, Resizable BAR, and Gaming OS settings with reversible 1-click fixes (`Revert All`). Everything runs off the UI thread so Electron opens instantly with zero freeze.
-
-<p align="center">
-  <img src="Assets/screenshot-tuning.png" alt="Electron Tuning & Fan: side-by-side GPU and motherboard/AIO fan curve editors with hysteresis and ramp delay" width="860" />
-</p>
 
 <details>
 <summary><strong>Windows vs. Linux Technical Matrix</strong></summary>
