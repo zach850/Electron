@@ -109,6 +109,10 @@ Installs to `%LocalAppData%\Electron`, creates a Start Menu shortcut, enables st
 - **Handheld Engine & Decky QAM:** Native **ROG Ally / Ally X / Steam Deck / Legion Go** TDP (`SPL/SPPT/FPPT`), 0%-CPU EC fan curves, sub-second AutoTDP, automatic **Docked / AC / Battery** switching, and a 3-tab Decky QAM with 1-tap FPS overlay, `lsfg-vk`, Pause Games & Screen-Off Downloads.
 - **4-Pillar System Health & Instant Startup:** Audits 14-day crash/TDR/WHEA logs, NVMe SMART wear & temps, GPU `Hotspot - Core Δ`, Resizable BAR, and Gaming OS settings with reversible 1-click fixes (`Revert All`). Everything runs off the UI thread so Electron opens instantly with zero freeze.
 
+<p align="center">
+  <img src="Assets/screenshot-tuning.png" alt="Electron Tuning & Fan: side-by-side GPU and motherboard/AIO fan curve editors with hysteresis and ramp delay" width="860" />
+</p>
+
 <details>
 <summary><strong>Windows vs. Linux Technical Matrix</strong></summary>
 
