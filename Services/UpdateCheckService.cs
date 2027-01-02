@@ -14,16 +14,19 @@ public sealed record UpdateInfo(
     string LatestTag,
     string Url,
     string? PortableZipUrl = null,
-    string? StandaloneExeUrl = null);
+    string? StandaloneExeUrl = null,
+    string? ErrorMessage = null);
 
 /// <summary>
 /// Ultra-lightweight one-shot GitHub release check + 1-click in-app self-updater
 /// (runs once ~4s after startup, zero background polling).
+/// Uses GitHub's rate-limit-free /releases/latest 302 redirect first, falling back to REST API.
 /// </summary>
 public static class UpdateCheckService
 {
-    private const string LatestReleaseApi = "https://api.github.com/repos/zach850/Electron/releases/latest";
-    private const string FallbackReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
+    private const string RepoSlug = "zach850/Electron";
+    private const string LatestReleaseApi = $"https://api.github.com/repos/{RepoSlug}/releases/latest";
+    private const string FallbackReleaseUrl = $"https://github.com/{RepoSlug}/releases/latest";
 
     public static string CurrentVersion
     {
@@ -34,8 +37,63 @@ public static class UpdateCheckService
         }
     }
 
+    public static string? ParseTagFromRedirectUrl(string? location)
+    {
+        if (string.IsNullOrWhiteSpace(location)) return null;
+        const string marker = "/releases/tag/";
+        int idx = location.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        string raw = location[(idx + marker.Length)..].Trim().TrimEnd('/');
+        int q = raw.IndexOfAny(new[] { '?', '#' });
+        if (q > 0) raw = raw[..q];
+        return string.IsNullOrWhiteSpace(raw) ? null : Uri.UnescapeDataString(raw);
+    }
+
+    private static string StripVersionSuffix(string tag)
+    {
+        string s = (tag ?? "").Trim().TrimStart('v', 'V');
+        int dash = s.IndexOfAny(new[] { '-', '+' });
+        return dash > 0 ? s[..dash] : s;
+    }
+
     public static async Task<UpdateInfo> CheckOnceAsync()
     {
+        // 1. Primary: Rate-limit-free GitHub web redirect (https://github.com/<repo>/releases/latest -> /releases/tag/vX.Y.Z)
+        try
+        {
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd($"Electron/{CurrentVersion}");
+
+            using var req = new HttpRequestMessage(HttpMethod.Head, FallbackReleaseUrl);
+            using var resp = await http.SendAsync(req).ConfigureAwait(false);
+            string? loc = resp.Headers.Location?.ToString();
+            string? tag = ParseTagFromRedirectUrl(loc);
+            if (!string.IsNullOrWhiteSpace(tag))
+            {
+                string cleanRemote = StripVersionSuffix(tag);
+                if (Version.TryParse(cleanRemote, out var remoteVer) &&
+                    Version.TryParse(CurrentVersion, out var localVer))
+                {
+                    if (remoteVer > localVer)
+                    {
+                        string normTag = tag.StartsWith('v') || tag.StartsWith('V') ? tag : $"v{cleanRemote}";
+                        string tagUrl = $"https://github.com/{RepoSlug}/releases/tag/{normTag}";
+                        string dlBase = $"https://github.com/{RepoSlug}/releases/download/{normTag}";
+                        return new UpdateInfo(
+                            true,
+                            normTag,
+                            tagUrl,
+                            $"{dlBase}/Electron-Portable-win-x64.zip",
+                            $"{dlBase}/Electron-Standalone-win-x64.exe");
+                    }
+                    return new UpdateInfo(false, tag, FallbackReleaseUrl);
+                }
+            }
+        }
+        catch { }
+
+        // 2. Fallback: GitHub REST API
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
@@ -70,7 +128,7 @@ public static class UpdateCheckService
                 }
             }
 
-            string cleanRemote = tag.TrimStart('v', 'V');
+            string cleanRemote = StripVersionSuffix(tag);
             if (Version.TryParse(cleanRemote, out var remoteVer) &&
                 Version.TryParse(CurrentVersion, out var localVer) &&
                 remoteVer > localVer)
@@ -78,12 +136,12 @@ public static class UpdateCheckService
                 string normTag = tag.StartsWith('v') || tag.StartsWith('V') ? tag : $"v{cleanRemote}";
                 return new UpdateInfo(true, normTag, url, portableZipUrl, standaloneExeUrl);
             }
+            return new UpdateInfo(false, tag, url);
         }
-        catch
+        catch (Exception ex)
         {
-            // Offline / rate-limited -> fail silently with zero UI noise
+            return new UpdateInfo(false, "", FallbackReleaseUrl, ErrorMessage: $"Could not reach GitHub ({ex.Message}).");
         }
-        return new UpdateInfo(false, "", FallbackReleaseUrl);
     }
 
     /// <summary>

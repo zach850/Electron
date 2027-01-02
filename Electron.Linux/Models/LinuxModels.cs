@@ -339,6 +339,8 @@ public sealed class LinuxAppSettings
     public FanCurveConfig GpuFanCurve { get; set; } = new();
     public PcFanConfig PcFans { get; set; } = new();
     public MangoHudSettings MangoHud { get; set; } = new();
+    public bool LsfgCloudBrowserTuning { get; set; }
+    public int LsfgPreferredMultiplier { get; set; } = 2;
 }
 
 // ==================== HANDHELD GAMING MODELS (SHARED WITH ELECTRON.DECKY) ====================

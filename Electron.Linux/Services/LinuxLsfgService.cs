@@ -437,7 +437,7 @@ public sealed class LinuxLsfgService
         return args.ToArray();
     }
 
-    public (bool Ok, string Message) LaunchBrowserWithLsfg(string? url = null)
+    public (bool Ok, string Message) LaunchBrowserWithLsfg(string? url = null, bool cloudBrowserTuning = false, int preferredMultiplier = 2)
     {
         var st = GetStatus();
         if (!st.Installed)
@@ -451,10 +451,16 @@ public sealed class LinuxLsfgService
         if (!File.Exists(WrapperPath))
             return (false, $"Could not create {WrapperPath}.");
 
+        int mult = Math.Clamp(preferredMultiplier, 2, 4);
         bool wasOffBeforeLaunch = st.Multiplier <= 1;
-        if (wasOffBeforeLaunch)
+        if (cloudBrowserTuning)
         {
-            var preset = ApplyPreset("smooth");
+            var tuned = ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true, activeMultiplier: mult);
+            if (!tuned.Ok) return tuned;
+        }
+        else if (wasOffBeforeLaunch)
+        {
+            var preset = UpdateSettings(multiplier: mult, label: $"LSFG {mult}× enabled for browser");
             if (!preset.Ok) return preset;
         }
 
@@ -635,15 +641,72 @@ public sealed class LinuxLsfgService
 
     public (bool Ok, string Message) ApplyPreset(string presetId)
     {
+        var st = GetStatus();
+        bool is40 = st.Model == "lsfg-4.0" || (st.Model == "auto" && st.SupportsLsfg4);
+        // Performance Mode only applies to LSFG 3.1 — keep false on LSFG 4.0
+        bool usePerf = !is40;
         string pid = (presetId ?? "").Trim().ToLowerInvariant();
         return pid switch
         {
             "off" => UpdateSettings(multiplier: 1, label: "LSFG Off (1×)"),
-            "smooth" => UpdateSettings(multiplier: 2, flowScalePct: 75, performanceMode: true, allowFp16: true, pacingMode: "vsync", label: "Smooth 2× (75% · Perf · VSync · FP16)"),
+            "smooth" => UpdateSettings(multiplier: 2, flowScalePct: 75, performanceMode: usePerf, allowFp16: true, pacingMode: "vsync", label: is40 ? "Smooth 2× (75% · LSFG 4.0 · VSync · FP16)" : "Smooth 2× (75% · Perf · VSync · FP16)"),
             "crisp" => UpdateSettings(multiplier: 2, flowScalePct: 90, performanceMode: false, allowFp16: true, pacingMode: "vsync", label: "Crisp 2× (90% · Quality · VSync · FP16)"),
-            "vrr" => UpdateSettings(multiplier: 3, flowScalePct: 65, performanceMode: true, allowFp16: true, pacingMode: "none", label: "VRR 3× (65% · Perf · Low-Lat · FP16)"),
+            "vrr" => UpdateSettings(multiplier: 3, flowScalePct: 65, performanceMode: usePerf, allowFp16: true, pacingMode: "none", label: is40 ? "VRR 3× (65% · LSFG 4.0 · Low-Lat · FP16)" : "VRR 3× (65% · Perf · Low-Lat · FP16)"),
             _ => (false, $"Unknown LSFG preset: {presetId}"),
         };
+    }
+
+    /// <summary>
+    /// Tunes ONLY the global active lsfg-vk profile for Cloud Gaming &amp; Browser video streams
+    /// (Amazon Luna, GeForce NOW, Xbox Cloud Gaming):
+    /// LSFG 4.0 (when supported), 75% Flow Scale, Quality (PerformanceMode=false), FP16 On,
+    /// VSync pacing (absorbs WebRTC 60Hz jitter), preserving the user's HDR toggle so HDR Wayland
+    /// desktops don't blow out brightness.
+    /// Leaves per-game electron-game-* profiles untouched and never enables global LSFG unless enableActive=true.
+    /// </summary>
+    public (bool Ok, string Message) ApplyCloudBrowserTuning(bool enableActive = false, bool preserveUserTuning = false, int activeMultiplier = 2)
+    {
+        try
+        {
+            var data = ReadConf();
+            string pname = ActiveProfileName(data);
+            var prof = data.Profiles[pname];
+            var (_, supportsLsfg4) = DetectRuntimeCapabilities();
+
+            bool wasOff = prof.Multiplier <= 1;
+            if (enableActive)
+                prof.Multiplier = Math.Clamp(activeMultiplier, 2, 4);
+
+            if (data.Version >= 2)
+                prof.Model = supportsLsfg4 ? "lsfg-4.0" : "lsfg-3.1";
+
+            prof.PerformanceMode = false;
+            data.AllowFp16 = true;
+            if (!preserveUserTuning)
+            {
+                prof.FlowScale = 0.75;
+                prof.PacingMode = "vsync";
+                if (data.Version == 1)
+                    prof.ExperimentalPresentMode = "fifo";
+                else
+                    prof.OverridePresentMode = true;
+            }
+
+            if (string.IsNullOrEmpty(data.Dll))
+                data.Dll = FindLosslessDll(data.Version);
+
+            WriteConf(data);
+
+            string mLbl = (data.Version >= 2 && supportsLsfg4) ? "LSFG 4.0" : "LSFG 3.1";
+            int flowPct = (int)Math.Round(prof.FlowScale * 100.0);
+            string hdrLbl = prof.HdrMode ? "HDR On" : "HDR Off";
+            string stateNote = (!enableActive && wasOff) ? " (LSFG stays Off until Scale Browser)" : "";
+            return (true, $"Cloud / Browser Tuning · {mLbl} · 2× · {flowPct}% Flow · {hdrLbl}{stateNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"lsfg-vk cloud tuning failed: {ex.Message}");
+        }
     }
 
     public (bool Ok, string Message) UpdateSettings(
@@ -672,10 +735,18 @@ public sealed class LinuxLsfgService
             {
                 string normModel = NormalizeModel(model);
                 prof.Model = normModel;
+                var (_, supportsLsfg4) = DetectRuntimeCapabilities();
+                bool is40 = normModel == "lsfg-4.0" || (normModel == "auto" && supportsLsfg4);
+                if (is40 && !performanceMode.HasValue)
+                    prof.PerformanceMode = false;
                 foreach (var kv in data.Profiles)
                 {
                     if (kv.Key.StartsWith("electron-game-", StringComparison.OrdinalIgnoreCase))
+                    {
                         kv.Value.Model = normModel;
+                        if (is40 && !performanceMode.HasValue)
+                            kv.Value.PerformanceMode = false;
+                    }
                 }
             }
             if (!string.IsNullOrWhiteSpace(pacingMode))

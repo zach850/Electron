@@ -13,16 +13,19 @@ public sealed record LinuxUpdateInfo(
     bool HasUpdate,
     string LatestTag,
     string Url,
-    string? LinuxTarGzUrl = null);
+    string? LinuxTarGzUrl = null,
+    string? ErrorMessage = null);
 
 /// <summary>
 /// Ultra-lightweight one-shot GitHub release check + 1-click Linux in-app self-updater
 /// (runs once ~4s after startup, zero background polling).
+/// Uses GitHub's rate-limit-free /releases/latest 302 redirect first, falling back to REST API.
 /// </summary>
 public static class LinuxUpdateCheckService
 {
-    private const string LatestReleaseApi = "https://api.github.com/repos/zach850/Electron/releases/latest";
-    private const string FallbackReleaseUrl = "https://github.com/zach850/Electron/releases/latest";
+    private const string RepoSlug = "zach850/Electron";
+    private const string LatestReleaseApi = $"https://api.github.com/repos/{RepoSlug}/releases/latest";
+    private const string FallbackReleaseUrl = $"https://github.com/{RepoSlug}/releases/latest";
 
     public static string CurrentVersion
     {
@@ -33,8 +36,52 @@ public static class LinuxUpdateCheckService
         }
     }
 
+    internal static string? ParseTagFromRedirectUrl(string? location)
+    {
+        if (string.IsNullOrWhiteSpace(location)) return null;
+        const string marker = "/releases/tag/";
+        int idx = location.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        string raw = location[(idx + marker.Length)..].Trim().TrimEnd('/');
+        int q = raw.IndexOfAny(new[] { '?', '#' });
+        if (q > 0) raw = raw[..q];
+        return string.IsNullOrWhiteSpace(raw) ? null : Uri.UnescapeDataString(raw);
+    }
+
     public static async Task<LinuxUpdateInfo> CheckOnceAsync()
     {
+        // 1. Primary: Rate-limit-free GitHub web redirect (never hits 60/hr unauthenticated API limit)
+        try
+        {
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd($"ElectronLinux/{CurrentVersion}");
+
+            using var req = new HttpRequestMessage(HttpMethod.Head, FallbackReleaseUrl);
+            using var resp = await http.SendAsync(req).ConfigureAwait(false);
+            string? tag = ParseTagFromRedirectUrl(resp.Headers.Location?.ToString());
+            if (!string.IsNullOrWhiteSpace(tag))
+            {
+                string cleanRemote = StripVersionSuffix(tag);
+                if (Version.TryParse(cleanRemote, out var remoteVer) &&
+                    Version.TryParse(CurrentVersion, out var localVer))
+                {
+                    if (remoteVer > localVer)
+                    {
+                        string normTag = tag.StartsWith('v') || tag.StartsWith('V') ? tag : $"v{cleanRemote}";
+                        return new LinuxUpdateInfo(
+                            true,
+                            normTag,
+                            $"https://github.com/{RepoSlug}/releases/tag/{normTag}",
+                            $"https://github.com/{RepoSlug}/releases/download/{normTag}/Electron-Linux-x64.tar.gz");
+                    }
+                    return new LinuxUpdateInfo(false, tag, FallbackReleaseUrl);
+                }
+            }
+        }
+        catch { }
+
+        // 2. Fallback: GitHub REST API
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
@@ -76,12 +123,12 @@ public static class LinuxUpdateCheckService
                 string normTag = tag.StartsWith('v') || tag.StartsWith('V') ? tag : $"v{cleanRemote}";
                 return new LinuxUpdateInfo(true, normTag, url, tarUrl);
             }
+            return new LinuxUpdateInfo(false, tag, url);
         }
-        catch
+        catch (Exception ex)
         {
-            // Offline / rate-limited -> fail silently
+            return new LinuxUpdateInfo(false, "", FallbackReleaseUrl, ErrorMessage: $"Could not reach GitHub ({ex.Message}).");
         }
-        return new LinuxUpdateInfo(false, "", FallbackReleaseUrl);
     }
 
     /// <summary>

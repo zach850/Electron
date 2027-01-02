@@ -309,6 +309,7 @@ public sealed class FocusModeConfig
     public bool BoostGamePriority { get; set; } = false; // Optional: blocked by EAC/Vanguard on multiplayer titles
     public bool AutoShowCornerHud { get; set; }
     public bool AutoLaunchLosslessScaling { get; set; } = true;
+    public bool LsfgCloudBrowserTuning { get; set; }
     public string AutoGpuProfileId { get; set; } = "stock";
     public List<string> CustomExes { get; set; } = new();
 }

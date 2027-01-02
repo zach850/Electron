@@ -1197,8 +1197,37 @@ internal sealed class Program
             string autoDesktop = File.ReadAllText(LinuxAutoStartService.GetDesktopFilePath(autoDir));
             var autoOff = LinuxAutoStartService.SetEnabled(false, null, autoDir);
             Assert(autoOn.Ok && autoDesktop.Contains("X-GNOME-Autostart-enabled=true") && autoDesktop.Contains("StartupWMClass=Electron") &&
-                   autoOff.Ok && !LinuxAutoStartService.IsEnabled(autoDir),
-                "LinuxAutoStartService creates & removes XDG autostart .desktop cleanly");
+                   autoOff.Ok && !LinuxAutoStartService.IsEnabled(autoDir) &&
+                   LinuxUpdateCheckService.ParseTagFromRedirectUrl("https://github.com/zach850/Electron/releases/tag/v2.3.2") == "v2.3.2",
+                "LinuxAutoStartService & rate-limit-free LinuxUpdateCheckService redirect parser verified");
+
+            // 10m. Linux LSFG 4.0 Perf Mode guard & Cloud / Browser Tuning parity
+            lxLsfg.ApplyPreset("off");
+            lxLsfg.UpdateSettings(model: "lsfg-3.1", performanceMode: true, hdrMode: true, flowScalePct: 100);
+            var lxSt31 = lxLsfg.GetStatus();
+            lxLsfg.UpdateSettings(model: "lsfg-4.0");
+            var lxSt40 = lxLsfg.GetStatus();
+            var lxCloudOff = lxLsfg.ApplyCloudBrowserTuning(enableActive: false);
+            var lxStCloudOff = lxLsfg.GetStatus();
+            lxLsfg.UpdateSettings(flowScalePct: 90);
+            var lxCloudOn = lxLsfg.ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true);
+            var lxStCloudOn = lxLsfg.GetStatus();
+            lxLsfg.ApplyPreset("off");
+            v17Store.Settings.LsfgCloudBrowserTuning = true;
+            v17Store.Settings.LsfgPreferredMultiplier = 3;
+            v17Store.Save();
+            var lxCloud3x = lxLsfg.ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true, activeMultiplier: 3);
+            int lxCloud3xMult = lxLsfg.GetStatus().Multiplier;
+            lxLsfg.ApplyPreset("off");
+            var lxReloadedCloud = new LinuxSettingsStore(v17CfgDir).Settings;
+            Assert(lxSt31.PerformanceMode && lxSt31.Multiplier == 1 &&
+                   lxSt40.Model == "lsfg-4.0" && !lxSt40.PerformanceMode && lxSt40.Multiplier == 1 &&
+                   lxCloudOff.Ok && lxStCloudOff.Multiplier == 1 && lxStCloudOff.FlowScalePct == 75 &&
+                   !lxStCloudOff.PerformanceMode && lxStCloudOff.HdrMode && lxStCloudOff.PacingMode == "vsync" &&
+                   lxCloudOn.Ok && lxStCloudOn.Multiplier == 2 && lxStCloudOn.FlowScalePct == 90 && lxStCloudOn.HdrMode &&
+                   lxCloud3x.Ok && lxCloud3xMult == 3 &&
+                   lxReloadedCloud.LsfgCloudBrowserTuning && lxReloadedCloud.LsfgPreferredMultiplier == 3,
+                "LinuxLsfgService clears 3.1-only Perf Mode on LSFG 4.0, applies Cloud/Browser tuning & respects preferred multiplier");
 
             Console.WriteLine($"\n=== RESULT: {passed} PASSED, {failed} FAILED ===");
             return failed == 0 ? 0 : 1;

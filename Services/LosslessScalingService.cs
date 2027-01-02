@@ -35,6 +35,7 @@ public sealed class WindowsLsfgStatus
     public string CaptureApi { get; init; } = "DXGI";
     public int QueueTarget { get; init; } = 1;
     public string SyncMode { get; init; } = "DEFAULT";
+    public int MaxFrameLatency { get; init; } = 2;
     public string PacingMode => (QueueTarget >= 1 && !string.Equals(SyncMode, "OFF", StringComparison.OrdinalIgnoreCase)) ? "smooth" : "lowlat";
     public string PresetId { get; init; } = "off";
     public int GameProfileCount { get; init; }
@@ -74,6 +75,128 @@ public sealed class LosslessScalingService
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(uint flags, ref uint numPathArrayElements, [Out] DISPLAYCONFIG_PATH_INFO[] pathArray, ref uint numModeInfoArrayElements, [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray, IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO requestPacket);
+
+    private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+    private const uint DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO = 9;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID { public uint LowPart; public int HighPart; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL { public uint Numerator; public uint Denominator; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        [MarshalAs(UnmanagedType.Bool)] public bool targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        public uint infoType;
+        public uint id;
+        public LUID adapterId;
+        public ulong d0, d1, d2, d3, d4, d5; // 48-byte union (blittable, 64 bytes total)
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public uint type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        public uint value;
+        public uint colorEncoding;
+        public int bitsPerColorChannel;
+    }
+
+    /// <summary>
+    /// Detects whether Windows Display HDR (Advanced Color) is currently enabled on any active monitor.
+    /// Lossless Scaling's HdrSupport toggle MUST match the monitor's Windows HDR state (even for SDR
+    /// browser streams like Amazon Luna), otherwise WGC + mismatched HDR blows out brightness/gamma.
+    /// </summary>
+    public static bool? DetectWindowsHdrEnabled()
+    {
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount) != 0 || pathCount == 0)
+                return null;
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                return null;
+
+            bool queriedAny = false;
+            for (int i = 0; i < pathCount; i++)
+            {
+                var info = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(),
+                        adapterId = paths[i].targetInfo.adapterId,
+                        id = paths[i].targetInfo.id,
+                    }
+                };
+                if (DisplayConfigGetDeviceInfo(ref info) == 0)
+                {
+                    queriedAny = true;
+                    // Bit 1 (0x2) = advancedColorEnabled
+                    if ((info.value & 0x2u) != 0)
+                        return true;
+                }
+            }
+            return queriedAny ? false : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private const int SW_RESTORE = 9;
     private const uint INPUT_KEYBOARD = 1;
@@ -407,6 +530,7 @@ public sealed class LosslessScalingService
         string capApi = "DXGI";
         int queueTarget = 1;
         string syncMode = "DEFAULT";
+        int maxFrameLatency = 2;
         int customCount = 0;
 
         if (hasXml)
@@ -435,6 +559,7 @@ public sealed class LosslessScalingService
                         capApi = ReadStr(def, "CaptureApi", "DXGI");
                         queueTarget = Math.Clamp(ReadInt(def, "QueueTarget", 1), 0, 2);
                         syncMode = ReadStr(def, "SyncMode", "DEFAULT").ToUpperInvariant();
+                        maxFrameLatency = Math.Clamp(ReadInt(def, "MaxFrameLatency", 2), 1, 10);
                     }
                 }
             }
@@ -474,6 +599,7 @@ public sealed class LosslessScalingService
             CaptureApi = capApi,
             QueueTarget = queueTarget,
             SyncMode = syncMode,
+            MaxFrameLatency = maxFrameLatency,
             PresetId = preset,
             GameProfileCount = customCount,
         };
@@ -484,30 +610,240 @@ public sealed class LosslessScalingService
         int hz = monitorHz > 0 ? monitorHz : NvidiaDrsService.GetMonitorMaxHz();
         int adaptiveTarget = Math.Max(60, hz - 3);
         string activeModel = ResolvePreferredModel(GetStatus().FrameGenType, model);
-        string mLbl = activeModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
+        bool isLsfg4 = activeModel == "LSFG4";
+        // Performance Mode (LSFGSize=PERFORMANCE) only exists in LSFG 3.1 — keep BALANCED on LSFG 4.0
+        bool usePerf = !isLsfg4;
+        string mLbl = isLsfg4 ? "LSFG 4.0" : "LSFG 3.1";
         string pid = (presetId ?? "").Trim().ToLowerInvariant();
         return pid switch
         {
             "off" => UpdateDefaultProfile(enabled: false, reloadIfRunning: reloadIfRunning, stopWhenDisabled: true, label: "LSFG Off"),
-            "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
+            "smooth" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 75, performanceMode: usePerf, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Smooth 2× (75% Flow · G-Sync)"),
             "crisp" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 2, flowScale: 100, performanceMode: false, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Crisp 2× (100% Flow · G-Sync)"),
-            "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
-            "adaptive" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: true, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Adaptive ({adaptiveTarget} FPS target)"),
+            "vrr" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "FIXED", multiplier: 3, flowScale: 65, performanceMode: usePerf, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} VRR 3× (65% Flow · G-Sync)"),
+            "adaptive" => UpdateDefaultProfile(enabled: true, model: activeModel, mode: "ADAPTIVE", adaptiveTargetFps: adaptiveTarget, flowScale: 75, performanceMode: usePerf, gsyncSupport: true, minimizeToTray: true, drawFps: false, reloadIfRunning: reloadIfRunning, label: $"{mLbl} Adaptive ({adaptiveTarget} FPS target)"),
             _ => (false, $"Unknown LSFG preset: {presetId}"),
         };
+    }
+
+    /// <summary>
+    /// Configures Fixed (2×/3×/4×) or Adaptive (custom Target FPS) mode on the Default profile
+    /// WITHOUT turning global LSFG On if it is currently Off.
+    /// </summary>
+    public (bool Ok, string Message) SetFrameGenMode(
+        string mode,
+        int? multiplier = null,
+        int? adaptiveTargetFps = null,
+        bool reloadIfRunning = false)
+    {
+        try
+        {
+            string normMode = string.Equals(mode?.Trim(), "ADAPTIVE", StringComparison.OrdinalIgnoreCase) ? "ADAPTIVE" : "FIXED";
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            var def = profilesEl.Elements("Profile")
+                .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+            if (def == null)
+            {
+                def = CreateDefaultProfileElement();
+                profilesEl.AddFirst(def);
+            }
+
+            SetElement(def, "LSFG3Mode1", normMode);
+            if (multiplier.HasValue)
+                SetElement(def, "LSFG3Multiplier", Math.Clamp(multiplier.Value, 2, 4).ToString());
+            if (adaptiveTargetFps.HasValue)
+                SetElement(def, "LSFG3Target", Math.Clamp(adaptiveTargetFps.Value, 30, 500).ToString());
+
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+
+            bool isEnabled = !string.Equals(ReadStr(def, "FrameGeneration", "Off"), "Off", StringComparison.OrdinalIgnoreCase);
+            int curMult = Math.Clamp(ReadInt(def, "LSFG3Multiplier", 2), 2, 4);
+            int curTarget = Math.Clamp(ReadInt(def, "LSFG3Target", 120), 30, 500);
+            string desc = normMode == "ADAPTIVE" ? $"Adaptive ({curTarget} FPS target)" : $"Fixed {curMult}×";
+            string offNote = isEnabled ? "" : " (LSFG stays Off until Scale 5s)";
+            return (true, $"LSFG Mode → {desc}{offNote}{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to set LSFG mode: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Enables Default FrameGeneration using the user's already-configured Mode (Fixed 2×/3× or Adaptive Target FPS),
+    /// Flow Scale, Capture API, Pacing, and HDR settings without overwriting them.
+    /// </summary>
+    public (bool Ok, string Message) EnableDefaultWithCurrentTuning(bool reloadIfRunning = false)
+    {
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            SetElement(root, "MinimizeToTray", "true");
+            SetElement(root, "CloseToTray", "true");
+
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            var def = profilesEl.Elements("Profile")
+                .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+            if (def == null)
+            {
+                def = CreateDefaultProfileElement();
+                profilesEl.AddFirst(def);
+            }
+
+            string activeModel = ResolvePreferredModel(ReadStr(def, "FrameGeneration", "Off"));
+            ApplyFieldsToProfile(
+                def,
+                enabled: true,
+                model: activeModel,
+                mode: null,
+                multiplier: null,
+                adaptiveTargetFps: null,
+                flowScale: null,
+                performanceMode: activeModel == "LSFG4" ? false : null,
+                gsyncSupport: null,
+                hdrSupport: null,
+                drawFps: false);
+
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+
+            string mLbl = activeModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
+            string curMode = ReadStr(def, "LSFG3Mode1", "FIXED").ToUpperInvariant();
+            int curMult = Math.Clamp(ReadInt(def, "LSFG3Multiplier", 2), 2, 4);
+            int curTarget = Math.Clamp(ReadInt(def, "LSFG3Target", 120), 30, 500);
+            string desc = curMode == "ADAPTIVE" ? $"Adaptive {curTarget} FPS" : $"Fixed {curMult}×";
+            return (true, $"{mLbl} {desc} enabled{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to enable Lossless Scaling: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Tunes the Default profile specifically for Cloud Gaming &amp; Browser video streams
+    /// (Amazon Luna, GeForce NOW, Xbox Cloud Gaming):
+    /// WGC capture (clean Chromium MPO/DComp frames), LSFG 4.0 (or 3.1 Balanced), preserves Adaptive + Target FPS
+    /// if selected (or defaults to Fixed 2×), 75% Flow Scale, HDR Support matched to Windows Display HDR,
+    /// QueueTarget 1 + SyncMode DEFAULT, G-Sync On, MaxFrameLatency 1, ScalingType Off, DrawFps Off.
+    /// Does NOT touch per-game AutoScale profiles and never enables global LSFG unless enableActive=true.
+    /// When preserveUserTuning=true (arming Scale 5s), preserves any manual Mode/Target/Capture/Flow/HDR tweaks.
+    /// </summary>
+    public (bool Ok, string Message) ApplyCloudBrowserTuning(
+        bool enableActive = false,
+        bool reloadIfRunning = false,
+        bool? hdrSupportOverride = null,
+        bool preserveUserTuning = false)
+    {
+        try
+        {
+            var doc = LoadOrCreateDocument();
+            var root = doc.Root!;
+            SetElement(root, "MinimizeToTray", "true");
+            SetElement(root, "CloseToTray", "true");
+
+            var profilesEl = root.Element("GameProfiles") ?? new XElement("GameProfiles");
+            if (profilesEl.Parent == null) root.Add(profilesEl);
+            var def = profilesEl.Elements("Profile")
+                .FirstOrDefault(p => string.Equals(ReadStr(p, "Title", ""), "Default", StringComparison.OrdinalIgnoreCase));
+            if (def == null)
+            {
+                def = CreateDefaultProfileElement();
+                profilesEl.AddFirst(def);
+            }
+
+            string currentFg = ReadStr(def, "FrameGeneration", "Off");
+            bool currentlyEnabled = !string.Equals(currentFg, "Off", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(currentFg);
+            string preferredModel = DetectInstalledAppVersion().SupportsLsfg4 ? "LSFG4" : ResolvePreferredModel(currentFg);
+            _preferredModelOverride = preferredModel;
+
+            string curMode = ReadStr(def, "LSFG3Mode1", "FIXED").ToUpperInvariant();
+            bool keepAdaptive = curMode == "ADAPTIVE";
+
+            bool? targetHdr = preserveUserTuning
+                ? hdrSupportOverride
+                : (hdrSupportOverride ?? (_isXmlOverride ? null : DetectWindowsHdrEnabled()));
+
+            ApplyFieldsToProfile(
+                def,
+                enabled: enableActive ? true : (currentlyEnabled ? true : null),
+                model: preferredModel,
+                mode: (preserveUserTuning || keepAdaptive) ? null : "FIXED",
+                multiplier: (preserveUserTuning || keepAdaptive) ? null : 2,
+                adaptiveTargetFps: null,
+                flowScale: preserveUserTuning ? null : 75,
+                performanceMode: false,
+                gsyncSupport: preserveUserTuning ? null : true,
+                hdrSupport: targetHdr,
+                drawFps: false);
+
+            SetElement(def, "ScalingType", "Off");
+            if (!preserveUserTuning)
+            {
+                SetElement(def, "CaptureApi", "WGC");
+                SetElement(def, "QueueTarget", "1");
+                SetElement(def, "SyncMode", "DEFAULT");
+            }
+            SetElement(def, "MaxFrameLatency", "1");
+
+            SaveDocumentAtomically(doc);
+
+            string reloadNote = "";
+            if (reloadIfRunning && !_isXmlOverride && IsProcessRunning())
+            {
+                var rel = ReloadMinimized();
+                if (rel.Ok) reloadNote = " (reloaded in tray)";
+            }
+
+            bool finalHdr = ReadBool(def, "HdrSupport", false);
+            string finalCap = ReadStr(def, "CaptureApi", "WGC");
+            int finalFlow = Math.Clamp(ReadInt(def, "LSFGFlowScale", 75), 25, 100);
+            string finalMode = ReadStr(def, "LSFG3Mode1", "FIXED").ToUpperInvariant();
+            int finalMult = Math.Clamp(ReadInt(def, "LSFG3Multiplier", 2), 2, 4);
+            int finalTarget = Math.Clamp(ReadInt(def, "LSFG3Target", 120), 30, 500);
+            string modeLbl = finalMode == "ADAPTIVE" ? $"Adaptive {finalTarget}" : $"{finalMult}×";
+            string mLbl = preferredModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
+            string hdrLbl = finalHdr ? "HDR On" : "HDR Off";
+            string stateNote = (!enableActive && !currentlyEnabled) ? " (LSFG stays Off until Scale 5s)" : "";
+            return (true, $"Cloud / Browser Tuning · {finalCap} · {mLbl} · {modeLbl} · {finalFlow}% Flow · {hdrLbl} · Lat 1{stateNote}{reloadNote}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to apply Cloud / Browser LSFG tuning: {ex.Message}");
+        }
     }
 
     public (bool Ok, string Message) SetModel(string model, bool reloadIfRunning = false)
     {
         string targetModel = ResolvePreferredModel(explicitModel: model);
         _preferredModelOverride = targetModel;
-        string mLbl = targetModel == "LSFG4" ? "LSFG 4.0" : "LSFG 3.1";
+        bool isLsfg4 = targetModel == "LSFG4";
+        string mLbl = isLsfg4 ? "LSFG 4.0" : "LSFG 3.1";
         bool currentlyEnabled = GetStatus().Enabled;
         // Preserve Off state: changing the model (4.0 / 3.1) updates active per-game profiles and preference
-        // without turning Default LSFG on globally!
+        // without turning Default LSFG on globally! Also clear 3.1-only Perf Mode when switching to LSFG 4.0.
         return UpdateDefaultProfile(
             enabled: currentlyEnabled ? true : null,
             model: targetModel,
+            performanceMode: isLsfg4 ? false : null,
             reloadIfRunning: reloadIfRunning,
             label: currentlyEnabled ? $"Frame Gen Model → {mLbl}" : $"Preferred Model → {mLbl} (LSFG stays Off)");
     }
@@ -801,7 +1137,7 @@ public sealed class LosslessScalingService
                 multiplier: adaptive ? null : mult,
                 adaptiveTargetFps: adaptive ? Math.Max(60, hz - 3) : null,
                 flowScale: flowScale,
-                performanceMode: performanceMode,
+                performanceMode: activeModel == "LSFG4" ? false : performanceMode,
                 gsyncSupport: true,
                 hdrSupport: null,
                 drawFps: false);

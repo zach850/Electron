@@ -875,6 +875,28 @@
                                                 <DockPanel Margin="0,0,0,9">
                                                     <Button x:Name="BtnWinLsfgTray" DockPanel.Dock="Right" Content="Start Tray" Style="{StaticResource GhostButton}" Padding="10,3" FontSize="11" Click="BtnWinLsfgTray_Click"/>
                                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="Mode:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <Button x:Name="BtnWinLsfgMode2x" Content="Fixed 2×" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="FIXED:2" Click="BtnWinLsfgMode_Click" ToolTip="Fixed 2× multiplier (e.g. 60 → 120 FPS)"/>
+                                                        <Button x:Name="BtnWinLsfgMode3x" Content="Fixed 3×" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="FIXED:3" Click="BtnWinLsfgMode_Click" ToolTip="Fixed 3× multiplier (e.g. 60 → 180 FPS)"/>
+                                                        <Button x:Name="BtnWinLsfgMode4x" Content="Fixed 4×" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="FIXED:4" Click="BtnWinLsfgMode_Click" ToolTip="Fixed 4× multiplier (e.g. 60 → 240 FPS)"/>
+                                                        <Button x:Name="BtnWinLsfgModeAdaptive" Content="Adaptive" Style="{StaticResource GhostButton}" Padding="9,3" FontSize="11" Tag="ADAPTIVE" Click="BtnWinLsfgMode_Click" ToolTip="Adaptive Frame Gen — re-times variable or cloud streams to a steady Target FPS (great for Amazon Luna &amp; uneven FPS)"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+
+                                                <DockPanel x:Name="WinLsfgAdaptiveTargetRow" Visibility="Collapsed" Margin="0,0,0,9">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="Target FPS:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <Button x:Name="BtnWinLsfgTarget120" Content="120" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="120" Click="BtnWinLsfgTargetPreset_Click"/>
+                                                        <Button x:Name="BtnWinLsfgTarget144" Content="144" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="144" Click="BtnWinLsfgTargetPreset_Click"/>
+                                                        <Button x:Name="BtnWinLsfgTarget180" Content="180" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="180" Click="BtnWinLsfgTargetPreset_Click"/>
+                                                        <Button x:Name="BtnWinLsfgTarget240" Content="240" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,8,0" Tag="240" Click="BtnWinLsfgTargetPreset_Click"/>
+                                                        <TextBox x:Name="TxtWinLsfgTargetFps" Width="54" Padding="6,3" FontSize="11.5" Background="#121A2B" Foreground="#F8FAFC" BorderBrush="#233047" BorderThickness="1" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" Margin="0,0,4,0" KeyDown="TxtWinLsfgTargetFps_KeyDown" ToolTip="Custom Adaptive Target FPS (30–500)"/>
+                                                        <Button x:Name="BtnWinLsfgTargetApply" Content="Set" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Click="BtnWinLsfgTargetApply_Click"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+
+                                                <DockPanel Margin="0,0,0,9">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                         <TextBlock Text="Flow Scale:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                                         <Button x:Name="BtnWinLsfgFlow50" Content="50%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="50" Click="BtnWinLsfgFlow_Click"/>
                                                         <Button x:Name="BtnWinLsfgFlow75" Content="75%" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Margin="0,0,4,0" Tag="75" Click="BtnWinLsfgFlow_Click"/>
@@ -895,6 +917,16 @@
                                                         <Button x:Name="BtnWinLsfgPaceLowLat" Content="Low-Lat (Q0)" Style="{StaticResource GhostButton}" Padding="8,3" FontSize="11" Tag="lowlat" Click="BtnWinLsfgPacing_Click" ToolTip="Queue Target 0 + Allow Tearing — lowest latency when base FPS is locked"/>
                                                     </StackPanel>
                                                 </DockPanel>
+
+                                                <Border Background="#111C30" BorderBrush="#1C2C44" BorderThickness="1" CornerRadius="6" Padding="9,6" Margin="0,0,0,9">
+                                                    <StackPanel>
+                                                        <DockPanel>
+                                                            <TextBlock x:Name="TxtWinLsfgCloudPill" DockPanel.Dock="Right" Text="Luna · GeForce NOW · Browser" FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                                                            <CheckBox x:Name="ChkWinLsfgCloudTune" Content="Cloud / Browser Tuning" Style="{StaticResource ToggleSwitch}" Checked="ChkWinLsfgCloudTune_Changed" Unchecked="ChkWinLsfgCloudTune_Changed" ToolTip="Optimizes Default profile &amp; Scale (5s) for Amazon Luna, GeForce NOW &amp; browser streams: WGC capture, LSFG 4.0, Fixed 2×, 75% Flow, Quality, Auto-Match Display HDR, Latency 1"/>
+                                                        </DockPanel>
+                                                        <TextBlock x:Name="TxtWinLsfgCloudHint" Visibility="Collapsed" Text="Matches Windows Display HDR automatically so brightness stays accurate. Tip: use F11 fullscreen &amp; turn off in-game Motion Blur / Film Grain." FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
 
                                                 <UniformGrid Columns="4">
                                                     <CheckBox x:Name="ChkWinLsfgPerf" Content="Perf Mode" Style="{StaticResource ToggleSwitch}" Margin="0,0,8,0" Checked="ChkWinLsfgOption_Changed" Unchecked="ChkWinLsfgOption_Changed" ToolTip="Lighter optical-flow model (LSFG 3.1 only)"/>

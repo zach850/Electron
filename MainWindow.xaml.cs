@@ -489,14 +489,16 @@ public partial class MainWindow : Window
             BadgeWinLsfgStatus.BorderBrush = new SolidColorBrush(Color.FromRgb(35, 48, 71));
         }
 
+        bool isAdaptive = string.Equals(st.Mode, "ADAPTIVE", StringComparison.OrdinalIgnoreCase);
+        string modeShort = isAdaptive ? $"Adaptive {st.AdaptiveTargetFps} FPS" : $"Fixed {st.Multiplier}×";
         string profNote = st.GameProfileCount > 0 ? $"{st.GameProfileCount} game{(st.GameProfileCount == 1 ? "" : "s")} configured" : "Pick LSFG 2× or 3× on any game in My Games";
         TxtWinLsfgSub.Text = lsfgVramStarved
             ? $"⚠ VRAM at {liveT.VramUsedMb / 1024.0:F1}/{liveT.VramTotalMb / 1024.0:F0} GB — drop Textures 1 notch or switch to 3.1."
             : (lsfgGpuStarved
                 ? $"⚠ GPU at {liveT.GpuLoadPercent}% — cap base FPS (45–60) or switch to 3.1."
                 : (!st.Enabled
-                    ? $"Off · {profNote}"
-                    : $"{profNote} · {(is40 ? "LSFG 4.0" : "LSFG 3.1")} · {(st.PacingMode == "smooth" ? "Smooth Pacing" : "Low-Lat")}"));
+                    ? $"Off · {modeShort} ready · {profNote}"
+                    : $"{(is40 ? "LSFG 4.0" : "LSFG 3.1")} · {modeShort} · {(st.PacingMode == "smooth" ? "Smooth Pacing" : "Low-Lat")}"));
 
         void StylePill(Button b, bool active, Color accent)
         {
@@ -511,6 +513,19 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgModel40, is40, violet);
         StylePill(BtnWinLsfgModel31, !is40, violet);
 
+        StylePill(BtnWinLsfgMode2x, !isAdaptive && st.Multiplier == 2, cyan);
+        StylePill(BtnWinLsfgMode3x, !isAdaptive && st.Multiplier == 3, cyan);
+        StylePill(BtnWinLsfgMode4x, !isAdaptive && st.Multiplier == 4, cyan);
+        StylePill(BtnWinLsfgModeAdaptive, isAdaptive, violet);
+
+        WinLsfgAdaptiveTargetRow.Visibility = isAdaptive ? Visibility.Visible : Visibility.Collapsed;
+        StylePill(BtnWinLsfgTarget120, isAdaptive && st.AdaptiveTargetFps == 120, cyan);
+        StylePill(BtnWinLsfgTarget144, isAdaptive && st.AdaptiveTargetFps == 144, cyan);
+        StylePill(BtnWinLsfgTarget180, isAdaptive && st.AdaptiveTargetFps == 180, cyan);
+        StylePill(BtnWinLsfgTarget240, isAdaptive && st.AdaptiveTargetFps == 240, cyan);
+        if (!TxtWinLsfgTargetFps.IsKeyboardFocused)
+            TxtWinLsfgTargetFps.Text = st.AdaptiveTargetFps.ToString();
+
         StylePill(BtnWinLsfgFlow50, st.FlowScale == 50, cyan);
         StylePill(BtnWinLsfgFlow75, st.FlowScale == 75, cyan);
         StylePill(BtnWinLsfgFlow90, st.FlowScale == 90, cyan);
@@ -524,12 +539,24 @@ public partial class MainWindow : Window
         StylePill(BtnWinLsfgCapWgc, isWgc, cyan);
         StylePill(BtnWinLsfgCapDxgi, !isWgc, cyan);
 
-        ChkWinLsfgPerf.IsChecked = st.PerformanceMode;
-        ChkWinLsfgPerf.IsEnabled = true;
-        ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1)" : "Perf Mode";
+        ChkWinLsfgPerf.IsChecked = !is40 && st.PerformanceMode;
+        ChkWinLsfgPerf.IsEnabled = !is40;
+        ChkWinLsfgPerf.Opacity = is40 ? 0.45 : 1.0;
+        ChkWinLsfgPerf.Content = is40 ? "Perf Mode (3.1 only)" : "Perf Mode";
+        ChkWinLsfgPerf.ToolTip = is40
+            ? "Performance Mode only applies to LSFG 3.1 — LSFG 4.0 does not have a Performance Mode."
+            : "Lighter optical-flow model for LSFG 3.1 (saves GPU & VRAM)";
         ChkWinLsfgGsync.IsChecked = st.GsyncSupport;
         ChkWinLsfgHdr.IsChecked = st.HdrSupport;
         ChkWinLsfgAutoTray.IsChecked = _app.Store.Settings.Focus.AutoLaunchLosslessScaling;
+
+        bool cloudTune = _app.Store.Settings.Focus.LsfgCloudBrowserTuning;
+        ChkWinLsfgCloudTune.IsChecked = cloudTune;
+        TxtWinLsfgCloudHint.Visibility = cloudTune ? Visibility.Visible : Visibility.Collapsed;
+        TxtWinLsfgCloudPill.Text = cloudTune
+            ? $"{st.CaptureApi} · {(isAdaptive ? $"Adaptive {st.AdaptiveTargetFps}" : $"{st.Multiplier}×")} · {st.FlowScale}% Flow · {(st.HdrSupport ? "HDR On" : "HDR Off")} · Lat 1"
+            : "Luna · GeForce NOW · Browser";
+        TxtWinLsfgCloudPill.Foreground = new SolidColorBrush(cloudTune ? cyan : Color.FromRgb(100, 116, 139));
 
         _initializing = prev;
         UpdateGamesBoostSummary();
@@ -574,16 +601,88 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         bool wantOn = ChkWinLsfgEnabled.IsChecked == true;
+        bool cloudTune = _app.Store.Settings.Focus.LsfgCloudBrowserTuning;
         if (!wantOn) _app.ClearLsfgScaleSession();
         bool safeReload = !_app.FocusMode.IsSessionActive;
         int hz = NvidiaDrsService.GetMonitorMaxHz();
         var res = await Task.Run(() =>
         {
-            var r = _app.LosslessScaling.ApplyPreset(wantOn ? "smooth" : "off", hz, reloadIfRunning: safeReload);
+            var r = !wantOn
+                ? _app.LosslessScaling.ApplyPreset("off", hz, reloadIfRunning: safeReload)
+                : (cloudTune
+                    ? _app.LosslessScaling.ApplyCloudBrowserTuning(enableActive: true, reloadIfRunning: safeReload, preserveUserTuning: true)
+                    : _app.LosslessScaling.EnableDefaultWithCurrentTuning(reloadIfRunning: safeReload));
             if (r.Ok && wantOn && !LosslessScalingService.IsProcessRunning())
                 _app.LosslessScaling.EnsureRunningMinimized();
             return r;
         });
+        ShowWinLsfgToast(res, safeReload);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }) return;
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        string mode = "FIXED";
+        int? mult = null;
+        int? targetFps = null;
+        if (tag.Equals("ADAPTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = "ADAPTIVE";
+            // If current target looks unconfigured or pegged at raw 360Hz, suggest a clean cloud/gaming target (180 on 360Hz, else min(hz-3, 180))
+            var cur = _app.LosslessScaling.GetStatus();
+            if (cur.AdaptiveTargetFps >= 300 || cur.AdaptiveTargetFps < 60)
+            {
+                int hz = NvidiaDrsService.GetMonitorMaxHz();
+                targetFps = hz >= 300 ? 180 : Math.Clamp(hz - 3, 60, 240);
+            }
+        }
+        else if (tag.StartsWith("FIXED:", StringComparison.OrdinalIgnoreCase) && int.TryParse(tag[6..], out int m))
+        {
+            mode = "FIXED";
+            mult = m;
+        }
+        var res = await Task.Run(() => _app.LosslessScaling.SetFrameGenMode(mode, mult, targetFps, reloadIfRunning: safeReload));
+        ShowWinLsfgToast(res, safeReload);
+        RefreshWinLsfgUi();
+    }
+
+    private async void BtnWinLsfgTargetPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string raw } || !int.TryParse(raw, out int target)) return;
+        await ApplyWinLsfgAdaptiveTargetAsync(target);
+    }
+
+    private async void BtnWinLsfgTargetApply_Click(object sender, RoutedEventArgs e)
+    {
+        await ApplyWinLsfgCustomTargetFromTextBoxAsync();
+    }
+
+    private async void TxtWinLsfgTargetFps_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter)
+        {
+            e.Handled = true;
+            await ApplyWinLsfgCustomTargetFromTextBoxAsync();
+        }
+    }
+
+    private async Task ApplyWinLsfgCustomTargetFromTextBoxAsync()
+    {
+        if (!int.TryParse(TxtWinLsfgTargetFps.Text?.Trim(), out int target) || target < 30 || target > 500)
+        {
+            ShowToast("Enter a Target FPS between 30 and 500.", isError: true);
+            RefreshWinLsfgUi();
+            return;
+        }
+        await ApplyWinLsfgAdaptiveTargetAsync(target);
+    }
+
+    private async Task ApplyWinLsfgAdaptiveTargetAsync(int targetFps)
+    {
+        bool safeReload = !_app.FocusMode.IsSessionActive;
+        var res = await Task.Run(() => _app.LosslessScaling.SetFrameGenMode("ADAPTIVE", adaptiveTargetFps: targetFps, reloadIfRunning: safeReload));
         ShowWinLsfgToast(res, safeReload);
         RefreshWinLsfgUi();
     }
@@ -628,7 +727,7 @@ public partial class MainWindow : Window
     {
         if (_initializing) return;
         bool safeReload = !_app.FocusMode.IsSessionActive;
-        bool perf = ChkWinLsfgPerf.IsChecked == true;
+        bool? perf = ChkWinLsfgPerf.IsEnabled ? (ChkWinLsfgPerf.IsChecked == true) : null;
         bool gsync = ChkWinLsfgGsync.IsChecked == true;
         bool hdr = ChkWinLsfgHdr.IsChecked == true;
         var res = await Task.Run(() => _app.LosslessScaling.UpdateDefaultProfile(
@@ -638,6 +737,26 @@ public partial class MainWindow : Window
             reloadIfRunning: safeReload,
             label: "LSFG global options saved"));
         ShowWinLsfgToast(res, safeReload);
+        RefreshWinLsfgUi();
+    }
+
+    private async void ChkWinLsfgCloudTune_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        bool wantCloud = ChkWinLsfgCloudTune.IsChecked == true;
+        _app.Store.Settings.Focus.LsfgCloudBrowserTuning = wantCloud;
+        _app.Store.Save();
+
+        if (wantCloud)
+        {
+            bool safeReload = !_app.FocusMode.IsSessionActive;
+            var res = await Task.Run(() => _app.LosslessScaling.ApplyCloudBrowserTuning(enableActive: false, reloadIfRunning: safeReload));
+            ShowWinLsfgToast(res, safeReload);
+        }
+        else
+        {
+            ShowToast("Cloud / Browser Tuning off — Scale (5s) will use standard LSFG settings.");
+        }
         RefreshWinLsfgUi();
     }
 
@@ -688,15 +807,21 @@ public partial class MainWindow : Window
         try
         {
             int hz = NvidiaDrsService.GetMonitorMaxHz();
+            bool cloudTune = _app.Store.Settings.Focus.LsfgCloudBrowserTuning;
             var armRes = await Task.Run(() =>
             {
                 var st = _app.LosslessScaling.GetStatus();
                 if (!st.Installed)
                     return (false, "Lossless Scaling is not installed.");
-                if (!st.Enabled)
+                if (cloudTune)
                 {
-                    var presetRes = _app.LosslessScaling.ApplyPreset("smooth", hz, reloadIfRunning: st.IsRunning);
-                    if (!presetRes.Ok) return presetRes;
+                    var cloudRes = _app.LosslessScaling.ApplyCloudBrowserTuning(enableActive: true, reloadIfRunning: st.IsRunning, preserveUserTuning: true);
+                    if (!cloudRes.Ok) return cloudRes;
+                }
+                else if (!st.Enabled)
+                {
+                    var enRes = _app.LosslessScaling.EnableDefaultWithCurrentTuning(reloadIfRunning: st.IsRunning);
+                    if (!enRes.Ok) return enRes;
                 }
                 if (!LosslessScalingService.IsProcessRunning())
                     return _app.LosslessScaling.EnsureRunningMinimized();
@@ -2211,6 +2336,10 @@ public partial class MainWindow : Window
                 ShowToast($"Update {upd.LatestTag} ready — click 'Update {upd.LatestTag}' in the top bar anytime.");
             }
         }
+        else if (!string.IsNullOrWhiteSpace(upd.ErrorMessage))
+        {
+            ShowToast(upd.ErrorMessage, isError: true);
+        }
         else
         {
             ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
@@ -2310,7 +2439,10 @@ public partial class MainWindow : Window
 
             if (!upd.HasUpdate)
             {
-                ShowToast($"You're on the latest version (v{UpdateCheckService.CurrentVersion}).");
+                ShowToast(!string.IsNullOrWhiteSpace(upd.ErrorMessage)
+                    ? upd.ErrorMessage
+                    : $"You're on the latest version (v{UpdateCheckService.CurrentVersion}).",
+                    isError: !string.IsNullOrWhiteSpace(upd.ErrorMessage));
                 return;
             }
 

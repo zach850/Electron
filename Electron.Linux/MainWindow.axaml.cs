@@ -191,7 +191,10 @@ public partial class MainWindow : Window
             }
             if (!upd.HasUpdate)
             {
-                ShowToast($"You're on the latest version (v{LinuxUpdateCheckService.CurrentVersion}).");
+                ShowToast(!string.IsNullOrWhiteSpace(upd.ErrorMessage)
+                    ? upd.ErrorMessage
+                    : $"You're on the latest version (v{LinuxUpdateCheckService.CurrentVersion}).",
+                    isError: !string.IsNullOrWhiteSpace(upd.ErrorMessage));
                 return;
             }
 
@@ -773,6 +776,11 @@ public partial class MainWindow : Window
                 b.Foreground = BrushHex(active ? "#F8FAFC" : "#94A3B8");
             }
 
+            int prefMult = st.Multiplier >= 2 ? st.Multiplier : Math.Clamp(_app.Store.Settings.LsfgPreferredMultiplier, 2, 4);
+            StylePill(BtnLxLsfgMult2x, prefMult == 2, "#22D3EE");
+            StylePill(BtnLxLsfgMult3x, prefMult == 3, "#22D3EE");
+            StylePill(BtnLxLsfgMult4x, prefMult == 4, "#22D3EE");
+
             StylePill(BtnLxLsfgFlow50, st.FlowScalePct == 50, "#22D3EE");
             StylePill(BtnLxLsfgFlow75, st.FlowScalePct == 75, "#22D3EE");
             StylePill(BtnLxLsfgFlow90, st.FlowScalePct == 90, "#22D3EE");
@@ -787,12 +795,24 @@ public partial class MainWindow : Window
             StylePill(BtnLxLsfgPaceVsync, st.PacingMode != "none", "#22D3EE");
             StylePill(BtnLxLsfgPaceNone, st.PacingMode == "none", "#22D3EE");
 
-            bool isForced40 = st.Model == "lsfg-4.0";
-            ChkLxLsfgPerf.IsChecked = st.PerformanceMode;
-            ChkLxLsfgPerf.IsEnabled = true;
-            ChkLxLsfgPerf.Content = isForced40 ? "Perf Mode (3.1)" : "Perf Mode";
+            bool isEffective40 = st.Model == "lsfg-4.0" || (st.Model == "auto" && st.SupportsLsfg4);
+            ChkLxLsfgPerf.IsChecked = !isEffective40 && st.PerformanceMode;
+            ChkLxLsfgPerf.IsEnabled = !isEffective40;
+            ChkLxLsfgPerf.Opacity = isEffective40 ? 0.45 : 1.0;
+            ChkLxLsfgPerf.Content = isEffective40 ? "Perf Mode (3.1 only)" : "Perf Mode";
+            ToolTip.SetTip(ChkLxLsfgPerf, isEffective40
+                ? "Performance Mode only applies to LSFG 3.1 — LSFG 4.0 does not have a Performance Mode."
+                : "Lighter optical-flow model for LSFG 3.1 (saves GPU & VRAM)");
             ChkLxLsfgFp16.IsChecked = st.AllowFp16;
             ChkLxLsfgHdr.IsChecked = st.HdrMode;
+
+            bool cloudTune = _app.Store.Settings.LsfgCloudBrowserTuning;
+            ChkLxLsfgCloudTune.IsChecked = cloudTune;
+            TxtLxLsfgCloudHint.IsVisible = cloudTune;
+            TxtLxLsfgCloudPill.Text = cloudTune
+                ? $"{prefMult}× · {st.FlowScalePct}% Flow · {(st.PacingMode == "none" ? "VRR" : "VSync")} · {(st.HdrMode ? "HDR On" : "HDR Off")}"
+                : "Luna · GeForce NOW · Browser";
+            TxtLxLsfgCloudPill.Foreground = BrushHex(cloudTune ? "#22D3EE" : "#64748B");
 
             if (TxtGamesBoostSummary != null)
             {
@@ -810,8 +830,28 @@ public partial class MainWindow : Window
 
     private void BtnLinuxLsfgScaleBrowser_Click(object? s, RoutedEventArgs e)
     {
-        var res = _app.Lsfg.LaunchBrowserWithLsfg();
+        int prefMult = Math.Clamp(_app.Store.Settings.LsfgPreferredMultiplier, 2, 4);
+        var res = _app.Lsfg.LaunchBrowserWithLsfg(cloudBrowserTuning: _app.Store.Settings.LsfgCloudBrowserTuning, preferredMultiplier: prefMult);
         ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void BtnLinuxLsfgMult_Click(object? s, RoutedEventArgs e)
+    {
+        if (s is not Button { Tag: string raw } || !int.TryParse(raw, out int mult)) return;
+        mult = Math.Clamp(mult, 2, 4);
+        _app.Store.Settings.LsfgPreferredMultiplier = mult;
+        _app.Store.Save();
+        var st = _app.Lsfg.GetStatus();
+        if (st.Multiplier >= 2)
+        {
+            var res = _app.Lsfg.UpdateSettings(multiplier: mult, label: $"LSFG Multiplier → {mult}×");
+            ShowToast(res.Message, !res.Ok);
+        }
+        else
+        {
+            ShowToast($"Preferred LSFG Multiplier → {mult}× (LSFG stays Off until enabled)");
+        }
         RefreshLinuxLsfgUi();
     }
 
@@ -826,7 +866,12 @@ public partial class MainWindow : Window
     {
         if (_updatingLinuxLsfgUi) return;
         bool wantOn = ChkLinuxLsfgEnabled.IsChecked == true;
-        var res = _app.Lsfg.ApplyPreset(wantOn ? "smooth" : "off");
+        int prefMult = Math.Clamp(_app.Store.Settings.LsfgPreferredMultiplier, 2, 4);
+        var res = !wantOn
+            ? _app.Lsfg.ApplyPreset("off")
+            : (_app.Store.Settings.LsfgCloudBrowserTuning
+                ? _app.Lsfg.ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true, activeMultiplier: prefMult)
+                : _app.Lsfg.UpdateSettings(multiplier: prefMult, label: $"LSFG {prefMult}× enabled"));
         ShowToast(res.Message, !res.Ok);
         RefreshLinuxLsfgUi();
     }
@@ -860,10 +905,29 @@ public partial class MainWindow : Window
     {
         if (_updatingLinuxLsfgUi) return;
         var res = _app.Lsfg.UpdateSettings(
-            performanceMode: ChkLxLsfgPerf.IsChecked == true,
+            performanceMode: ChkLxLsfgPerf.IsEnabled ? (ChkLxLsfgPerf.IsChecked == true) : null,
             allowFp16: ChkLxLsfgFp16.IsChecked == true,
             hdrMode: ChkLxLsfgHdr.IsChecked == true);
         ShowToast(res.Message, !res.Ok);
+        RefreshLinuxLsfgUi();
+    }
+
+    private void ChkLinuxLsfgCloudTune_Changed(object? s, RoutedEventArgs e)
+    {
+        if (_updatingLinuxLsfgUi) return;
+        bool wantCloud = ChkLxLsfgCloudTune.IsChecked == true;
+        _app.Store.Settings.LsfgCloudBrowserTuning = wantCloud;
+        _app.Store.Save();
+
+        if (wantCloud)
+        {
+            var res = _app.Lsfg.ApplyCloudBrowserTuning(enableActive: false);
+            ShowToast(res.Message, !res.Ok);
+        }
+        else
+        {
+            ShowToast("Cloud / Browser Tuning off — Scale Browser will use standard LSFG settings.");
+        }
         RefreshLinuxLsfgUi();
     }
 

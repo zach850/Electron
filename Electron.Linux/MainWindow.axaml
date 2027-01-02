@@ -830,6 +830,16 @@
                   <Border x:Name="LinuxLsfgAdvancedPanel" IsVisible="False" Background="#0D1524" BorderBrush="#1C2C44" BorderThickness="1" CornerRadius="8" Padding="11,9">
                     <StackPanel Spacing="9">
                       <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="Fixed multiplier (lsfg-vk)" FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                          <TextBlock Text="Multiplier:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                          <Button x:Name="BtnLxLsfgMult2x" Content="2×" Classes="ghost" Padding="8,3" FontSize="11" Tag="2" Click="BtnLinuxLsfgMult_Click"/>
+                          <Button x:Name="BtnLxLsfgMult3x" Content="3×" Classes="ghost" Padding="8,3" FontSize="11" Tag="3" Click="BtnLinuxLsfgMult_Click"/>
+                          <Button x:Name="BtnLxLsfgMult4x" Content="4×" Classes="ghost" Padding="8,3" FontSize="11" Tag="4" Click="BtnLinuxLsfgMult_Click"/>
+                        </StackPanel>
+                      </DockPanel>
+
+                      <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                           <TextBlock Text="Pacing:" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" Margin="8,0,2,0"/>
                           <Button x:Name="BtnLxLsfgPaceVsync" Content="VSync" Classes="ghost" Padding="8,3" FontSize="11" Tag="vsync" Click="BtnLinuxLsfgPacing_Click"/>
@@ -843,6 +853,16 @@
                           <Button x:Name="BtnLxLsfgFlow100" Content="100%" Classes="ghost" Padding="8,3" FontSize="11" Tag="100" Click="BtnLinuxLsfgFlow_Click"/>
                         </StackPanel>
                       </DockPanel>
+
+                      <Border Background="#111C30" BorderBrush="#1C2C44" BorderThickness="1" CornerRadius="6" Padding="9,6">
+                        <StackPanel Spacing="4">
+                          <DockPanel>
+                            <TextBlock x:Name="TxtLxLsfgCloudPill" DockPanel.Dock="Right" Text="Luna · GeForce NOW · Browser" FontSize="11" Foreground="#64748B" VerticalAlignment="Center"/>
+                            <CheckBox x:Name="ChkLxLsfgCloudTune" Content="Cloud / Browser Tuning" Foreground="#CBD5E1" FontSize="12" IsCheckedChanged="ChkLinuxLsfgCloudTune_Changed" ToolTip.Tip="Optimizes global lsfg-vk profile &amp; Scale Browser for Amazon Luna, GeForce NOW &amp; browser streams: LSFG 4.0, Fixed 2×, 75% Flow, Quality, VSync (preserves HDR toggle)"/>
+                          </DockPanel>
+                          <TextBlock x:Name="TxtLxLsfgCloudHint" IsVisible="False" Text="Preserves your HDR toggle so HDR displays keep accurate brightness. Tip: use F11 fullscreen &amp; turn off in-game Motion Blur / Film Grain." FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                        </StackPanel>
+                      </Border>
 
                       <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

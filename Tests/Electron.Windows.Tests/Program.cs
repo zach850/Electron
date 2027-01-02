@@ -838,8 +838,8 @@ try
     var ls1 = lsSvc.GetStatus();
     Assert(lsSmooth.Ok && File.Exists(lsXml + ".electron.bak") &&
            ls1.Enabled && ls1.FrameGenType == "LSFG4" && ls1.Mode == "FIXED" &&
-           ls1.Multiplier == 2 && ls1.FlowScale == 75 && ls1.PerformanceMode && ls1.MinimizeToTray && ls1.PresetId == "smooth",
-        "LosslessScalingService Smooth 2x preset writes valid LSFG4 XML, creates one-time .bak & enables tray mode");
+           ls1.Multiplier == 2 && ls1.FlowScale == 75 && !ls1.PerformanceMode && ls1.MinimizeToTray && ls1.PresetId == "smooth",
+        "LosslessScalingService Smooth 2x preset writes valid LSFG4 XML (Perf Mode Off), creates one-time .bak & enables tray mode");
 
     Assert(lsSvc.SetModel("LSFG3").Ok && lsSvc.GetStatus().FrameGenType == "LSFG3" && lsSvc.GetStatus().PreferredModel == "LSFG3" &&
            lsSvc.SetModel("LSFG4").Ok && lsSvc.GetStatus().FrameGenType == "LSFG4" && lsSvc.GetStatus().PreferredModel == "LSFG4",
@@ -1197,6 +1197,74 @@ try
            !xmlOpen.Contains("--minimized") &&
            xmlMin.Contains("<Arguments>--minimized</Arguments>"),
         "StartupWatchdogService XML configures HighestAvailable Admin logon, battery-safe, unlimited PT0S uptime & visible-on-start default");
+
+    Assert(UpdateCheckService.ParseTagFromRedirectUrl("https://github.com/zach850/Electron/releases/tag/v2.3.2") == "v2.3.2" &&
+           UpdateCheckService.ParseTagFromRedirectUrl("https://github.com/zach850/Electron/releases/tag/v2.3.3/") == "v2.3.3" &&
+           UpdateCheckService.ParseTagFromRedirectUrl("https://github.com/zach850/Electron/releases") == null,
+        "UpdateCheckService parses rate-limit-free GitHub /releases/latest 302 redirect URL cleanly");
+
+    // 21. LSFG 4.0 PERF MODE GUARD & CLOUD / BROWSER TUNING (AMAZON LUNA / GFN)
+    lsSvc.ApplyPreset("off");
+    lsSvc.SetModel("LSFG3");
+    lsSvc.UpdateDefaultProfile(performanceMode: true, hdrSupport: true);
+    var st31Perf = lsSvc.GetStatus();
+    lsSvc.SetModel("LSFG4");
+    var st40Cleared = lsSvc.GetStatus();
+    Assert(st31Perf.PerformanceMode && !st31Perf.Enabled &&
+           st40Cleared.PreferredModel == "LSFG4" && !st40Cleared.PerformanceMode && !st40Cleared.Enabled,
+        "Switching to LSFG 4.0 clears 3.1-only Perf Mode while keeping global LSFG Off");
+
+    lsSvc.SyncPerGameProfile("HdrLocalGame", @"C:\Games\HdrLocal\game.exe", "2x", monitorHz: 144);
+    var preCloudDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    preCloudDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .First(p => p.Element("Title")?.Value == "HdrLocalGame")
+        .SetElementValue("HdrSupport", "true");
+    preCloudDoc.Save(lsXml);
+
+    lsSvc.SetCaptureApi("DXGI");
+    lsSvc.UpdateDefaultProfile(hdrSupport: true, flowScale: 100, performanceMode: true);
+    var cloudOffRes = lsSvc.ApplyCloudBrowserTuning(enableActive: false, hdrSupportOverride: true);
+    var stCloudOff = lsSvc.GetStatus();
+    var postCloudDoc = System.Xml.Linq.XDocument.Load(lsXml);
+    string hdrGameHdr = postCloudDoc.Root!.Element("GameProfiles")!.Elements("Profile")
+        .First(p => p.Element("Title")?.Value == "HdrLocalGame").Element("HdrSupport")?.Value ?? "";
+    // Verify manual tweaks (e.g., Flow 90%, HDR On) survive Scale (5s) arming via preserveUserTuning=true
+    lsSvc.UpdateDefaultProfile(flowScale: 90, hdrSupport: true);
+    var cloudOnRes = lsSvc.ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true);
+    var stCloudOn = lsSvc.GetStatus();
+    var cloudSdrRes = lsSvc.ApplyCloudBrowserTuning(enableActive: false, hdrSupportOverride: false);
+    var stCloudSdr = lsSvc.GetStatus();
+    Assert(cloudOffRes.Ok && !stCloudOff.Enabled && stCloudOff.CaptureApi == "WGC" &&
+           stCloudOff.FlowScale == 75 && !stCloudOff.PerformanceMode && stCloudOff.HdrSupport &&
+           stCloudOff.GsyncSupport && stCloudOff.QueueTarget == 1 && stCloudOff.SyncMode == "DEFAULT" &&
+           stCloudOff.MaxFrameLatency == 1 && stCloudOff.Multiplier == 2 && stCloudOff.Mode == "FIXED" &&
+           hdrGameHdr == "true" &&
+           cloudOnRes.Ok && stCloudOn.Enabled && stCloudOn.FrameGenType == "LSFG4" &&
+           stCloudOn.CaptureApi == "WGC" && stCloudOn.FlowScale == 90 && stCloudOn.HdrSupport &&
+           cloudSdrRes.Ok && !stCloudSdr.HdrSupport,
+        "ApplyCloudBrowserTuning matches display HDR, preserves user Scale (5s) tweaks & never clobbers per-game profiles");
+
+    store.Settings.Focus.LsfgCloudBrowserTuning = true;
+    store.Save();
+    bool? liveWinHdr = LosslessScalingService.DetectWindowsHdrEnabled();
+    bool isHeadlessCi = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI")) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
+    Assert(new SettingsStore(cfgDir).Settings.Focus.LsfgCloudBrowserTuning && (liveWinHdr.HasValue || isHeadlessCi),
+        $"SettingsStore round-trips LsfgCloudBrowserTuning & DetectWindowsHdrEnabled() probed live display (HDR={liveWinHdr})");
+
+    // 22. ADAPTIVE MODE + CUSTOM TARGET FPS (STAYS OFF UNTIL ENABLED & SURVIVES SCALE 5S)
+    lsSvc.ApplyPreset("off");
+    var adaptModeRes = lsSvc.SetFrameGenMode("ADAPTIVE", adaptiveTargetFps: 180);
+    var stAdaptOff = lsSvc.GetStatus();
+    var cloudKeepAdapt = lsSvc.ApplyCloudBrowserTuning(enableActive: true, preserveUserTuning: true);
+    var stCloudAdapt = lsSvc.GetStatus();
+    lsSvc.ApplyPreset("off");
+    var customTargetRes = lsSvc.SetFrameGenMode("ADAPTIVE", adaptiveTargetFps: 165);
+    var enCurrentRes = lsSvc.EnableDefaultWithCurrentTuning();
+    var stEnCurrent = lsSvc.GetStatus();
+    Assert(adaptModeRes.Ok && !stAdaptOff.Enabled && stAdaptOff.Mode == "ADAPTIVE" && stAdaptOff.AdaptiveTargetFps == 180 &&
+           cloudKeepAdapt.Ok && stCloudAdapt.Enabled && stCloudAdapt.Mode == "ADAPTIVE" && stCloudAdapt.AdaptiveTargetFps == 180 &&
+           customTargetRes.Ok && enCurrentRes.Ok && stEnCurrent.Enabled && stEnCurrent.Mode == "ADAPTIVE" && stEnCurrent.AdaptiveTargetFps == 165,
+        "SetFrameGenMode(ADAPTIVE) & EnableDefaultWithCurrentTuning persist custom Target FPS without auto-enabling global LSFG");
 
     Console.WriteLine($"\nWindows Test Summary: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
